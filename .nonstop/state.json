@@ -1,7 +1,7 @@
 {
   "project_name": "daegu-traffic-alert",
-  "current_cycle": 5,
-  "active_stage": "phase2_android_screens",
+  "current_cycle": 6,
+  "active_stage": "phase2_fcm_map_widget",
   "north_star_status": "in_progress",
   "consecutive_failures": 0,
   "last_failure_signature": "",
@@ -13,6 +13,6 @@
     "kakao_map_key_and_firebase",
     "android_sdk_platforms_gradle_sandbox_and_device"
   ],
-  "next_action": "Cycle 006: Compose 6개 핵심 화면 및 외부 내비 딥링크·상태 분기 구현",
-  "updated_at": "2026-12-10T11:12:00Z"
+  "next_action": "Cycle 007: FCM 수신 서비스, 카카오맵 경로 A/B 화면, Glance 홈 위젯 구현",
+  "updated_at": "2026-12-10T11:18:00Z"
 }

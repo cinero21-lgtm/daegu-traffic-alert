@@ -1,0 +1,282 @@
+package com.daegu.trafficalert.ui.screens
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.daegu.trafficalert.R
+import com.daegu.trafficalert.domain.FreshnessState
+import com.daegu.trafficalert.domain.RouteDashboardSnapshot
+import com.daegu.trafficalert.domain.TrafficGrade
+import com.daegu.trafficalert.ui.theme.T800Colors
+import com.daegu.trafficalert.ui.theme.T800HudPanel
+
+/**
+ * 3초 안에 '오늘 몇 분 일찍 나가야 하는가'를 판단하게 하는 T-800 HUD 홈 대시보드
+ */
+@Composable
+fun DashboardScreen(
+    snapshot: RouteDashboardSnapshot?,
+    notificationDenied: Boolean,
+    drivingMode: Boolean,
+    onRequestNotificationPermission: () -> Unit,
+    onOpenSetup: () -> Unit,
+    onOpenMap: () -> Unit,
+    onOpenIncidents: () -> Unit,
+    onRetrySync: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(T800Colors.BgPrimary)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (notificationDenied) {
+            T800HudPanel(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onRequestNotificationPermission() },
+                accentColor = T800Colors.HudDanger,
+            ) {
+                Text(
+                    text = "[알림 꺼짐] 출발 전 경보 수신 불가 — 탭하여 알림 권한 허용",
+                    color = T800Colors.HudDanger,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+
+        if (snapshot == null) {
+            EmptyRouteState(onOpenSetup = onOpenSetup)
+            return@Column
+        }
+
+        val accent = T800Colors.colorForGrade(snapshot.grade)
+        val gradeSymbol = when (snapshot.grade) {
+            TrafficGrade.NORMAL -> "[OK]"
+            TrafficGrade.CAUTION -> "[!]"
+            TrafficGrade.WARNING -> "[!!]"
+            TrafficGrade.DANGER -> "[X]"
+        }
+
+        // 상단 T-800 배경 + 어두운 오버레이 분리 + 핵심 3초 판단 숫자
+        T800HudPanel(
+            modifier = Modifier.fillMaxWidth(),
+            accentColor = accent,
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Image(
+                    painter = painterResource(
+                        id = if (snapshot.apiStatus == "OUTAGE") R.drawable.state_error_pistons
+                        else R.drawable.bg_dashboard_t800
+                    ),
+                    contentDescription = "T-800 엔도스켈레톤 HUD 배경",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(T800Colors.BgPrimary),
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(T800Colors.BgOverlay),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "$gradeSymbol ${snapshot.grade.labelKo} · DAEGU COMMUTE",
+                            color = accent,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        FreshnessChip(snapshot)
+                    }
+
+                    Text(
+                        text = if (snapshot.deltaMin > 0) "${snapshot.deltaMin}분 일찍 출발" else "정시 출발",
+                        color = accent,
+                        fontSize = if (drivingMode) 52.sp else 40.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+
+                    Text(
+                        text = "출발 권장 ${snapshot.recommendedLeaveAt}  |  예상 ${snapshot.routeAEstimatedMin}분",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontSize = if (drivingMode) 22.sp else 18.sp,
+                    )
+
+                    Text(
+                        text = snapshot.summaryOneLine,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = T800Colors.TextPrimary,
+                    )
+                }
+            }
+        }
+
+        if (snapshot.apiStatus == "OUTAGE" || snapshot.freshnessState == FreshnessState.STALE) {
+            T800HudPanel(
+                modifier = Modifier.fillMaxWidth(),
+                accentColor = T800Colors.HudDanger,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "데이터 수집 지연 (${snapshot.updatedAtLabel} 마지막 정상)",
+                        color = T800Colors.HudDanger,
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Button(
+                        onClick = onRetrySync,
+                        shape = RectangleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = T800Colors.HudDanger),
+                    ) {
+                        Text("재시도", color = T800Colors.TextPrimary)
+                    }
+                }
+            }
+        }
+
+        // 경로 A vs B 비교 패널 (운전 중 단순화 시에도 핵심 수치 유지)
+        T800HudPanel(modifier = Modifier.fillMaxWidth(), accentColor = T800Colors.HudCyan) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("경로 A / B 비교", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    RouteCompareCell(
+                        title = "주 경로(A)",
+                        minutes = snapshot.routeAEstimatedMin,
+                        recommended = snapshot.recommendedRouteType == "PRIMARY_A",
+                    )
+                    RouteCompareCell(
+                        title = "우회(B)",
+                        minutes = snapshot.routeBEstimatedMin,
+                        recommended = snapshot.recommendedRouteType == "ALT_B",
+                    )
+                }
+            }
+        }
+
+        if (!drivingMode) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HudActionButton("정체 지도", Modifier.weight(1f), onOpenMap)
+                HudActionButton("돌발 목록", Modifier.weight(1f), onOpenIncidents)
+                HudActionButton("경로 설정", Modifier.weight(1f), onOpenSetup)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FreshnessChip(snapshot: RouteDashboardSnapshot) {
+    val color = when (snapshot.freshnessState) {
+        FreshnessState.FRESH -> T800Colors.HudCyan
+        FreshnessState.WARN -> T800Colors.HudAmber
+        FreshnessState.STALE -> T800Colors.HudDanger
+    }
+    Text(
+        text = "${snapshot.freshnessMin}분 전 갱신 (${snapshot.updatedAtLabel})",
+        color = color,
+        style = MaterialTheme.typography.labelMedium,
+    )
+}
+
+@Composable
+private fun RouteCompareCell(title: String, minutes: Int?, recommended: Boolean) {
+    val border = if (recommended) T800Colors.HudCyan else T800Colors.BorderMetal
+    Column(
+        modifier = Modifier
+            .border(1.dp, border, RectangleShape)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = if (recommended) "$title [추천]" else title,
+            color = if (recommended) T800Colors.HudCyan else T800Colors.TextMuted,
+            style = MaterialTheme.typography.labelMedium,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = if (minutes != null) "${minutes}분" else "미등록",
+            style = MaterialTheme.typography.headlineMedium,
+        )
+    }
+}
+
+@Composable
+private fun EmptyRouteState(onOpenSetup: () -> Unit) {
+    T800HudPanel(modifier = Modifier.fillMaxWidth(), accentColor = T800Colors.HudCyan) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Image(
+                painter = painterResource(id = R.drawable.state_error_pistons),
+                contentDescription = "점검 중인 T-800 목 피스톤",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp),
+            )
+            Text("등록된 출퇴근 경로가 없습니다", style = MaterialTheme.typography.headlineMedium)
+            Text(
+                "상세 집/회사 주소 입력 없이 지도에서 출발·도착 구역만 선택하면 2분 내 설정됩니다.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = T800Colors.TextMuted,
+            )
+            Button(
+                onClick = onOpenSetup,
+                shape = RectangleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = T800Colors.HudCyan),
+            ) {
+                Text("출퇴근 경로 설정 시작", color = T800Colors.BgPrimary, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+fun HudActionButton(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RectangleShape,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = T800Colors.BgPanel,
+            contentColor = T800Colors.HudCyan,
+        ),
+    ) {
+        Text(label, fontWeight = FontWeight.Bold)
+    }
+}
