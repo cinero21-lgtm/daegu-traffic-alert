@@ -2,6 +2,11 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.kapt")
+}
+
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
 }
 
 android {
@@ -14,7 +19,12 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
-        manifestPlaceholders["KAKAO_MAP_APP_KEY"] = System.getenv("KAKAO_MAP_APP_KEY") ?: ""
+
+        val kakaoKey = System.getenv("KAKAO_MAP_APP_KEY") ?: ""
+        val backendUrl = System.getenv("DAEGU_BACKEND_URL") ?: "http://10.0.2.2:8787"
+        manifestPlaceholders["KAKAO_MAP_APP_KEY"] = kakaoKey
+        buildConfigField("String", "KAKAO_MAP_APP_KEY", "\"$kakaoKey\"")
+        buildConfigField("String", "BACKEND_BASE_URL", "\"$backendUrl\"")
     }
 
     buildTypes {
@@ -33,6 +43,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -50,6 +61,7 @@ dependencies {
     // 로컬 캐시(Room + DataStore)
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
+    kapt("androidx.room:room-compiler:2.6.1")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
 
     // 홈 위젯(Glance) & 백그라운드 보조(WorkManager)

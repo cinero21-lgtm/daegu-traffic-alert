@@ -81,5 +81,25 @@ assert.equal(
   true,
   "Missing mipmap-xxxhdpi/ic_launcher.png"
 );
+assert.equal(
+  fs.existsSync(path.join(root, "app/src/main/res/values/strings.xml")),
+  true,
+  "Missing values/strings.xml"
+);
+assert.equal(
+  fs.existsSync(path.join(root, "app/src/main/res/xml/network_security_config.xml")),
+  true,
+  "Missing xml/network_security_config.xml"
+);
+assert.equal(
+  fs.existsSync(path.join(root, "app/proguard-rules.pro")),
+  true,
+  "Missing proguard-rules.pro"
+);
+
+for (const file of ktFiles) {
+  const src = fs.readFileSync(file, "utf-8");
+  assert.equal(src.includes("TODO"), false, `Unresolved TODO found in ${file}`);
+}
 
 console.log(`ANDROID_SPEC_OK files=${ktFiles.length} drawables=${resDrawables.size}`);

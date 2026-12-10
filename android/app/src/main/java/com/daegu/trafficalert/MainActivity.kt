@@ -15,10 +15,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.daegu.trafficalert.data.CachedAlertEntity
+import com.daegu.trafficalert.data.ProfileSyncRepository
 import com.daegu.trafficalert.data.TrafficDatabase
 import com.daegu.trafficalert.data.TrafficPreferencesStore
-import com.daegu.trafficalert.domain.RouteDashboardSnapshot
-import com.daegu.trafficalert.domain.TrafficGrade
 import com.daegu.trafficalert.ui.screens.AlertDetailScreen
 import com.daegu.trafficalert.ui.screens.DaeguMapScreen
 import com.daegu.trafficalert.ui.screens.DashboardScreen
@@ -49,6 +48,7 @@ class MainActivity : ComponentActivity() {
 
         val prefs = TrafficPreferencesStore(this)
         val alertDao = TrafficDatabase.get(this).alertDao()
+        val syncRepo = ProfileSyncRepository(this, prefs)
 
         setContent {
             T800Theme {
@@ -68,7 +68,10 @@ class MainActivity : ComponentActivity() {
                         onOpenMap = { screen = AppScreen.Map },
                         onOpenIncidents = { screen = AppScreen.Incidents },
                         onRetrySync = {
-                            // TODO: Firestore/Cloud Function 수동 동기화 트리거 연결
+                            scope.launch {
+                                val id = snapshot?.profileId ?: "p_default"
+                                syncRepo.refreshDashboard(id)
+                            }
                         },
                     )
                     AppScreen.Map -> DaeguMapScreen(
@@ -89,28 +92,14 @@ class MainActivity : ComponentActivity() {
                         onSave = { profile ->
                             askNotificationPermission()
                             scope.launch {
-                                prefs.saveSnapshot(
-                                    RouteDashboardSnapshot(
-                                        profileId = profile.profileId,
-                                        grade = TrafficGrade.NORMAL,
-                                        deltaMin = 0,
-                                        routeAEstimatedMin = profile.baselineDurationMin,
-                                        routeBEstimatedMin = null,
-                                        recommendedRouteType = "PRIMARY_A",
-                                        recommendedLeaveAt = profile.departureTime,
-                                        summaryOneLine = "${profile.displayArea} 등록 완료 — 첫 수집 대기 중",
-                                        apiStatus = "OK",
-                                        freshnessMin = 0,
-                                        updatedAtLabel = "방금",
-                                    )
-                                )
+                                syncRepo.saveAndSyncProfile(profile)
                                 screen = AppScreen.Dashboard
                             }
                         },
                         onDeleteAllData = {
                             scope.launch {
-                                prefs.clearAll()
-                                alertDao.clearAll()
+                                val id = snapshot?.profileId ?: "p_default"
+                                syncRepo.deleteAll(id)
                                 screen = AppScreen.Dashboard
                             }
                         },

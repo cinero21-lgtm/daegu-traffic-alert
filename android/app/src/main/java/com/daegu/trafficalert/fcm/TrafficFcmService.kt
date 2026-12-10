@@ -17,6 +17,7 @@ import androidx.glance.appwidget.updateAll
 import com.daegu.trafficalert.MainActivity
 import com.daegu.trafficalert.R
 import com.daegu.trafficalert.data.CachedAlertEntity
+import com.daegu.trafficalert.data.ProfileSyncRepository
 import com.daegu.trafficalert.data.TrafficDatabase
 import com.daegu.trafficalert.data.TrafficPreferencesStore
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
@@ -27,6 +28,7 @@ import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 object TrafficNotificationChannels {
@@ -125,7 +127,13 @@ class TrafficFcmService : FirebaseMessagingService() {
     }
 
     override fun onNewToken(token: String) {
-        // TODO: Firestore commute_profiles.deviceToken 갱신 동기화
+        serviceScope.launch {
+            val profileId = TrafficPreferencesStore(applicationContext)
+                .snapshotFlow
+                .first()
+                ?.profileId ?: "p_default"
+            ProfileSyncRepository(applicationContext).syncNewToken(profileId, token)
+        }
     }
 
     private fun showNotification(
