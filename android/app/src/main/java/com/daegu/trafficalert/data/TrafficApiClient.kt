@@ -66,6 +66,21 @@ class TrafficApiClient(
             }
         }
 
+    suspend fun syncCalendarRoutes(): Result<List<String>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val json = requestJson("POST", "$baseUrl/calendar/sync", JSONObject())
+                val arr = json.optJSONArray("autoRoutes") ?: JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val id = item.optString("profileId", "")
+                        if (id.isNotBlank()) add(id)
+                    }
+                }
+            }
+        }
+
     suspend fun fetchDashboard(profileId: String): Result<RouteDashboardSnapshot> =
         withContext(Dispatchers.IO) {
             runCatching {

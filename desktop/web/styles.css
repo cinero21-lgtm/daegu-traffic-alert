@@ -148,6 +148,22 @@ body.hud-scanlines {
 .dir-btn.active { border-color: var(--hud-cyan); background: #11222d; }
 .dir-btn.active span { color: var(--hud-cyan); }
 
+.cal-sidebar-list { display: flex; flex-direction: column; gap: 5px; margin-top: 4px; }
+.cal-route-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  background: #0c1219;
+  border: 1px dashed var(--hud-amber);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  font-size: 12px;
+}
+.cal-route-btn.active { border-style: solid; border-color: var(--hud-cyan); background: #10202b; }
+.cal-route-btn small { font-size: 10.5px; color: var(--hud-amber); }
+
 .nav-list { display: flex; flex-direction: column; gap: 5px; }
 .nav-btn {
   text-align: left;

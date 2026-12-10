@@ -1,5 +1,6 @@
 const state = {
-  direction: "AM", // AM: 수성구(범어동) -> 북구, PM: 북구 -> 수성구(범어동)
+  direction: "AM", // AM: 수성구(범어동) -> 북구, PM: 북구 -> 수성구(범어동), CAL: 캘린더 자동 경로
+  activeProfileId: "p_am_beomeo_buk",
   view: "dashboard",
   mapRoute: "PRIMARY_A",
   drivingMode: false,
@@ -7,11 +8,13 @@ const state = {
   dashboard: null,
   alerts: [],
   keyStatus: { hasTrafficKey: false, hasIncidentKey: false, hasItsKey: false },
+  calendarStatus: { hasIcsUrl: false, hasLocalCache: false, eventCount: 0, autoRouteCount: 0 },
+  calendarPlan: { date: "", eventCount: 0, events: [], autoRoutes: [] },
   lastDiagnostic: null,
 };
 
 function currentProfileId() {
-  return state.direction === "PM" ? "p_pm_buk_beomeo" : "p_am_beomeo_buk";
+  return state.activeProfileId;
 }
 
 function currentPreset() {
@@ -134,6 +137,29 @@ function updateTelemetryBar() {
   const sb = document.getElementById("sidebar-status");
   sb.textContent = d ? `${meta.label} · ${d.updatedAtLabel}` : "STANDBY // NO ROUTE";
   sb.className = `mono-label ${meta.cls}`;
+
+  const calList = document.getElementById("calendar-sidebar-routes");
+  if (calList) {
+    const autoRoutes = state.calendarPlan?.autoRoutes ?? [];
+    if (autoRoutes.length === 0) {
+      calList.innerHTML = `<div class="mono-label muted-text" style="margin-top:4px;">캘린더 오늘 일정 ${state.calendarPlan?.eventCount ?? 0}건 (이동 자동경로 ${autoRoutes.length}건)</div>`;
+    } else {
+      calList.innerHTML =
+        `<div class="mono-label amber-text" style="margin-top:4px;">CALENDAR AUTO (${autoRoutes.length})</div>` +
+        autoRoutes
+          .map(
+            (r) => `
+          <button class="cal-route-btn ${state.activeProfileId === r.profileId ? "active" : ""}" data-cal-id="${esc(r.profileId)}">
+            <span>${esc(r.departureTime)} 출발 · ${esc(r.eventSummary)}</span>
+            <small>${esc(r.displayArea)}</small>
+          </button>`
+          )
+          .join("");
+      calList.querySelectorAll(".cal-route-btn").forEach((btn) => {
+        btn.onclick = () => selectCalendarProfile(btn.dataset.calId);
+      });
+    }
+  }
 }
 
 function renderDashboard() {
@@ -425,9 +451,46 @@ function renderSetup() {
   const d = state.dashboard;
   const preset = currentPreset();
   const k = state.keyStatus;
+  const cal = state.calendarStatus;
+  const calPlan = state.calendarPlan;
   const diag = state.lastDiagnostic;
 
   root.innerHTML = `
+    <div class="hud-panel stack" style="--accent: var(--hud-cyan);">
+      <div class="mono-label cyan-text">STEP 0. 구글 캘린더 연동 — 당일 운행 경로 자동 등록</div>
+      <ol class="guide-steps">
+        <li>
+          <a href="https://calendar.google.com/calendar/r/settings" target="_blank" rel="noopener noreferrer">구글 캘린더 설정</a> → 좌측 내 캘린더 선택 → <strong>[캘린더 통합]</strong> 섹션으로 스크롤합니다.
+        </li>
+        <li>
+          <strong>[이 캘린더의 비공개 주소(iCal 형식)]</strong> URL을 복사해 아래 입력칸에 붙여넣고 저장하세요. (로그인 토큰 만료 없이 당일 일정을 자동 수집합니다.)
+        </li>
+        <li>
+          일정 제목이나 장소에 대구 구·동(예: <code>대구 북구 엑스코</code>, <code>범어동 → 성서공단</code>)을 적어두면 당일 출발 시각에 맞춰 경로가 자동 등록됩니다.
+        </li>
+      </ol>
+      <div class="mono-label muted-text">
+        연동 상태: <strong class="${cal.hasIcsUrl ? "cyan-text" : cal.hasLocalCache ? "amber-text" : "danger-text"}">
+          ${cal.hasIcsUrl ? "iCal URL 연결됨" : cal.hasLocalCache ? "로컬 캘린더 캐시 연결됨" : "미연결"}
+        </strong> | 오늘(${esc(calPlan.date || "-")}) 일정: ${calPlan.eventCount ?? 0}건 | 자동 등록 경로: ${calPlan.autoRoutes?.length ?? 0}건
+      </div>
+      <div class="field">
+        <label>구글 캘린더 비공개 iCal(ICS) 주소</label>
+        <input id="inp-cal-ics" type="password" placeholder="https://calendar.google.com/calendar/ical/.../basic.ics" />
+      </div>
+      <div class="btn-group">
+        <button id="btn-save-cal" class="action-btn primary">iCal URL 저장 및 당일 동기화</button>
+        <button id="btn-sync-cal-now" class="action-btn">지금 당일 일정 동기화</button>
+        <button id="btn-cal-demo" class="action-btn">당일 대구 일정 샘플로 자동 등록 체험</button>
+      </div>
+      ${(calPlan.events ?? []).length ? `
+        <div class="code-box">
+          오늘 확인된 구글 캘린더 일정 (${calPlan.events.length}건):<br/>
+          ${calPlan.events.map((e) => `• [${esc(e.startHm)}] ${esc(e.summary)} ${e.location ? `(${esc(e.location)})` : ""}`).join("<br/>")}
+        </div>
+      ` : ""}
+    </div>
+
     <div class="hud-panel stack" style="--accent: var(--hud-amber);">
       <div class="mono-label amber-text">STEP 1. 공공데이터포털 API 무료 발급 및 연결 안내 (5분 소요)</div>
       <ol class="guide-steps">
@@ -482,6 +545,39 @@ function renderSetup() {
       </div>
     </div>
   `;
+
+  document.getElementById("btn-save-cal").onclick = async () => {
+    const icsUrl = document.getElementById("inp-cal-ics").value.trim();
+    await apiJson("/calendar/config", { method: "POST", body: JSON.stringify({ icsUrl }) });
+    await syncCalendarNow();
+  };
+
+  document.getElementById("btn-sync-cal-now").onclick = () => syncCalendarNow();
+
+  document.getElementById("btn-cal-demo").onclick = async () => {
+    const today = state.calendarPlan?.date || new Date().toISOString().slice(0, 10);
+    const res = await apiJson("/calendar/sync", {
+      method: "POST",
+      body: JSON.stringify({
+        targetDate: today,
+        events: [
+          {
+            id: "demo_exco_pm",
+            summary: "대구 북구 엑스코 외부 미팅",
+            location: "대구광역시 북구 산격동 엑스코",
+            start: { dateTime: `${today}T15:00:00+09:00` },
+          },
+          {
+            id: "demo_seongseo_am",
+            summary: "범어동 -> 성서공단 현장 점검",
+            start: { dateTime: `${today}T10:30:00+09:00` },
+          },
+        ],
+      }),
+    });
+    await refreshAll();
+    showToast("[OK] 당일 캘린더 자동 등록 완료", `오늘 이동 경로 ${res.autoRoutes?.length ?? 0}건이 좌측 사이드바에 등록되었습니다.`);
+  };
 
   document.getElementById("btn-save-keys").onclick = async () => {
     const body = {};
@@ -564,6 +660,16 @@ async function registerDefaultPair() {
   showToast("[OK] 오전·오후 주 경로 활성화", "수성구(범어동) ⇄ 대구 북구 왕복 경로가 준비되었습니다.");
 }
 
+async function syncCalendarNow() {
+  try {
+    const res = await apiJson("/calendar/sync", { method: "POST", body: "{}" });
+    await refreshAll();
+    showToast("[OK] 캘린더 동기화", `오늘 일정 ${res.eventCount}건 중 이동 경로 ${res.autoRoutes?.length ?? 0}건 자동 등록`);
+  } catch (err) {
+    showToast("[!] 캘린더 동기화 필요", `${err.message} — 위 STEP 0에서 iCal URL을 저장하세요.`, "WARNING");
+  }
+}
+
 async function refreshAll() {
   const id = currentProfileId();
   try {
@@ -575,6 +681,8 @@ async function refreshAll() {
     state.alerts = [];
   }
   state.keyStatus = await apiJson("/config/status");
+  state.calendarStatus = await apiJson("/calendar/status");
+  state.calendarPlan = await apiJson("/calendar/routes");
   renderAll();
 }
 
@@ -697,9 +805,19 @@ async function triggerLiveCollect() {
 
 function setDirection(dir) {
   state.direction = dir;
+  state.activeProfileId = dir === "PM" ? "p_pm_buk_beomeo" : "p_am_beomeo_buk";
   document.getElementById("btn-dir-am").classList.toggle("active", dir === "AM");
   document.getElementById("btn-dir-pm").classList.toggle("active", dir === "PM");
   refreshAll();
+}
+
+function selectCalendarProfile(profileId) {
+  state.direction = "CAL";
+  state.activeProfileId = profileId;
+  document.getElementById("btn-dir-am").classList.remove("active");
+  document.getElementById("btn-dir-pm").classList.remove("active");
+  refreshAll();
+  switchView("dashboard");
 }
 
 async function boot() {
@@ -741,6 +859,8 @@ async function boot() {
 
   const presetRes = await apiJson("/presets");
   state.presets = presetRes.presets ?? [];
+  // 앱 실행 시 당일 구글 캘린더 자동 동기화 시도 (미설정 시 조용히 기본 경로 유지)
+  try { await apiJson("/calendar/sync", { method: "POST", body: "{}" }); } catch {}
   await refreshAll();
 
   setTimeout(() => {
@@ -750,6 +870,9 @@ async function boot() {
   }, 1100);
 
   setInterval(drainDesktopNotifications, 4000);
+  setInterval(() => {
+    apiJson("/calendar/sync", { method: "POST", body: "{}" }).then(() => refreshAll()).catch(() => {});
+  }, 15 * 60 * 1000);
 }
 
 boot();
