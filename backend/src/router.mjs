@@ -1,5 +1,6 @@
 import { DAEGU_ZONES } from "./calendarSync.mjs";
 import { formatMinToHm, parseHmToMin } from "./engine.mjs";
+import { queryGoogleDirectionsRoute } from "./googleMapsRouter.mjs";
 
 /**
  * 대구 주요 목적지·교차로 앵커(실측 ITS nodeId + 좌표 + 도로명 힌트)
@@ -360,10 +361,33 @@ export async function findFastestCarRoute({
   departureTime = null,
   links = [],
   incidents = [],
+  googleMapsApiKey = null,
   kakaoRestKey = null,
   fetchFn = fetch,
 }) {
-  const originPlace = resolveDaeguPlace(originText || "범어동", links);
+  const originResolved = resolveDaeguPlace(originText || "범어동", links);
+
+  // 1순위: Google Maps Places + Directions (실시간 현재 교통정체 departure_time=now 반영)
+  let googleFallbackReason = null;
+  if (googleMapsApiKey) {
+    try {
+      const gResult = await queryGoogleDirectionsRoute({
+        originText: originText || "수성구 범어동",
+        destinationText,
+        originCoords: originResolved ? { id: originResolved.id, label: originResolved.label, lat: originResolved.lat, lng: originResolved.lng } : null,
+        departureTime,
+        apiKey: googleMapsApiKey,
+        fetchFn,
+      });
+      if (gResult.ok) return gResult;
+    } catch (err) {
+      googleFallbackReason = err?.message ?? "GOOGLE_MAPS_UNAVAILABLE";
+    }
+  } else {
+    googleFallbackReason = "GOOGLE_MAPS_KEY_NOT_CONFIGURED";
+  }
+
+  const originPlace = originResolved;
   const destPlace = resolveDaeguPlace(destinationText, links);
   if (!destPlace) {
     return {
@@ -461,6 +485,7 @@ export async function findFastestCarRoute({
   return {
     ok: true,
     engine: "ITS_LIVE_GRAPH_DIJKSTRA",
+    googleMapsStatus: googleFallbackReason,
     origin: originPlace,
     destination: destPlace,
     departureTime: depHm,
