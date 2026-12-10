@@ -12,6 +12,6 @@
    - `KAKAO_MAP_APP_KEY` (패키지명 + 키 해시 제한 등록)
    - `android/app/google-services.json` 및 `firebase deploy` (로그인/프로젝트 선택 필요)
 
-3. **Android SDK 플랫폼(`platforms;android-35`, `build-tools`) 미설치 및 실기기 ADB 미연결**
-   - 현재 `/opt/homebrew/share/android-commandlinetools`에는 `cmdline-tools`만 존재하며 `platforms/` 부재 + 샌드박스 네트워크 제한.
-   - 조치: `sdkmanager "platforms;android-35" "build-tools;35.0.0"` 설치 후 `./gradlew testDebugUnitTest assembleDebug` 및 실기기 `adb` Doze/FCM 테스트 실행 필요.
+3. **Android SDK 플랫폼(`platforms;android-35`, `build-tools`) 미설치, Gradle 데몬 TCP 소켓 샌드박스 제한 및 실기기 ADB 미연결**
+   - 현재 `/opt/homebrew/share/android-commandlinetools`에는 `cmdline-tools`만 존재하며 `platforms/` 부재 + 샌드박스 내 Gradle 데몬 소켓(`TcpIncomingConnector`) 연결 차단.
+   - 조치: 일반 터미널에서 `sdkmanager "platforms;android-35" "build-tools;35.0.0"` 설치 후 `gradle -p android :core-domain:test :app:assembleDebug` 및 실기기 `adb` Doze/FCM 테스트 실행 필요.

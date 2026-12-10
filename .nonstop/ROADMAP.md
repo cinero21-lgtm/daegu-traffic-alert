@@ -6,11 +6,11 @@
 - [x] 01. [Cycle 001] 백엔드 프로젝트 골격, 공통 스키마·상수(등급/쿨다운/1줄 포맷), 대구 소통·돌발·ITS 정규화 파서 + 장애 폴백
 - [x] 02. [Cycle 002] 지연 판정 엔진(경로 A/B 비교, 출발 권장 시각 역산, 등급·15분 쿨다운·조용한 시간·해소·복구)
 - [x] 03. [Cycle 003] 가짜 돌발 10종 시나리오(발생→악화→해소, API 장애→복구) 통합 검증 + 영속 상태 저장소(`JsonStateStore` / Firestore 어댑터)
-- [~] 04. [Cycle 004] Cloud Functions 핸들러(`collectTraffic`, `evaluateAndDispatch`, `syncProfile`) + 정기 브리핑(`60/30/10분`)·FCM 디스패처
+- [x] 04. [Cycle 004] Cloud Functions 핸들러(`collectTraffic`, `evaluateAndDispatch`, `syncProfile`) + 정기 브리핑(`60/30/10분`)·FCM 디스패처
 
 ## Phase 2: Android 네이티브 앱 골격 & 로컬·FCM 파이프라인
-- [ ] 05. [Cycle 005] Android Gradle/Compose 프로젝트 골격, Room + DataStore 모델, T-800 디자인 토큰(색상·타이포·각진 HUD 컴포넌트)
-- [ ] 06. [Cycle 006] 홈 대시보드·돌발 목록·알림 상세(외부 내비 딥링크)·프로필 설정·빈/오류/권한 거부 상태 화면 + 출발역산/UI 상태 로직 테스트
+- [x] 05. [Cycle 005] Android Gradle/Compose 프로젝트 골격, Room + DataStore 모델, T-800 디자인 토큰(색상·타이포·각진 HUD 컴포넌트)
+- [~] 06. [Cycle 006] 홈 대시보드·돌발 목록·알림 상세(외부 내비 딥링크)·프로필 설정·빈/오류/권한 거부 상태 화면 + 출발역산/UI 상태 로직 테스트
 - [ ] 07. [Cycle 007] FCM 수신 서비스(등급별 채널·소리·진동 분리), 카카오맵 경로 A/B 화면, Jetpack Glance 홈 위젯
 
 ## Phase 3: T-800 자산 생성 & 실데이터/실기기 연결 대기

@@ -1,7 +1,7 @@
 {
   "project_name": "daegu-traffic-alert",
-  "current_cycle": 4,
-  "active_stage": "phase2_android_skeleton",
+  "current_cycle": 5,
+  "active_stage": "phase2_android_screens",
   "north_star_status": "in_progress",
   "consecutive_failures": 0,
   "last_failure_signature": "",
@@ -11,8 +11,8 @@
   "blocked_items": [
     "public_data_api_keys",
     "kakao_map_key_and_firebase",
-    "android_sdk_platforms_and_device"
+    "android_sdk_platforms_gradle_sandbox_and_device"
   ],
-  "next_action": "Cycle 005: Android Gradle/Compose 골격, Room/DataStore 모델, T-800 HUD 테마 구현",
-  "updated_at": "2026-12-10T11:06:00Z"
+  "next_action": "Cycle 006: Compose 6개 핵심 화면 및 외부 내비 딥링크·상태 분기 구현",
+  "updated_at": "2026-12-10T11:12:00Z"
 }
