@@ -1,25 +1,18 @@
-# 터미널 ↔ 데스크톱 채팅 세션 무손실 승계 지시문 (`HANDOFF_PROMPT.md`)
+# Antigravity ↔ Codex / 터미널 무손실 승계 지시문 (`HANDOFF_PROMPT.md`)
 
-## 1. 터미널 루프 → 데스크톱 앱 채팅 세션으로 넘길 때
-1) 먼저 새 터미널에서 안전 정지 신호를 보낸다:
-```bash
-touch .nonstop/STOP
-```
-2) 루프가 멈추면 데스크톱 채팅창에 아래 문구를 그대로 붙여넣는다:
+## 1. Codex에서 100% 싱크로율로 이어갈 때 (복붙용 프롬프트)
+아래 문구를 Codex 새 세션에 그대로 붙여넣으세요:
 
 ```text
-터미널에서 실행하던 무정지 개발 루프를 정지했고, 이제부터 이 채팅 세션에서 그대로 승계해 무정지로 진행한다.
-지금까지 완성된 코드와 커밋은 절대 되돌리지 말고 보존하라.
+이 저장소(cinero21-lgtm/daegu-traffic-alert)는 Antigravity에서 Cycle 021까지 개발·검증된 상태이며, 이제부터 Codex가 동일한 컨텍스트와 100% 싱크로율로 작업을 이어받는다.
 
-1. `git status`, `git log -n 3`으로 마지막 저장 상태를 확인하라(미커밋 완료분이 있으면 먼저 커밋).
-2. 컨텍스트 절약을 위해 오직 `.nonstop/NORTH_STAR.md`, `.nonstop/ROADMAP.md`, `.nonstop/state.json`, 그리고 가장 최근 `.nonstop/cycles/cycle-NNN.md` 단 1개만 읽어 현재 위치를 파악하라.
-3. 사용자 질문·승인 요청·중간 완료 보고 없이 바로 다음 미완료 단계부터 `기획 → 예측 → 개발 → 문제판단 → 최소검수 → 수정·커밋` 6단계 사이클을 계속 반복하라.
-4. 무제한 테스트로 토큰과 컨텍스트를 낭비하지 마라. 매 사이클 검수는 수정한 모듈 단일 테스트 1개만 요약 실행하라.
+1. 먼저 `AGENTS.md`, `.nonstop/NORTH_STAR.md`, `.nonstop/ROADMAP.md`, `.nonstop/state.json`, `.nonstop/BLOCKED.md`, 그리고 가장 최근 사이클 파일(`.nonstop/cycles/cycle-021.md`) 단 1개만 읽어 현재 상태를 정확히 파악하라.
+2. 지금까지 완성된 코드·T-800 HUD 디자인 규칙(16:9 비율 유지, #0B0E13/#00C2D1/#E10600, 0px 각진 패널)·주 이용 경로(오전 범어동→북구, 오후 북구→범어동)·구글 캘린더 자동 등록을 절대 되돌리거나 임의로 변경하지 마라.
+3. 모든 검수는 `.nonstop/run-minimal-check.sh`를 사용하고, API 키/Firebase/실기기 없이 mock 통과를 실연동 완료로 선언하지 마라.
+4. 변경 작업 시 `.nonstop/cycles/cycle-NNN.md`(30줄 이내), `.nonstop/ROADMAP.md`, `.nonstop/state.json`을 함께 갱신하고 커밋하라.
 ```
 
----
-
-## 2. 데스크톱 앱 채팅 → 다시 터미널 무정지 루프로 넘길 때
+## 2. 터미널 루프 재개 시
 ```bash
 rm -f .nonstop/STOP
 caffeinate -dimsu zsh .nonstop/nonstop-loop.sh
