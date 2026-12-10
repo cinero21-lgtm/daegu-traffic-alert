@@ -2,8 +2,16 @@
 .nonstop/STOP
 __pycache__/
 *.pyc
+.env
+*.env
+backend/data/
+backend/samples/
 android/local.properties
 android/.gradle/
 android/app/build/
 android/core-domain/build/
+android/app/google-services.json
+*.apk
+*.keystore
+*.jks
 desktop/build/
