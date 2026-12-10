@@ -70,8 +70,10 @@ fun DaeguMapScreen(
             val segment = RouteLineSegment.from(linePoints).setStyles(style)
             layer.addRouteLine(RouteLineOptions.from(segment))
 
-            val center = if (snapshot?.incidentLat != null && snapshot.incidentLng != null) {
-                LatLng.from(snapshot.incidentLat!!, snapshot.incidentLng!!)
+            val incLat = snapshot?.incidentLat
+            val incLng = snapshot?.incidentLng
+            val center = if (incLat != null && incLng != null) {
+                LatLng.from(incLat, incLng)
             } else {
                 linePoints[linePoints.size / 2]
             }

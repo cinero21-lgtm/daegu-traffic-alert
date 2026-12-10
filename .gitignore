@@ -2,3 +2,7 @@
 .nonstop/STOP
 __pycache__/
 *.pyc
+android/local.properties
+android/.gradle/
+android/app/build/
+android/core-domain/build/

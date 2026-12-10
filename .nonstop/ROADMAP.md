@@ -18,5 +18,5 @@
 - [x] 09. [Cycle 009] 백엔드 HTTP REST API 서버(`server.mjs`: 프로필·대시보드·돌발 목록·수집 트리거) 구현 및 HTTP 통합 검증
 - [x] 10. [Cycle 010] Android Gradle Room KSP/BuildConfig 보강 + HTTP 동기화 클라이언트(`TrafficApiClient`) 및 `TODO` 제거
 - [x] 11. [Cycle 011] 스플래시 자산(`bg_splash_t800`)·스플래시 화면, 카카오맵 폴리라인/마커, 경로 A/B 설정 완성
-- [~] 12. [Cycle 012] Android SDK 확인 및 실제 Gradle `:core-domain:test` · `:app:assembleDebug` APK 빌드 검증
+- [x] 12. [Cycle 012] Android SDK 확인 및 실제 Gradle `:core-domain:test` · `:app:assembleDebug` APK 빌드 검증
 - [!] 13. [BLOCKED] 공공데이터포털/ITS/카카오맵 실API 키 발급, Firebase 배포 및 실기기 7일 병행 검증

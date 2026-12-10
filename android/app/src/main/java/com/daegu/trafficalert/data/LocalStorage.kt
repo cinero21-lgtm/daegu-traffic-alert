@@ -119,8 +119,9 @@ class TrafficPreferencesStore(private val context: Context) {
             prefs[Keys.GRADE] = snapshot.grade.name
             prefs[Keys.DELTA_MIN] = snapshot.deltaMin
             prefs[Keys.ROUTE_A_MIN] = snapshot.routeAEstimatedMin
-            if (snapshot.routeBEstimatedMin != null) {
-                prefs[Keys.ROUTE_B_MIN] = snapshot.routeBEstimatedMin
+            val routeBMin = snapshot.routeBEstimatedMin
+            if (routeBMin != null) {
+                prefs[Keys.ROUTE_B_MIN] = routeBMin
             } else {
                 prefs.remove(Keys.ROUTE_B_MIN)
             }

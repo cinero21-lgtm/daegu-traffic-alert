@@ -1,18 +1,18 @@
 {
   "project_name": "daegu-traffic-alert",
-  "current_cycle": 11,
-  "active_stage": "phase3_android_build_verify",
-  "north_star_status": "in_progress",
+  "current_cycle": 12,
+  "active_stage": "apk_built_awaiting_live_keys_and_device",
+  "north_star_status": "apk_and_backend_verified_blocked_on_live_keys_and_device",
   "consecutive_failures": 0,
   "last_failure_signature": "",
-  "last_full_suite_cycle": 8,
+  "last_full_suite_cycle": 12,
   "last_commit": "pending",
   "last_session_surface": "chat_session",
   "blocked_items": [
     "public_data_api_keys",
     "kakao_map_key_and_firebase",
-    "android_sdk_platforms_gradle_sandbox_and_device"
+    "physical_device_adb_and_7day_commute_test"
   ],
-  "next_action": "Cycle 012: Android SDK/Gradle 빌드 스크립트 작성 및 실제 컴파일·APK 빌드 시도",
-  "updated_at": "2026-12-10T13:10:00Z"
+  "next_action": "BLOCKED.md의 API 키 및 google-services.json 등록 후 app-debug.apk 실기기 설치·FCM 실증",
+  "updated_at": "2026-12-10T13:06:00Z"
 }
