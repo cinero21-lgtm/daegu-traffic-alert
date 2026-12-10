@@ -1,0 +1,4 @@
+.nonstop/logs/
+.nonstop/STOP
+__pycache__/
+*.pyc

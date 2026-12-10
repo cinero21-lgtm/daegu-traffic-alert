@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0.0",
+  "git_safety": {
+    "require_baseline_commit": true,
+    "commit_every_cycle": true,
+    "allow_git_push": false,
+    "allow_destructive_git_reset": false,
+    "rollback_on_deploy_boot_failure": true
+  },
+  "live_environment_protection": {
+    "allow_untargeted_external_messages": false,
+    "allowed_live_test_targets": ["SELF_CHAT_ONLY", "EXPLICIT_WHITELIST_TEST_TARGET"],
+    "preserve_production_databases": true,
+    "schema_changes_migration_only": true,
+    "forbid_secret_or_pii_logging": true,
+    "forbid_bypassing_os_or_platform_security": true
+  },
+  "anti_fake_done": {
+    "mock_only_counts_as_complete": false,
+    "self_loopback_counts_as_external_e2e": false,
+    "require_state_transition_evidence": true
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "schema_version": "1.0.0",
+  "loop_name": "nonstop-recursive-dev",
+  "cycle_stages": ["plan", "predict", "build", "judge", "verify", "fix_and_commit"],
+  "context_rot_protection": {
+    "startup_read_files_only": [
+      ".nonstop/NORTH_STAR.md",
+      ".nonstop/ROADMAP.md",
+      ".nonstop/state.json",
+      "LATEST_SINGLE_CYCLE_FILE"
+    ],
+    "forbid_reading_old_cycles": true,
+    "max_cycle_markdown_lines": 30,
+    "max_verify_stdout_lines_on_pass": 1,
+    "max_verify_stderr_lines_on_fail": 25,
+    "max_cycles_per_cli_session": 4
+  },
+  "minimal_verification_policy": {
+    "per_cycle_scope": "changed_module_only",
+    "per_cycle_timeout_seconds": 30,
+    "full_suite_interval_cycles": 8,
+    "run_full_suite_before_live_deploy": true,
+    "live_e2e_only_when_core_pipeline_changed": true,
+    "live_e2e_runs_per_trigger": 1,
+    "forbidden_activities": [
+      "repeated_identical_test_runs",
+      "soak_or_endurance_testing",
+      "coverage_only_cycles",
+      "docs_or_formatting_only_cycles",
+      "side_features_before_north_star_complete"
+    ]
+  },
+  "resilience_policy": {
+    "consecutive_same_failure_pivot_threshold": 2,
+    "quick_exit_threshold_seconds": 90,
+    "quota_backoff_minutes": [10, 20, 30, 60],
+    "stop_signal_file": ".nonstop/STOP"
+  }
+}

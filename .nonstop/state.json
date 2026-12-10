@@ -1,0 +1,14 @@
+{
+  "project_name": "daegu-traffic-alert",
+  "current_cycle": 0,
+  "active_stage": "idle",
+  "north_star_status": "not_started",
+  "consecutive_failures": 0,
+  "last_failure_signature": "",
+  "last_full_suite_cycle": 0,
+  "last_commit": "NONE",
+  "last_session_surface": "terminal_loop",
+  "blocked_items": [],
+  "next_action": "Cycle 001: NORTH_STAR.md 확인 및 실제 로그/DB 기반 FAILURE_ANALYSIS.md 작성",
+  "updated_at": "2026-12-10T10:50:16Z"
+}
