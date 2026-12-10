@@ -21,6 +21,8 @@ export class JsonStateStore {
       routes: {},
       routeStates: {},
       alertLogs: {},
+      alertHistory: [],
+      pendingNotifications: [],
     };
   }
 
@@ -72,6 +74,8 @@ export class JsonStateStore {
     for (const key of Object.keys(this.data.alertLogs)) {
       if (key.startsWith(`${profileId}_`)) delete this.data.alertLogs[key];
     }
+    this.data.alertHistory = (this.data.alertHistory ?? []).filter((a) => a.profileId !== profileId);
+    this.data.pendingNotifications = (this.data.pendingNotifications ?? []).filter((n) => n.profileId !== profileId);
     this._flush();
   }
 
@@ -106,9 +110,34 @@ export class JsonStateStore {
   }
 
   async appendAlertLogs(entries) {
-    for (const entry of entries ?? []) {
+    if (!entries?.length) return;
+    if (!Array.isArray(this.data.alertHistory)) this.data.alertHistory = [];
+    for (const entry of entries) {
       this.data.alertLogs[entry.alertKey] = entry;
+      this.data.alertHistory.unshift(entry);
     }
+    this.data.alertHistory = this.data.alertHistory.slice(0, 100);
     this._flush();
+  }
+
+  async listAlertHistory(profileId = null) {
+    const list = this.data.alertHistory ?? [];
+    return profileId ? list.filter((a) => a.profileId === profileId) : list;
+  }
+
+  async enqueueNotification(payload) {
+    if (!Array.isArray(this.data.pendingNotifications)) this.data.pendingNotifications = [];
+    this.data.pendingNotifications.push(payload);
+    this.data.pendingNotifications = this.data.pendingNotifications.slice(-20);
+    this._flush();
+  }
+
+  async drainNotifications() {
+    const items = this.data.pendingNotifications ?? [];
+    if (items.length > 0) {
+      this.data.pendingNotifications = [];
+      this._flush();
+    }
+    return items;
   }
 }

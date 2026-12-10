@@ -20,3 +20,8 @@
 - [x] 11. [Cycle 011] 스플래시 자산(`bg_splash_t800`)·스플래시 화면, 카카오맵 폴리라인/마커, 경로 A/B 설정 완성
 - [x] 12. [Cycle 012] Android SDK 확인 및 실제 Gradle `:core-domain:test` · `:app:assembleDebug` APK 빌드 검증
 - [!] 13. [BLOCKED] 공공데이터포털/ITS/카카오맵 실API 키 발급, Firebase 배포 및 실기기 7일 병행 검증
+
+## Phase 4: 맥미니(macOS) PC 테스트 버전 개발·설치·실행
+- [x] 14. [Cycle 013] 백엔드 확장(정적 UI 서빙, 프리셋·알림이력·실키 저장/상태 조회, 실시간 이벤트 큐) 및 테스트
+- [~] 15. [Cycle 014] T-800 HUD 데스크톱 UI(대시보드·대구 A/B 캔버스 지도·돌발목록·프로필·PC 시뮬레이터) 구현 및 검증
+- [ ] 16. [Cycle 015] macOS 네이티브 `.app`(`Swift WKWebView` + 내장 백엔드 + `.icns` + 알림 브리지) 빌드·설치·실행 검증

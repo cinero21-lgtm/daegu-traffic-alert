@@ -1,20 +1,60 @@
+import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { runLiveCollection } from "./collector.mjs";
 import { evaluateProfile } from "./engine.mjs";
+import { DAEGU_PRESETS } from "./presets.mjs";
 import { JsonStateStore } from "./stateStore.mjs";
 import { runEvaluationCycle } from "./worker.mjs";
 
 const MAX_BODY_BYTES = 64 * 1024;
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PROJECT_ROOT = path.resolve(__dirname, "../..");
+
+const MIME_TYPES = Object.freeze({
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".webp": "image/webp",
+  ".json": "application/json; charset=utf-8",
+});
 
 function sendJson(res, statusCode, body) {
   const payload = JSON.stringify(body);
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(payload),
+    "Cache-Control": "no-store",
   });
   res.end(payload);
+}
+
+function sendStaticFile(res, baseDir, relPath) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(relPath);
+  } catch {
+    return sendJson(res, 400, { error: "BAD_PATH" });
+  }
+  const safeBase = path.resolve(baseDir);
+  const target = path.resolve(safeBase, decoded);
+  if (!target.startsWith(`${safeBase}${path.sep}`) && target !== safeBase) {
+    return sendJson(res, 403, { error: "FORBIDDEN" });
+  }
+  if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+    return sendJson(res, 404, { error: "ASSET_NOT_FOUND" });
+  }
+  const ext = path.extname(target).toLowerCase();
+  const data = fs.readFileSync(target);
+  res.writeHead(200, {
+    "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream",
+    "Content-Length": data.length,
+    "Cache-Control": ext === ".png" ? "public, max-age=3600" : "no-store",
+  });
+  res.end(data);
 }
 
 async function readJsonBody(req) {
@@ -42,7 +82,35 @@ async function readJsonBody(req) {
   });
 }
 
-function toDashboardDto(profile, state, latestSnapshot) {
+function loadEnvFile(envPath, targetEnv) {
+  if (!envPath || !fs.existsSync(envPath)) return;
+  const lines = fs.readFileSync(envPath, "utf-8").split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    const val = trimmed.slice(eq + 1).trim();
+    if (key && !(key in targetEnv)) targetEnv[key] = val;
+  }
+}
+
+function saveEnvKeys(envPath, updates) {
+  const existing = {};
+  if (fs.existsSync(envPath)) loadEnvFile(envPath, existing);
+  for (const [k, v] of Object.entries(updates)) {
+    if (typeof v === "string" && v.trim() !== "") existing[k] = v.trim();
+    else if (v === "") delete existing[k];
+  }
+  fs.mkdirSync(path.dirname(envPath), { recursive: true });
+  const body = Object.entries(existing)
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+  fs.writeFileSync(envPath, body ? `${body}\n` : "", { encoding: "utf-8", mode: 0o600 });
+}
+
+function toDashboardDto(profile, state, latestSnapshot, routeA, routeB) {
   const updatedIso = state?.evaluatedAt ?? latestSnapshot?.fetchedAt ?? new Date().toISOString();
   const fetchedMs = Date.parse(latestSnapshot?.lastHealthyAt ?? latestSnapshot?.fetchedAt ?? updatedIso);
   const freshnessMin = Number.isFinite(fetchedMs)
@@ -52,6 +120,11 @@ function toDashboardDto(profile, state, latestSnapshot) {
   return {
     profileId: profile.profileId,
     displayArea: profile.displayArea ?? profile.label ?? "대구 출퇴근",
+    departureTime: profile.departureTime,
+    targetArrivalTime: profile.targetArrivalTime,
+    baselineDurationMin: profile.baselineDurationMin,
+    alertThresholdMin: profile.alertThresholdMin,
+    quietModeEnabled: Boolean(profile.quietModeEnabled),
     grade: state?.grade ?? "NORMAL",
     deltaMin: state?.deltaMin ?? 0,
     routeAEstimatedMin: state?.routeA?.estimatedMin ?? profile.baselineDurationMin ?? 40,
@@ -62,24 +135,56 @@ function toDashboardDto(profile, state, latestSnapshot) {
     apiStatus: state?.apiStatus ?? latestSnapshot?.status ?? "OK",
     freshnessMin,
     updatedAtLabel: updatedIso.slice(11, 16),
+    routeA,
+    routeB,
     incidents: latestSnapshot?.incidents ?? [],
+    matchedIncidentIds: (state?.routeA?.matchedIncidents ?? []).map((i) => i.incidentId),
     primaryIncident: state?.primaryIncident ?? null,
   };
 }
 
 /**
- * 대구 실시간 교통 알림 HTTP 요청 핸들러 (http.createServer 및 Cloud Functions HTTP 공용)
+ * 대구 실시간 교통 알림 HTTP 요청 핸들러 (http.createServer, 맥미니 PC 앱 및 Cloud Functions 공용)
  */
 export function createRequestHandler({
   store,
   env = process.env,
-  sendFcmFn = async () => ({ messageId: "dry_run" }),
+  envFilePath = path.join(PROJECT_ROOT, "backend/.env"),
+  webDir = path.join(PROJECT_ROOT, "desktop/web"),
+  assetsDir = path.join(PROJECT_ROOT, "assets"),
+  sendFcmFn = null,
 } = {}) {
+  const effectiveSendFcm =
+    sendFcmFn ??
+    (async (msg) => {
+      await store.enqueueNotification({
+        profileId: msg.data.profileId,
+        alertKey: msg.data.alertKey,
+        alertType: msg.data.alertType,
+        grade: msg.data.grade,
+        deltaMin: Number(msg.data.deltaMin ?? 0),
+        recommendedLeaveAt: msg.data.recommendedLeaveAt,
+        messageOneLine: msg.data.messageOneLine,
+        createdAt: new Date().toISOString(),
+      });
+      return { messageId: `pc_${Date.now()}` };
+    });
+
   return async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const pathname = url.pathname;
 
     try {
+      if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
+        return sendStaticFile(res, webDir, "index.html");
+      }
+      if (req.method === "GET" && pathname.startsWith("/web/")) {
+        return sendStaticFile(res, webDir, pathname.slice("/web/".length));
+      }
+      if (req.method === "GET" && pathname.startsWith("/assets/")) {
+        return sendStaticFile(res, assetsDir, pathname.slice("/assets/".length));
+      }
+
       if (req.method === "GET" && pathname === "/health") {
         const latest = await store.getLatestSnapshot();
         return sendJson(res, 200, {
@@ -89,45 +194,97 @@ export function createRequestHandler({
         });
       }
 
+      if (req.method === "GET" && pathname === "/presets") {
+        return sendJson(res, 200, { presets: DAEGU_PRESETS });
+      }
+
+      if (req.method === "GET" && pathname === "/config/status") {
+        return sendJson(res, 200, {
+          hasTrafficKey: Boolean(env.DAEGU_TRAFFIC_API_KEY),
+          hasIncidentKey: Boolean(env.DAEGU_INCIDENT_API_KEY),
+          hasItsKey: Boolean(env.ITS_API_KEY),
+        });
+      }
+
+      if (req.method === "POST" && pathname === "/config/keys") {
+        const body = await readJsonBody(req);
+        const updates = {};
+        if (typeof body.daeguTrafficKey === "string") {
+          updates.DAEGU_TRAFFIC_API_KEY = body.daeguTrafficKey.trim();
+          if (updates.DAEGU_TRAFFIC_API_KEY) env.DAEGU_TRAFFIC_API_KEY = updates.DAEGU_TRAFFIC_API_KEY;
+          else delete env.DAEGU_TRAFFIC_API_KEY;
+        }
+        if (typeof body.daeguIncidentKey === "string") {
+          updates.DAEGU_INCIDENT_API_KEY = body.daeguIncidentKey.trim();
+          if (updates.DAEGU_INCIDENT_API_KEY) env.DAEGU_INCIDENT_API_KEY = updates.DAEGU_INCIDENT_API_KEY;
+          else delete env.DAEGU_INCIDENT_API_KEY;
+        }
+        if (typeof body.itsKey === "string") {
+          updates.ITS_API_KEY = body.itsKey.trim();
+          if (updates.ITS_API_KEY) env.ITS_API_KEY = updates.ITS_API_KEY;
+          else delete env.ITS_API_KEY;
+        }
+        saveEnvKeys(envFilePath, updates);
+        return sendJson(res, 200, {
+          saved: true,
+          hasTrafficKey: Boolean(env.DAEGU_TRAFFIC_API_KEY),
+          hasIncidentKey: Boolean(env.DAEGU_INCIDENT_API_KEY),
+          hasItsKey: Boolean(env.ITS_API_KEY),
+        });
+      }
+
+      if (req.method === "GET" && pathname === "/notifications/poll") {
+        const notifications = await store.drainNotifications();
+        return sendJson(res, 200, { notifications });
+      }
+
+      const alertsMatch = pathname.match(/^\/alerts\/([^/]+)$/);
+      if (req.method === "GET" && alertsMatch) {
+        const profileId = decodeURIComponent(alertsMatch[1]);
+        const alerts = await store.listAlertHistory(profileId);
+        return sendJson(res, 200, { alerts });
+      }
+
       if (req.method === "POST" && pathname === "/profiles") {
         const body = await readJsonBody(req);
         if (!body.profileId || !body.departureTime) {
           return sendJson(res, 400, { error: "profileId and departureTime are required" });
         }
 
-        const routeAId = body.routeA?.routeId ?? `${body.profileId}_route_a`;
-        const routeBId = body.routeB ? body.routeB.routeId ?? `${body.profileId}_route_b` : null;
+        const preset = DAEGU_PRESETS.find((p) => p.id === body.presetId) ?? DAEGU_PRESETS[0];
+        const routeAInput = body.routeA ?? preset.routeA;
+        const routeBInput = body.routeB === null ? null : (body.routeB ?? preset.routeB);
+
+        const routeAId = routeAInput.routeId ?? `${body.profileId}_route_a`;
+        const routeBId = routeBInput ? routeBInput.routeId ?? `${body.profileId}_route_b` : null;
 
         await store.upsertRoute({
           routeId: routeAId,
           type: "PRIMARY_A",
-          displayArea: body.displayArea ?? "주 경로(A)",
-          waypoints: body.routeA?.waypoints ?? [
-            { lat: 35.858, lng: 128.630 },
-            { lat: 35.855, lng: 128.530 },
-          ],
-          linkIds: body.routeA?.linkIds ?? ["L1", "L2"],
+          displayArea: routeAInput.displayArea ?? body.displayArea ?? "주 경로(A)",
+          waypoints: routeAInput.waypoints ?? preset.routeA.waypoints,
+          linkIds: routeAInput.linkIds ?? preset.routeA.linkIds,
         });
 
-        if (routeBId) {
+        if (routeBId && routeBInput) {
           await store.upsertRoute({
             routeId: routeBId,
             type: "ALT_B",
-            displayArea: body.routeB?.displayArea ?? "우회 경로(B)",
-            waypoints: body.routeB?.waypoints ?? [],
-            linkIds: body.routeB?.linkIds ?? [],
+            displayArea: routeBInput.displayArea ?? "우회 경로(B)",
+            waypoints: routeBInput.waypoints ?? preset.routeB.waypoints,
+            linkIds: routeBInput.linkIds ?? preset.routeB.linkIds,
           });
         }
 
         const profile = {
           profileId: String(body.profileId),
-          deviceToken: body.deviceToken ? String(body.deviceToken) : "",
-          label: String(body.label ?? `출근 (${body.displayArea ?? "대구"})`),
-          displayArea: String(body.displayArea ?? "수성구 → 달서구"),
+          deviceToken: body.deviceToken ? String(body.deviceToken) : "pc_desktop_local",
+          label: String(body.label ?? `출근 (${body.displayArea ?? preset.label})`),
+          displayArea: String(body.displayArea ?? preset.label),
           activeDays: Array.isArray(body.activeDays) ? body.activeDays : [1, 2, 3, 4, 5],
           departureTime: String(body.departureTime),
           targetArrivalTime: String(body.targetArrivalTime ?? "08:25"),
-          baselineDurationMin: Number(body.baselineDurationMin ?? 40),
+          baselineDurationMin: Number(body.baselineDurationMin ?? preset.baselineDurationMin),
           alertThresholdMin: Number(body.alertThresholdMin ?? 5),
           bufferMin: Number(body.bufferMin ?? 5),
           quietModeEnabled: Boolean(body.quietModeEnabled),
@@ -137,7 +294,6 @@ export function createRequestHandler({
         };
         await store.upsertProfile(profile);
 
-        // 최신 스냅샷이 이미 있으면 즉시 초기 판정 저장
         const latest = await store.getLatestSnapshot();
         if (latest) {
           const evalRes = evaluateProfile({
@@ -182,7 +338,9 @@ export function createRequestHandler({
 
         const state = await store.getRouteState(profileId);
         const latest = await store.getLatestSnapshot();
-        return sendJson(res, 200, toDashboardDto(profile, state, latest));
+        const routeA = await store.getRoute(profile.routeAId);
+        const routeB = await store.getRoute(profile.routeBId);
+        return sendJson(res, 200, toDashboardDto(profile, state, latest, routeA, routeB));
       }
 
       if (req.method === "POST" && pathname === "/collect/live") {
@@ -194,7 +352,11 @@ export function createRequestHandler({
             sourceStatus: snapshot.sourceStatus,
           });
         }
-        const report = await runEvaluationCycle({ store, snapshot, sendFcmFn });
+        const report = await runEvaluationCycle({
+          store,
+          snapshot,
+          sendFcmFn: effectiveSendFcm,
+        });
         return sendJson(res, 200, report);
       }
 
@@ -210,7 +372,7 @@ export function createRequestHandler({
         const report = await runEvaluationCycle({
           store,
           snapshot,
-          sendFcmFn,
+          sendFcmFn: effectiveSendFcm,
           nowIso: body.nowIso ?? new Date().toISOString(),
         });
         return sendJson(res, 200, report);
@@ -231,11 +393,14 @@ export function createTrafficServer(options = {}) {
   return http.createServer(createRequestHandler(options));
 }
 
-// CLI 직접 실행 시 HTTP 서버 기동
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT ?? 8787);
-  const storePath = path.resolve(process.cwd(), "data/server-state.json");
-  const server = createTrafficServer({ store: new JsonStateStore(storePath), env: process.env });
+  const dataDir = process.env.DAEGU_DATA_DIR || path.resolve(PROJECT_ROOT, "backend/data");
+  const envFile = process.env.DAEGU_ENV_FILE || path.resolve(PROJECT_ROOT, "backend/.env");
+  loadEnvFile(envFile, process.env);
+
+  const store = new JsonStateStore(path.join(dataDir, "server-state.json"));
+  const server = createTrafficServer({ store, env: process.env, envFilePath: envFile });
   server.listen(port, "127.0.0.1", () => {
     console.log(`Daegu Traffic Backend listening on http://127.0.0.1:${port}`);
   });
