@@ -1,7 +1,7 @@
 {
   "project_name": "daegu-traffic-alert",
-  "current_cycle": 13,
-  "active_stage": "phase4_desktop_hud_ui",
+  "current_cycle": 14,
+  "active_stage": "phase4_macos_native_app_install",
   "north_star_status": "in_progress",
   "consecutive_failures": 0,
   "last_failure_signature": "",
@@ -13,6 +13,6 @@
     "kakao_map_key_and_firebase",
     "physical_device_adb_and_7day_commute_test"
   ],
-  "next_action": "Cycle 014: T-800 HUD 데스크톱 UI 구현 및 서빙 검증",
-  "updated_at": "2026-12-10T15:18:00Z"
+  "next_action": "Cycle 015: DaeguTrafficAlert.app 빌드, 설치 및 Mac mini 실행 검증",
+  "updated_at": "2026-12-10T15:24:00Z"
 }

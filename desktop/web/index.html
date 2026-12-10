@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DAEGU TRAFFIC ALERT // T-800 HUD (Mac mini PC)</title>
+  <link rel="stylesheet" href="/web/styles.css" />
+</head>
+<body>
+  <!-- 스플래시 오버레이 -->
+  <div id="splash-screen" class="splash">
+    <img src="/assets/bg_splash_t800.png" alt="T-800 엔도스켈레톤 스플래시" class="splash-bg" />
+    <div class="splash-overlay"></div>
+    <div class="splash-content">
+      <div class="mono-label danger-text">DAEGU TRAFFIC ALERT // T-800 ENDOSKELETON HUD</div>
+      <h1>대구 출퇴근 경로 스캔 중</h1>
+      <div class="mono-label cyan-text">MAC MINI DESKTOP TEST EDITION</div>
+    </div>
+  </div>
+
+  <!-- 데스크톱 알림 토스트 -->
+  <div id="toast-banner" class="toast hidden"></div>
+
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand-box hud-panel">
+        <img src="/assets/t800_ref_master.png" alt="T-800" class="brand-avatar" />
+        <div>
+          <div class="mono-label danger-text">T-800 HUD</div>
+          <div class="brand-title">대구 교통 경보</div>
+          <div id="sidebar-status" class="mono-label cyan-text">BACKEND READY</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-btn active" data-view="dashboard">01. 홈 대시보드</button>
+        <button class="nav-btn" data-view="map">02. 대구 A/B 지도</button>
+        <button class="nav-btn" data-view="incidents">03. 돌발 목록·상세</button>
+        <button class="nav-btn" data-view="setup">04. 프로필·API 설정</button>
+      </nav>
+
+      <!-- PC 테스트 제어실 (시나리오 즉시 주입 & 실수집 테스트) -->
+      <section class="sim-box hud-panel">
+        <div class="mono-label cyan-text">PC TEST SIMULATOR</div>
+        <p class="sim-desc">실기기/API 키 없이도 판정 엔진·쿨다운·macOS 알림을 즉시 검증합니다.</p>
+        <div class="sim-grid">
+          <button class="sim-btn caution" data-sim="caution">+7분 주의</button>
+          <button class="sim-btn warning" data-sim="warning">+14분 경고</button>
+          <button class="sim-btn danger" data-sim="danger">전면 통제(위험)</button>
+          <button class="sim-btn cyan" data-sim="resolved">정체 해소</button>
+          <button class="sim-btn danger" data-sim="outage">API 장애</button>
+          <button class="sim-btn cyan" data-sim="recover">API 복구</button>
+        </div>
+        <button id="btn-live-collect" class="action-btn full">실API 1회 수집 실행</button>
+        <label class="toggle-row">
+          <input type="checkbox" id="chk-driving-mode" />
+          <span>운전 보기 모드(큰 글자)</span>
+        </label>
+      </section>
+    </aside>
+
+    <main class="main-content">
+      <!-- 01. 홈 대시보드 -->
+      <section id="view-dashboard" class="view active">
+        <div id="dashboard-root"></div>
+      </section>
+
+      <!-- 02. 대구 A/B 지도 -->
+      <section id="view-map" class="view">
+        <div class="view-header">
+          <h2>대구 경로 A / B &amp; 돌발 레이더</h2>
+          <div class="btn-group">
+            <button id="btn-map-a" class="action-btn active">[*] 주 경로(A)</button>
+            <button id="btn-map-b" class="action-btn">우회(B)</button>
+          </div>
+        </div>
+        <div class="hud-panel map-panel">
+          <canvas id="daegu-map-canvas"></canvas>
+          <div id="map-legend" class="map-legend"></div>
+        </div>
+      </section>
+
+      <!-- 03. 돌발 목록·상세 -->
+      <section id="view-incidents" class="view">
+        <div class="view-header">
+          <h2>내 경로 돌발 &amp; 알림 이력</h2>
+          <button id="btn-refresh-alerts" class="action-btn">새로고침</button>
+        </div>
+        <div id="incidents-root" class="stack"></div>
+      </section>
+
+      <!-- 04. 프로필·API 설정 -->
+      <section id="view-setup" class="view">
+        <div class="view-header">
+          <h2>출퇴근 프로필 &amp; API 키 설정</h2>
+        </div>
+        <div id="setup-root" class="stack"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/web/app.js"></script>
+</body>
+</html>
