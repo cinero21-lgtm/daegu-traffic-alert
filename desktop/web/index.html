@@ -97,6 +97,26 @@
 
       <!-- 01. 홈 대시보드 -->
       <section id="view-dashboard" class="view active">
+        <div id="navigator-bar" class="hud-panel nav-search-box" style="--accent: var(--hud-cyan); margin-bottom: 14px;">
+          <div class="mono-label cyan-text">T-800 CAR NAVIGATOR // 목적지 입력 → 실시간 교통흐름 반영 최단시간 탐색</div>
+          <div class="nav-search-row">
+            <input id="nav-origin" value="범어동" placeholder="출발지 (예: 범어동, 북구)" />
+            <span class="mono-label cyan-text">→</span>
+            <input id="nav-dest" placeholder="목적지만 입력하세요 (예: 엑스코, 동대구역, 성서공단, 칠곡, 수성못, 태전로)" />
+            <button id="btn-nav-search" class="action-btn primary">최단시간 탐색</button>
+          </div>
+          <div class="quick-dest-chips">
+            <button class="chip-btn" data-dest="엑스코">엑스코</button>
+            <button class="chip-btn" data-dest="동대구역">동대구역</button>
+            <button class="chip-btn" data-dest="성서공단">성서공단</button>
+            <button class="chip-btn" data-dest="칠곡">칠곡</button>
+            <button class="chip-btn" data-dest="수성못">수성못</button>
+            <button class="chip-btn" data-dest="반월당">반월당</button>
+            <button class="chip-btn" data-dest="혁신도시">혁신도시</button>
+            <button class="chip-btn" data-dest="서대구역">서대구역</button>
+          </div>
+          <div id="nav-result-root"></div>
+        </div>
         <div id="dashboard-root"></div>
       </section>
 

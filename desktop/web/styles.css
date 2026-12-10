@@ -421,6 +421,48 @@ body.hud-scanlines {
 }
 .toast.hidden { display: none; }
 
+.nav-search-box { display: flex; flex-direction: column; gap: 10px; }
+.nav-search-row {
+  display: grid;
+  grid-template-columns: 160px 24px 1fr 140px;
+  gap: 8px;
+  align-items: center;
+}
+.nav-search-row input {
+  background: #090d12;
+  border: 1px solid var(--border-metal);
+  color: var(--text-primary);
+  padding: 10px 12px;
+  font-size: 14px;
+}
+.quick-dest-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip-btn {
+  padding: 5px 10px;
+  background: #0d131b;
+  border: 1px solid var(--border-metal);
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.chip-btn:hover { border-color: var(--hud-cyan); color: var(--hud-cyan); }
+.nav-result-card {
+  margin-top: 6px;
+  padding: 12px;
+  background: #0a1118;
+  border: 1px solid var(--hud-cyan);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.road-seq {
+  font-family: ui-monospace, monospace;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  background: #0d151f;
+  padding: 8px 10px;
+  border-left: 3px solid var(--hud-cyan);
+}
+
 @media (max-width: 960px) {
   .t800-hero-stage, .incident-card { grid-template-columns: 1fr; }
   .telemetry-bar { grid-template-columns: 1fr 1fr; }

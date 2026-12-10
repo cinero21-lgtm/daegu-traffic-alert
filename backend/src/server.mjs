@@ -6,6 +6,7 @@ import { runLiveCollection } from "./collector.mjs";
 import { buildDailyCalendarPlan, getKstDateString, parseIcsEvents } from "./calendarSync.mjs";
 import { evaluateProfile } from "./engine.mjs";
 import { DAEGU_PRESETS } from "./presets.mjs";
+import { DAEGU_DESTINATIONS, findFastestCarRoute } from "./router.mjs";
 import { JsonStateStore } from "./stateStore.mjs";
 import { runEvaluationCycle } from "./worker.mjs";
 
@@ -287,11 +288,18 @@ export function createRequestHandler({
         return sendJson(res, 200, { presets: DAEGU_PRESETS });
       }
 
+      if (req.method === "GET" && pathname === "/destinations") {
+        return sendJson(res, 200, {
+          destinations: DAEGU_DESTINATIONS.map((d) => ({ id: d.id, label: d.label })),
+        });
+      }
+
       if (req.method === "GET" && pathname === "/config/status") {
         return sendJson(res, 200, {
           hasTrafficKey: Boolean(env.DAEGU_TRAFFIC_API_KEY),
           hasIncidentKey: Boolean(env.DAEGU_INCIDENT_API_KEY),
           hasItsKey: Boolean(env.ITS_API_KEY),
+          hasKakaoRestKey: Boolean(env.KAKAO_REST_API_KEY),
         });
       }
 
@@ -313,12 +321,18 @@ export function createRequestHandler({
           if (updates.ITS_API_KEY) env.ITS_API_KEY = updates.ITS_API_KEY;
           else delete env.ITS_API_KEY;
         }
+        if (typeof body.kakaoRestKey === "string") {
+          updates.KAKAO_REST_API_KEY = body.kakaoRestKey.trim();
+          if (updates.KAKAO_REST_API_KEY) env.KAKAO_REST_API_KEY = updates.KAKAO_REST_API_KEY;
+          else delete env.KAKAO_REST_API_KEY;
+        }
         saveEnvKeys(envFilePath, updates);
         return sendJson(res, 200, {
           saved: true,
           hasTrafficKey: Boolean(env.DAEGU_TRAFFIC_API_KEY),
           hasIncidentKey: Boolean(env.DAEGU_INCIDENT_API_KEY),
           hasItsKey: Boolean(env.ITS_API_KEY),
+          hasKakaoRestKey: Boolean(env.KAKAO_REST_API_KEY),
         });
       }
 
@@ -330,6 +344,98 @@ export function createRequestHandler({
           incidentCount: snapshot.incidents.length,
           sourceStatus: snapshot.sourceStatus,
         });
+      }
+
+      if (req.method === "POST" && pathname === "/route/search") {
+        const body = await readJsonBody(req);
+        if (!body.destinationText || !String(body.destinationText).trim()) {
+          return sendJson(res, 400, { error: "destinationText is required" });
+        }
+
+        let snap = (await store.getLastHealthySnapshot()) || (await store.getLatestSnapshot());
+        if (!snap?.links?.length && (env.ITS_API_KEY || env.DAEGU_TRAFFIC_API_KEY)) {
+          snap = await runLiveCollection(env, snap);
+          if (snap?.links?.length) await store.saveSnapshot(snap);
+        }
+
+        const result = await findFastestCarRoute({
+          originText: body.originText || "범어동",
+          destinationText: body.destinationText,
+          departureTime: body.departureTime || null,
+          links: snap?.links ?? [],
+          incidents: snap?.incidents ?? [],
+          kakaoRestKey: env.KAKAO_REST_API_KEY || null,
+        });
+        return sendJson(res, result.ok ? 200 : 400, result);
+      }
+
+      if (req.method === "POST" && pathname === "/route/register") {
+        const body = await readJsonBody(req);
+        if (!body.destination?.id || !body.fastest) {
+          return sendJson(res, 400, { error: "destination and fastest route are required" });
+        }
+
+        const originLabel = body.origin?.label ?? "수성구(범어동)";
+        const destLabel = body.destination.label;
+        const profileId = `p_nav_${body.destination.id}`;
+        const routeAId = `${profileId}_a`;
+        const routeBId = body.alternative ? `${profileId}_b` : null;
+
+        await store.upsertRoute({
+          routeId: routeAId,
+          type: "PRIMARY_A",
+          useSpeedProbe: true,
+          displayArea: body.fastest.displayArea ?? `${originLabel} → ${destLabel}`,
+          waypoints: body.fastest.waypoints ?? [],
+          linkIds: body.fastest.linkIds ?? [],
+        });
+
+        if (routeBId && body.alternative) {
+          await store.upsertRoute({
+            routeId: routeBId,
+            type: "ALT_B",
+            useSpeedProbe: true,
+            displayArea: body.alternative.displayArea ?? `${originLabel} → ${destLabel} 우회`,
+            waypoints: body.alternative.waypoints ?? [],
+            linkIds: body.alternative.linkIds ?? [],
+          });
+        }
+
+        const estMin = Math.max(10, Number(body.fastest.estimatedMin ?? 30));
+        const profile = {
+          profileId,
+          source: "destination_navigator",
+          isAutoRegistered: true,
+          deviceToken: "pc_desktop_local",
+          label: `[목적지] ${destLabel}`,
+          displayArea: `${originLabel} → ${destLabel}`,
+          activeDays: [1, 2, 3, 4, 5, 6, 7],
+          departureTime: String(body.departureTime || "08:00"),
+          targetArrivalTime: String(body.etaHm || "08:35"),
+          baselineDurationMin: estMin,
+          alertThresholdMin: 5,
+          bufferMin: 5,
+          quietModeEnabled: false,
+          holidayPause: false,
+          routeAId,
+          routeBId,
+        };
+        await store.upsertProfile(profile);
+
+        const latest = await store.getLatestSnapshot();
+        if (latest) {
+          const evalRes = evaluateProfile({
+            profile,
+            routeA: await store.getRoute(routeAId),
+            routeB: await store.getRoute(routeBId),
+            snapshot: latest,
+            previousState: await store.getRouteState(profileId),
+            alertLogsByKey: await store.getAlertLogsMap(profileId),
+          });
+          await store.saveRouteState(profileId, evalRes);
+        }
+
+        return sendJson(res, 200, { registered: true, profileId });
       }
 
       if (req.method === "GET" && pathname === "/calendar/status") {

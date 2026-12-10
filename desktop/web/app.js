@@ -7,9 +7,10 @@ const state = {
   presets: [],
   dashboard: null,
   alerts: [],
-  keyStatus: { hasTrafficKey: false, hasIncidentKey: false, hasItsKey: false },
+  keyStatus: { hasTrafficKey: false, hasIncidentKey: false, hasItsKey: false, hasKakaoRestKey: false },
   calendarStatus: { hasIcsUrl: false, hasLocalCache: false, eventCount: 0, autoRouteCount: 0 },
   calendarPlan: { date: "", eventCount: 0, events: [], autoRoutes: [] },
+  navResult: null,
   lastDiagnostic: null,
 };
 
@@ -514,12 +515,14 @@ function renderSetup() {
       <div class="mono-label muted-text">
         현재 키 상태 → 소통키: <strong class="${k.hasTrafficKey ? "cyan-text" : "danger-text"}">${k.hasTrafficKey ? "연결됨" : "미설정"}</strong> |
         돌발키: <strong class="${k.hasIncidentKey ? "cyan-text" : "danger-text"}">${k.hasIncidentKey ? "연결됨" : "미설정"}</strong> |
-        ITS키(선택): <strong class="${k.hasItsKey ? "cyan-text" : "muted-text"}">${k.hasItsKey ? "연결됨" : "미설정"}</strong>
+        ITS키: <strong class="${k.hasItsKey ? "cyan-text" : "muted-text"}">${k.hasItsKey ? "연결됨" : "미설정"}</strong> |
+        카카오모빌리티(선택): <strong class="${k.hasKakaoRestKey ? "cyan-text" : "muted-text"}">${k.hasKakaoRestKey ? "연결됨" : "미설정"}</strong>
       </div>
       <div class="form-grid">
         <div class="field"><label>① 대구 교통소통정보(신) Decoding 키</label><input id="inp-key-traffic" type="password" placeholder="여기에 붙여넣기" /></div>
         <div class="field"><label>② 대구 돌발 교통정보(15126267) Decoding 키</label><input id="inp-key-incident" type="password" placeholder="①과 같은 포털 계정이면 동일 키 입력" /></div>
-        <div class="field"><label>③ 국가교통정보센터 ITS 키 (선택)</label><input id="inp-key-its" type="password" placeholder="선택 사항" /></div>
+        <div class="field"><label>③ 국가교통정보센터 ITS 키 (대구 9,004링크 실시간)</label><input id="inp-key-its" type="password" placeholder="ITS 인증키 입력" /></div>
+        <div class="field"><label>④ 카카오모빌리티 REST API 키 (선택·턴바이턴 정밀)</label><input id="inp-key-kakao-rest" type="password" placeholder="선택 사항 (없어도 ITS 그래프 작동)" /></div>
       </div>
       <div class="btn-group">
         <button id="btn-save-keys" class="action-btn primary">로컬 .env에 키 저장</button>
@@ -584,9 +587,11 @@ function renderSetup() {
     const t = document.getElementById("inp-key-traffic").value;
     const i = document.getElementById("inp-key-incident").value;
     const s = document.getElementById("inp-key-its").value;
+    const kr = document.getElementById("inp-key-kakao-rest").value;
     if (t) body.daeguTrafficKey = t;
     if (i) body.daeguIncidentKey = i;
     if (s) body.itsKey = s;
+    if (kr) body.kakaoRestKey = kr;
     state.keyStatus = await apiJson("/config/keys", { method: "POST", body: JSON.stringify(body) });
     renderSetup();
     showToast("[OK] API 키 저장 완료", "로컬 Application Support/.env에 안전하게 저장되었습니다.");
@@ -634,8 +639,74 @@ function renderSetup() {
   };
 }
 
+function renderNavResult() {
+  const root = document.getElementById("nav-result-root");
+  if (!root) return;
+  const r = state.navResult;
+  if (!r) {
+    root.innerHTML = "";
+    return;
+  }
+  const f = r.fastest;
+  const alt = r.alternative;
+  const kakaoUrl = `https://map.kakao.com/link/to/${encodeURIComponent(r.destination.label)},${r.destination.lat},${r.destination.lng}`;
+
+  root.innerHTML = `
+    <div class="nav-result-card">
+      <div class="hero-top">
+        <span class="mono-label cyan-text">[${esc(r.engine)}] ${esc(r.origin.label)} → ${esc(r.destination.label)}</span>
+        <span class="mono-label cyan-text">도착 예상 ${esc(r.etaHm)} (약 ${f.estimatedMin}분 소요${r.savedMinutesVsAlt > 0 ? ` · 대안 대비 ${r.savedMinutesVsAlt}분 단축` : ""})</span>
+      </div>
+      <div class="road-seq">
+        최단 경로: ${esc((f.roadSequence ?? []).slice(0, 10).join(" → ") || f.displayArea)}
+        ${f.avgSpeedKmh != null ? ` (평균 ${f.avgSpeedKmh}km/h)` : ""}
+      </div>
+      ${alt ? `<div class="mono-label muted-text">대안 경로: ${(alt.roadSequence ?? []).slice(0, 6).join(" → ")} (${alt.estimatedMin}분)</div>` : ""}
+      <div class="btn-group">
+        <button id="btn-nav-register" class="action-btn primary">이 최단경로로 감시 등록</button>
+        <a href="${kakaoUrl}" target="_blank" rel="noopener noreferrer" class="action-btn" style="text-decoration:none;">카카오맵 길찾기 열기</a>
+      </div>
+    </div>
+  `;
+
+  document.getElementById("btn-nav-register").onclick = async () => {
+    const reg = await apiJson("/route/register", {
+      method: "POST",
+      body: JSON.stringify(r),
+    });
+    state.direction = "NAV";
+    state.activeProfileId = reg.profileId;
+    await refreshAll();
+    showToast("[OK] 최단시간 경로 감시 등록", `${r.origin.label} → ${r.destination.label} (${f.estimatedMin}분) 감시를 시작합니다.`);
+  };
+}
+
+async function searchFastestRoute(destOverride = null) {
+  const originInput = document.getElementById("nav-origin");
+  const destInput = document.getElementById("nav-dest");
+  if (destOverride && destInput) destInput.value = destOverride;
+  const originText = originInput?.value.trim() || "범어동";
+  const destinationText = destInput?.value.trim() || "";
+  if (!destinationText) {
+    showToast("[!] 목적지 입력", "예: 엑스코, 동대구역, 성서공단, 칠곡 등을 입력하세요.", "WARNING");
+    return;
+  }
+
+  try {
+    state.navResult = await apiJson("/route/search", {
+      method: "POST",
+      body: JSON.stringify({ originText, destinationText }),
+    });
+    renderNavResult();
+    showToast("[OK] 최단시간 경로 탐색 완료", `${state.navResult.destination.label} · 예상 ${state.navResult.fastest.estimatedMin}분 (도착 ${state.navResult.etaHm})`);
+  } catch (err) {
+    showToast("[!] 경로 탐색 실패", err.message, "WARNING");
+  }
+}
+
 function renderAll() {
   updateTelemetryBar();
+  renderNavResult();
   renderDashboard();
   renderIncidents();
   renderSetup();
@@ -829,6 +900,13 @@ async function boot() {
   });
   document.getElementById("btn-dir-am").onclick = () => setDirection("AM");
   document.getElementById("btn-dir-pm").onclick = () => setDirection("PM");
+  document.getElementById("btn-nav-search").onclick = () => searchFastestRoute();
+  document.getElementById("nav-dest").onkeydown = (e) => {
+    if (e.key === "Enter") searchFastestRoute();
+  };
+  document.querySelectorAll(".chip-btn").forEach((btn) => {
+    btn.onclick = () => searchFastestRoute(btn.dataset.dest);
+  });
   document.getElementById("btn-live-collect").onclick = () => triggerLiveCollect();
   document.getElementById("btn-refresh-alerts").onclick = () => refreshAll();
   document.getElementById("btn-map-a").onclick = () => {
