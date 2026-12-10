@@ -62,4 +62,24 @@ for (const file of ktFiles) {
   assert.equal(braces, 0, `Unclosed brace in ${file}`);
 }
 
-console.log(`ANDROID_SPEC_OK files=${ktFiles.length}`);
+// 5. 필수 T-800 이미지 리소스 실존 여부 검증
+const resDrawables = new Set(
+  fs.readdirSync(path.join(root, "app/src/main/res/drawable-nodpi"))
+    .map((f) => f.replace(/\.(png|webp|jpg)$/i, ""))
+);
+for (const reqDrawable of [
+  "bg_dashboard_t800",
+  "card_danger_eye",
+  "card_normal_hud",
+  "state_error_pistons",
+  "widget_skull_mini",
+]) {
+  assert.equal(resDrawables.has(reqDrawable), true, `Missing drawable asset: ${reqDrawable}`);
+}
+assert.equal(
+  fs.existsSync(path.join(root, "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png")),
+  true,
+  "Missing mipmap-xxxhdpi/ic_launcher.png"
+);
+
+console.log(`ANDROID_SPEC_OK files=${ktFiles.length} drawables=${resDrawables.size}`);

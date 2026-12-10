@@ -14,5 +14,5 @@
 - [x] 07. [Cycle 007] FCM 수신 서비스(등급별 채널·소리·진동 분리), 카카오맵 경로 A/B 화면, Jetpack Glance 홈 위젯
 
 ## Phase 3: T-800 자산 생성 & 실데이터/실기기 연결 대기
-- [~] 08. [Cycle 008] T-800 기준 이미지(`t800_ref_master.png`) + 핵심 화면 자산 생성 & 앱 리소스 배치 + 전체 백엔드 테스트 점검
+- [x] 08. [Cycle 008] T-800 기준 이미지(`t800_ref_master.png`) + 핵심 화면 자산 생성 & 앱 리소스 배치 + 전체 백엔드 테스트 점검
 - [!] 09. [BLOCKED] 공공데이터포털/ITS/카카오맵 API 키 발급, Firebase 배포, Android SDK `platforms` 설치 및 실기기 7일 병행 검증

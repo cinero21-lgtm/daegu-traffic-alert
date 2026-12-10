@@ -1,11 +1,11 @@
 {
   "project_name": "daegu-traffic-alert",
-  "current_cycle": 7,
-  "active_stage": "phase3_t800_assets",
-  "north_star_status": "in_progress",
+  "current_cycle": 8,
+  "active_stage": "blocked_external_keys_sdk",
+  "north_star_status": "local_pipeline_and_android_scaffold_verified_blocked_on_live_keys_and_sdk",
   "consecutive_failures": 0,
   "last_failure_signature": "",
-  "last_full_suite_cycle": 0,
+  "last_full_suite_cycle": 8,
   "last_commit": "pending",
   "last_session_surface": "chat_session",
   "blocked_items": [
@@ -13,6 +13,6 @@
     "kakao_map_key_and_firebase",
     "android_sdk_platforms_gradle_sandbox_and_device"
   ],
-  "next_action": "Cycle 008: T-800 기준 이미지 생성·파생 자산 배치 및 8사이클 전체 테스트 실행",
-  "updated_at": "2026-12-10T11:24:00Z"
+  "next_action": "BLOCKED.md 해소(API 키 발급, Firebase 설정, Android SDK platforms 설치) 후 backend/scripts/verify-live-apis.mjs 및 :app:assembleDebug 실행",
+  "updated_at": "2026-12-10T11:32:00Z"
 }
