@@ -326,7 +326,8 @@ export function evaluateProfile({
     routeB: evalB,
     recommendedRouteType: recommended.type,
     recommendedLeaveAt,
-    grade: recommended.grade,
+    grade: evalA.grade,
+    recommendedGrade: recommended.grade,
     deltaMin: recommended.deltaMin,
     summaryOneLine: formatOneLineAlert({
       grade: evalA.grade,
