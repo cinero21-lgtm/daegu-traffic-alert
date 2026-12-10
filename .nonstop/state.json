@@ -1,11 +1,11 @@
 {
   "project_name": "daegu-traffic-alert",
-  "current_cycle": 14,
-  "active_stage": "phase4_macos_native_app_install",
-  "north_star_status": "in_progress",
+  "current_cycle": 15,
+  "active_stage": "macos_pc_app_installed_and_running",
+  "north_star_status": "macos_pc_app_running_and_android_apk_built",
   "consecutive_failures": 0,
   "last_failure_signature": "",
-  "last_full_suite_cycle": 12,
+  "last_full_suite_cycle": 15,
   "last_commit": "pending",
   "last_session_surface": "chat_session",
   "blocked_items": [
@@ -13,6 +13,6 @@
     "kakao_map_key_and_firebase",
     "physical_device_adb_and_7day_commute_test"
   ],
-  "next_action": "Cycle 015: DaeguTrafficAlert.app 빌드, 설치 및 Mac mini 실행 검증",
-  "updated_at": "2026-12-10T15:24:00Z"
+  "next_action": "맥미니 앱에서 PC TEST SIMULATOR 또는 공공데이터 키 입력 후 실API 1회 수집 테스트 진행",
+  "updated_at": "2026-12-10T15:30:00Z"
 }
