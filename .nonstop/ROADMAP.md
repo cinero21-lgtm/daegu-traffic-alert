@@ -4,8 +4,8 @@
 
 ## Phase 1: 백엔드 수집기 & 판정 엔진 (데이터·로직 선행)
 - [x] 01. [Cycle 001] 백엔드 프로젝트 골격, 공통 스키마·상수(등급/쿨다운/1줄 포맷), 대구 소통·돌발·ITS 정규화 파서 + 장애 폴백
-- [~] 02. [Cycle 002] 지연 판정 엔진(경로 A/B 비교, 출발 권장 시각 역산, 등급·15분 쿨다운·조용한 시간·해소·복구)
-- [ ] 03. [Cycle 003] 가짜 돌발 10종 시나리오(발생→악화→해소, API 장애→복구) 통합 검증 + 영속 상태 저장소(`JsonStateStore` / Firestore 어댑터)
+- [x] 02. [Cycle 002] 지연 판정 엔진(경로 A/B 비교, 출발 권장 시각 역산, 등급·15분 쿨다운·조용한 시간·해소·복구)
+- [~] 03. [Cycle 003] 가짜 돌발 10종 시나리오(발생→악화→해소, API 장애→복구) 통합 검증 + 영속 상태 저장소(`JsonStateStore` / Firestore 어댑터)
 - [ ] 04. [Cycle 004] Cloud Functions 핸들러(`collectTraffic`, `evaluateAndDispatch`, `syncProfile`) + 정기 브리핑(`60/30/10분`)·FCM 디스패처
 
 ## Phase 2: Android 네이티브 앱 골격 & 로컬·FCM 파이프라인

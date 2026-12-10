@@ -1,0 +1,345 @@
+import { ALERT_RULES, GRADES, GRADE_THRESHOLDS, INCIDENT_CATEGORY } from "./constants.mjs";
+import { isIncidentOnRoute } from "./geo.mjs";
+
+const GRADE_RANK = Object.freeze({
+  [GRADES.NORMAL]: 0,
+  [GRADES.CAUTION]: 1,
+  [GRADES.WARNING]: 2,
+  [GRADES.DANGER]: 3,
+});
+
+const CATEGORY_KO = Object.freeze({
+  [INCIDENT_CATEGORY.ACCIDENT]: "사고",
+  [INCIDENT_CATEGORY.CONSTRUCTION]: "공사",
+  [INCIDENT_CATEGORY.EVENT]: "행사",
+  [INCIDENT_CATEGORY.WEATHER]: "기상 악화",
+  [INCIDENT_CATEGORY.CONTROL]: "도로 통제",
+  [INCIDENT_CATEGORY.OTHER]: "돌발 상황",
+});
+
+/** 등급 우선순위 비교를 위한 정수 순위를 반환한다. */
+export function gradeRank(grade) {
+  return GRADE_RANK[grade] ?? 0;
+}
+
+/** 'HH:MM' 문자열을 하루 기준 분(0~1439)으로 변환한다. */
+export function parseHmToMin(hm) {
+  const [hStr, mStr] = String(hm ?? "00:00").split(":");
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return 0;
+  return ((h * 60 + m) % 1440 + 1440) % 1440;
+}
+
+/** 하루 기준 분을 'HH:MM' 문자열로 포맷한다. */
+export function formatMinToHm(totalMin) {
+  const norm = ((Math.round(totalMin) % 1440) + 1440) % 1440;
+  const h = String(Math.floor(norm / 60)).padStart(2, "0");
+  const m = String(norm % 60).padStart(2, "0");
+  return `${h}:${m}`;
+}
+
+/** 출발 권장 시각 역산: 도착 희망 시각 - 현재 예상 소요 - 여유분 */
+export function computeRecommendedDeparture(targetArrivalHm, estimatedDurationMin, bufferMin = 5) {
+  const arrivalMin = parseHmToMin(targetArrivalHm);
+  const leaveMin = arrivalMin - Math.round(estimatedDurationMin) - Math.round(bufferMin);
+  return formatMinToHm(leaveMin);
+}
+
+/** 지연분과 통제 여부에 따라 알림 등급을 산출한다. */
+export function classifyGrade(deltaMin, hasFullControl = false) {
+  if (hasFullControl || deltaMin >= GRADE_THRESHOLDS.DANGER_MIN_DELTA) return GRADES.DANGER;
+  if (deltaMin >= GRADE_THRESHOLDS.WARNING_MIN_DELTA) return GRADES.WARNING;
+  if (deltaMin >= GRADE_THRESHOLDS.CAUTION_MIN_DELTA) return GRADES.CAUTION;
+  return GRADES.NORMAL;
+}
+
+/**
+ * 단일 경로의 현재 예상 소요시간, 매칭 돌발, 등급, 데이터 완성도를 계산한다.
+ */
+export function evaluateRoute(route, linksById, incidents, baselineMin) {
+  const linkIds = route?.linkIds ?? [];
+  const totalLinks = Math.max(1, linkIds.length);
+  const perLinkBaselineSec = (baselineMin * 60) / totalLinks;
+
+  let measuredCount = 0;
+  let totalSec = 0;
+  let slowestLink = null;
+
+  for (const id of linkIds) {
+    const link = linksById.get(id);
+    if (link && link.travelTimeSec != null) {
+      measuredCount += 1;
+      totalSec += link.travelTimeSec;
+      if (!slowestLink || (link.speedKmh ?? 999) < (slowestLink.speedKmh ?? 999)) {
+        slowestLink = link;
+      }
+    } else {
+      totalSec += perLinkBaselineSec;
+    }
+  }
+
+  const matchedIncidents = (incidents ?? [])
+    .filter((inc) => inc.isActive !== false && isIncidentOnRoute(inc, route, ALERT_RULES.INCIDENT_RADIUS_METERS))
+    .sort((a, b) => (b.severity ?? 0) - (a.severity ?? 0));
+
+  const hasFullControl = matchedIncidents.some((inc) => inc.isFullControl);
+  // 돌발 심각도에 따른 최소 보정 가산(소통 API 반영 지연을 보완)
+  const incidentPenaltyMin = matchedIncidents.reduce((acc, inc) => {
+    if (inc.isFullControl) return Math.max(acc, 20);
+    if ((inc.severity ?? 0) >= 4) return Math.max(acc, 10);
+    if ((inc.severity ?? 0) >= 3) return Math.max(acc, 5);
+    return acc;
+  }, 0);
+
+  const linkDurationMin = Math.round(totalSec / 60);
+  const estimatedMin = Math.max(linkDurationMin, baselineMin + incidentPenaltyMin);
+  const deltaMin = Math.max(0, estimatedMin - baselineMin);
+  const grade = classifyGrade(deltaMin, hasFullControl);
+
+  return {
+    routeId: route.routeId,
+    type: route.type,
+    estimatedMin,
+    deltaMin,
+    grade,
+    hasFullControl,
+    matchedIncidents,
+    primaryCauseIncident: matchedIncidents[0] ?? null,
+    slowestRoadName: slowestLink?.roadName ?? route.displayArea ?? "등록 경로",
+    completeness: linkIds.length === 0 ? 0 : Number((measuredCount / linkIds.length).toFixed(2)),
+  };
+}
+
+/**
+ * '어디서, 무엇 때문에, 몇 분 지연, 그래서 몇 분 일찍' 순서의 1줄 문구를 생성한다.
+ */
+export function formatOneLineAlert({
+  grade,
+  primaryDeltaMin,
+  deltaMin,
+  recommendedLeaveAt,
+  baselineDepartureHm,
+  primaryIncident,
+  slowestRoadName,
+  recommendedRouteType,
+  isResolved = false,
+}) {
+  if (isResolved) {
+    const where = primaryIncident?.locationText || slowestRoadName || "출퇴근 경로";
+    return `${where} 정체가 풀렸습니다. 평소대로 ${baselineDepartureHm}에 출발하세요.`;
+  }
+
+  const where = primaryIncident?.locationText || slowestRoadName || "주요 구간";
+  const what = primaryIncident
+    ? CATEGORY_KO[primaryIncident.category] ?? "돌발"
+    : grade === GRADES.NORMAL
+      ? "소통 원활"
+      : "차량 정체";
+
+  const mainDelay = primaryDeltaMin ?? deltaMin;
+  if (recommendedRouteType === "ALT_B" && mainDelay > 0) {
+    if (deltaMin <= 0) {
+      return `${where} ${what}로 주 경로 ${mainDelay}분 지연, 우회(B)로 ${recommendedLeaveAt}에 출발하세요.`;
+    }
+    return `${where} ${what}로 주 경로 ${mainDelay}분 지연, ${deltaMin}분 일찍 ${recommendedLeaveAt}에 우회(B)로 출발하세요.`;
+  }
+
+  if (grade === GRADES.NORMAL || deltaMin <= 0) {
+    return `${where} 소통 원활, 지연 없음. 평소대로 ${baselineDepartureHm}에 출발하세요.`;
+  }
+
+  return `${where} ${what}로 평소보다 ${deltaMin}분 지연, ${deltaMin}분 일찍 ${recommendedLeaveAt}에 출발하세요.`;
+}
+
+/**
+ * 프로필 기준 경로 A/B 비교 및 알림 발송/쿨다운/조용한 시간/해소/복구 판정을 수행한다.
+ */
+export function evaluateProfile({
+  profile,
+  routeA,
+  routeB,
+  snapshot,
+  previousState = null,
+  alertLogsByKey = new Map(),
+  nowIso = new Date().toISOString(),
+  currentHm = null,
+}) {
+  const linksById = new Map((snapshot?.links ?? []).map((l) => [l.linkId, l]));
+  const baselineMin = profile.baselineDurationMin ?? 40;
+  const evalA = evaluateRoute(routeA, linksById, snapshot?.incidents ?? [], baselineMin);
+  const evalB = routeB ? evaluateRoute(routeB, linksById, snapshot?.incidents ?? [], baselineMin) : null;
+
+  const recommended =
+    evalB && evalB.estimatedMin + 2 < evalA.estimatedMin && !evalB.hasFullControl ? evalB : evalA;
+
+  const targetArrivalHm =
+    profile.targetArrivalTime ||
+    formatMinToHm(parseHmToMin(profile.departureTime) + baselineMin + (profile.bufferMin ?? 5));
+
+  const recommendedLeaveAt = computeRecommendedDeparture(
+    targetArrivalHm,
+    recommended.estimatedMin,
+    profile.bufferMin ?? 5
+  );
+
+  const nowMs = Date.parse(nowIso);
+  const fetchedMs = Date.parse(snapshot?.lastHealthyAt ?? snapshot?.fetchedAt ?? nowIso);
+  const freshnessMin = Math.max(0, Math.floor((nowMs - fetchedMs) / 60000));
+  const freshnessState =
+    snapshot?.status === "OUTAGE" || freshnessMin >= ALERT_RULES.FRESHNESS_STALE_MIN
+      ? "STALE"
+      : freshnessMin >= ALERT_RULES.FRESHNESS_WARN_MIN
+        ? "WARN"
+        : "FRESH";
+
+  const quietActive = Boolean(profile.quietModeEnabled || profile.holidayPause);
+  const alertsToSend = [];
+  const nextAlertLogs = [];
+
+  // 1) API 장애 → 정상 복구 알림
+  if (previousState?.apiStatus === "OUTAGE" && snapshot?.status === "OK") {
+    alertsToSend.push({
+      alertKey: `${profile.profileId}_SYSTEM_RECOVERED`,
+      alertType: "SYSTEM_RECOVERED",
+      grade: GRADES.NORMAL,
+      deltaMin: recommended.deltaMin,
+      recommendedLeaveAt,
+      messageOneLine: "[복구] 대구 교통 데이터 연결이 정상 복구되었습니다.",
+    });
+  }
+
+  // 2) 돌발 즉시 / 등급 상승 / 15분 쿨다운 판정
+  const primaryInc = evalA.primaryCauseIncident || recommended.primaryCauseIncident;
+  if (primaryInc) {
+    const incKey = `${profile.profileId}_${primaryInc.incidentId}`;
+    const prevLog = alertLogsByKey.get(incKey);
+    const prevRank = gradeRank(prevLog?.grade ?? GRADES.NORMAL);
+    const curRank = gradeRank(evalA.grade);
+    const elapsedMin = prevLog ? (nowMs - Date.parse(prevLog.lastSentAt)) / 60000 : Infinity;
+
+    const shouldSendIncident =
+      curRank >= gradeRank(GRADES.CAUTION) &&
+      (!prevLog || curRank > prevRank || elapsedMin >= ALERT_RULES.COOLDOWN_MINUTES);
+
+    const allowedByQuiet = !quietActive || evalA.grade === GRADES.DANGER;
+
+    if (shouldSendIncident && allowedByQuiet) {
+      const msg = formatOneLineAlert({
+        grade: evalA.grade,
+        primaryDeltaMin: evalA.deltaMin,
+        deltaMin: recommended.deltaMin,
+        recommendedLeaveAt,
+        baselineDepartureHm: profile.departureTime,
+        primaryIncident: primaryInc,
+        slowestRoadName: evalA.slowestRoadName,
+        recommendedRouteType: recommended.type,
+      });
+      const entry = {
+        alertKey: incKey,
+        alertType: "INCIDENT",
+        incidentId: primaryInc.incidentId,
+        grade: evalA.grade,
+        deltaMin: recommended.deltaMin,
+        recommendedLeaveAt,
+        messageOneLine: msg,
+        lastSentAt: nowIso,
+      };
+      alertsToSend.push(entry);
+      nextAlertLogs.push(entry);
+    }
+  }
+
+  // 3) 해소 알림: 직전 상태가 주의 이상이었고 현재 정상이 된 경우
+  const prevGrade = previousState?.grade ?? GRADES.NORMAL;
+  if (gradeRank(prevGrade) >= gradeRank(GRADES.CAUTION) && evalA.grade === GRADES.NORMAL) {
+    const allowResolveInQuiet = !quietActive || prevGrade === GRADES.DANGER;
+    if (allowResolveInQuiet) {
+      const msg = formatOneLineAlert({
+        grade: GRADES.NORMAL,
+        deltaMin: 0,
+        recommendedLeaveAt: profile.departureTime,
+        baselineDepartureHm: profile.departureTime,
+        primaryIncident: previousState?.primaryIncident ?? null,
+        slowestRoadName: evalA.slowestRoadName,
+        isResolved: true,
+      });
+      alertsToSend.push({
+        alertKey: `${profile.profileId}_RESOLVED_${nowIso.slice(0, 10)}`,
+        alertType: "RESOLVED",
+        grade: GRADES.NORMAL,
+        deltaMin: 0,
+        recommendedLeaveAt: profile.departureTime,
+        messageOneLine: msg,
+        lastSentAt: nowIso,
+      });
+    }
+  }
+
+  // 4) 출발 60/30/10분 전 정기 브리핑
+  if (currentHm) {
+    const depMin = parseHmToMin(profile.departureTime);
+    const curMin = parseHmToMin(currentHm);
+    const minsBefore = depMin - curMin;
+    const threshold = profile.alertThresholdMin ?? GRADE_THRESHOLDS.CAUTION_MIN_DELTA;
+
+    for (const offset of ALERT_RULES.BRIEFING_OFFSETS_MIN) {
+      if (Math.abs(minsBefore - offset) <= ALERT_RULES.BRIEFING_WINDOW_TOLERANCE_MIN) {
+        const slotKey = `${profile.profileId}_BRIEFING_${offset}_${nowIso.slice(0, 10)}`;
+        if (alertLogsByKey.has(slotKey)) continue;
+        // 60분 전 브리핑은 기준 지연 미만이면 생략
+        if (offset === 60 && recommended.deltaMin < threshold) continue;
+        if (quietActive && recommended.grade !== GRADES.DANGER) continue;
+
+        const msg = formatOneLineAlert({
+          grade: evalA.grade,
+          primaryDeltaMin: evalA.deltaMin,
+          deltaMin: recommended.deltaMin,
+          recommendedLeaveAt,
+          baselineDepartureHm: profile.departureTime,
+          primaryIncident: recommended.primaryCauseIncident ?? primaryInc,
+          slowestRoadName: recommended.slowestRoadName,
+          recommendedRouteType: recommended.type,
+        });
+        const entry = {
+          alertKey: slotKey,
+          alertType: `BRIEFING_${offset}`,
+          grade: recommended.grade,
+          deltaMin: recommended.deltaMin,
+          recommendedLeaveAt,
+          messageOneLine: msg,
+          lastSentAt: nowIso,
+        };
+        alertsToSend.push(entry);
+        nextAlertLogs.push(entry);
+      }
+    }
+  }
+
+  return {
+    profileId: profile.profileId,
+    evaluatedAt: nowIso,
+    apiStatus: snapshot?.status ?? "OK",
+    freshnessMin,
+    freshnessState,
+    routeA: evalA,
+    routeB: evalB,
+    recommendedRouteType: recommended.type,
+    recommendedLeaveAt,
+    grade: recommended.grade,
+    deltaMin: recommended.deltaMin,
+    summaryOneLine: formatOneLineAlert({
+      grade: evalA.grade,
+      primaryDeltaMin: evalA.deltaMin,
+      deltaMin: recommended.deltaMin,
+      recommendedLeaveAt,
+      baselineDepartureHm: profile.departureTime,
+      primaryIncident: recommended.primaryCauseIncident ?? primaryInc,
+      slowestRoadName: recommended.slowestRoadName,
+      recommendedRouteType: recommended.type,
+    }),
+    primaryIncident: primaryInc,
+    alertsToSend,
+    nextAlertLogs,
+  };
+}
