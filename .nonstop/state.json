@@ -1,7 +1,7 @@
 {
   "project_name": "daegu-traffic-alert",
-  "current_cycle": 26,
-  "active_stage": "phase8_samsung_fcm_monitor",
+  "current_cycle": 27,
+  "active_stage": "phase8_ui_android_github_sync",
   "north_star_status": "in_progress",
   "consecutive_failures": 0,
   "last_failure_signature": "",
@@ -9,10 +9,9 @@
   "last_commit": "pending",
   "last_session_surface": "chat_session",
   "blocked_items": [
-    "public_data_api_keys_optional_now_its_live",
     "google_maps_api_key_optional_for_google_directions",
     "firebase_service_account_and_samsung_phone_apk_install"
   ],
-  "next_action": "Cycle 027: 삼성폰 FCM HTTP v1 푸시 모듈 및 2분 주기 감시 루프 구현",
-  "updated_at": "2026-12-10T17:24:00Z"
+  "next_action": "Cycle 028: T-800 HUD·Android 반영, 맥미니 앱·APK 재빌드 및 GitHub 업로드",
+  "updated_at": "2026-12-10T17:32:00Z"
 }

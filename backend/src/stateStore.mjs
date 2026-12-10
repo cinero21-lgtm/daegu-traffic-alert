@@ -24,6 +24,13 @@ export class JsonStateStore {
       alertHistory: [],
       pendingNotifications: [],
       calendarPlan: null,
+      samsungDevice: {
+        googleAccount: "cinero21@gmail.com",
+        deviceLabel: "삼성 갤럭시 폰",
+        fcmToken: "",
+        lastPushAt: null,
+        lastPushStatus: null,
+      },
     };
   }
 
@@ -162,5 +169,24 @@ export class JsonStateStore {
       }
     }
     if (changed) this._flush();
+  }
+
+  async getSamsungDevice() {
+    return (
+      this.data.samsungDevice ?? {
+        googleAccount: "cinero21@gmail.com",
+        deviceLabel: "삼성 갤럭시 폰",
+        fcmToken: "",
+        lastPushAt: null,
+        lastPushStatus: null,
+      }
+    );
+  }
+
+  async saveSamsungDevice(device) {
+    const prev = await this.getSamsungDevice();
+    this.data.samsungDevice = { ...prev, ...device };
+    this._flush();
+    return this.data.samsungDevice;
   }
 }

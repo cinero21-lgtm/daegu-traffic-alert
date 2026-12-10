@@ -7,6 +7,7 @@ import { buildDailyCalendarPlan, getKstDateString, parseIcsEvents } from "./cale
 import { evaluateProfile } from "./engine.mjs";
 import { DAEGU_PRESETS } from "./presets.mjs";
 import { DAEGU_DESTINATIONS, findFastestCarRoute } from "./router.mjs";
+import { loadServiceAccount, sendSamsungFcmPush } from "./samsungPush.mjs";
 import { JsonStateStore } from "./stateStore.mjs";
 import { runEvaluationCycle } from "./worker.mjs";
 
@@ -257,6 +258,28 @@ export function createRequestHandler({
         messageOneLine: msg.data.messageOneLine,
         createdAt: new Date().toISOString(),
       });
+
+      const samsung = await store.getSamsungDevice();
+      const targetToken = msg.token && msg.token !== "pc_desktop_local" ? msg.token : samsung?.fcmToken;
+      if (targetToken && loadServiceAccount(env)) {
+        try {
+          const pushRes = await sendSamsungFcmPush({
+            fcmMessage: msg,
+            samsungToken: targetToken,
+            env,
+          });
+          await store.saveSamsungDevice({
+            lastPushAt: new Date().toISOString(),
+            lastPushStatus: pushRes.sent ? "SENT_OK" : pushRes.reason,
+          });
+          return { messageId: pushRes.messageId ?? `fcm_${Date.now()}` };
+        } catch (err) {
+          await store.saveSamsungDevice({
+            lastPushAt: new Date().toISOString(),
+            lastPushStatus: err.message,
+          });
+        }
+      }
       return { messageId: `pc_${Date.now()}` };
     });
 
@@ -300,6 +323,8 @@ export function createRequestHandler({
           hasIncidentKey: Boolean(env.DAEGU_INCIDENT_API_KEY),
           hasItsKey: Boolean(env.ITS_API_KEY),
           hasKakaoRestKey: Boolean(env.KAKAO_REST_API_KEY),
+          hasGoogleMapsKey: Boolean(env.GOOGLE_MAPS_API_KEY),
+          hasFirebaseServiceAccount: Boolean(loadServiceAccount(env)),
         });
       }
 
@@ -326,6 +351,19 @@ export function createRequestHandler({
           if (updates.KAKAO_REST_API_KEY) env.KAKAO_REST_API_KEY = updates.KAKAO_REST_API_KEY;
           else delete env.KAKAO_REST_API_KEY;
         }
+        if (typeof body.googleMapsKey === "string") {
+          updates.GOOGLE_MAPS_API_KEY = body.googleMapsKey.trim();
+          if (updates.GOOGLE_MAPS_API_KEY) env.GOOGLE_MAPS_API_KEY = updates.GOOGLE_MAPS_API_KEY;
+          else delete env.GOOGLE_MAPS_API_KEY;
+        }
+        if (typeof body.firebaseServiceAccountPath === "string") {
+          updates.FIREBASE_SERVICE_ACCOUNT_PATH = body.firebaseServiceAccountPath.trim();
+          if (updates.FIREBASE_SERVICE_ACCOUNT_PATH) {
+            env.FIREBASE_SERVICE_ACCOUNT_PATH = updates.FIREBASE_SERVICE_ACCOUNT_PATH;
+          } else {
+            delete env.FIREBASE_SERVICE_ACCOUNT_PATH;
+          }
+        }
         saveEnvKeys(envFilePath, updates);
         return sendJson(res, 200, {
           saved: true,
@@ -333,6 +371,8 @@ export function createRequestHandler({
           hasIncidentKey: Boolean(env.DAEGU_INCIDENT_API_KEY),
           hasItsKey: Boolean(env.ITS_API_KEY),
           hasKakaoRestKey: Boolean(env.KAKAO_REST_API_KEY),
+          hasGoogleMapsKey: Boolean(env.GOOGLE_MAPS_API_KEY),
+          hasFirebaseServiceAccount: Boolean(loadServiceAccount(env)),
         });
       }
 
@@ -365,6 +405,7 @@ export function createRequestHandler({
           departureTime: body.departureTime || null,
           links: snap?.links ?? [],
           incidents: snap?.incidents ?? [],
+          googleMapsApiKey: env.GOOGLE_MAPS_API_KEY || null,
           kakaoRestKey: env.KAKAO_REST_API_KEY || null,
         });
         return sendJson(res, result.ok ? 200 : 400, result);
@@ -437,6 +478,76 @@ export function createRequestHandler({
         }
 
         return sendJson(res, 200, { registered: true, profileId });
+      }
+
+      if (req.method === "GET" && pathname === "/devices/samsung/status") {
+        const dev = await store.getSamsungDevice();
+        return sendJson(res, 200, {
+          googleAccount: dev.googleAccount,
+          deviceLabel: dev.deviceLabel,
+          hasFcmToken: Boolean(dev.fcmToken),
+          hasServiceAccount: Boolean(loadServiceAccount(env)),
+          lastPushAt: dev.lastPushAt,
+          lastPushStatus: dev.lastPushStatus,
+        });
+      }
+
+      if (req.method === "POST" && pathname === "/devices/samsung/register") {
+        const body = await readJsonBody(req);
+        const saved = await store.saveSamsungDevice({
+          googleAccount: body.googleAccount ? String(body.googleAccount).trim() : "cinero21@gmail.com",
+          deviceLabel: body.deviceLabel ? String(body.deviceLabel).trim() : "삼성 갤럭시 폰",
+          fcmToken: typeof body.fcmToken === "string" ? body.fcmToken.trim() : undefined,
+        });
+        return sendJson(res, 200, {
+          saved: true,
+          googleAccount: saved.googleAccount,
+          deviceLabel: saved.deviceLabel,
+          hasFcmToken: Boolean(saved.fcmToken),
+        });
+      }
+
+      if (req.method === "POST" && pathname === "/devices/samsung/test-push") {
+        const dev = await store.getSamsungDevice();
+        if (!dev.fcmToken) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: "MISSING_SAMSUNG_FCM_TOKEN",
+            message: "삼성폰 앱(app-debug.apk)을 설치해 FCM 토큰을 등록하거나 토큰을 입력하세요.",
+          });
+        }
+        if (!loadServiceAccount(env)) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: "MISSING_FIREBASE_SERVICE_ACCOUNT",
+            message: "Firebase 서비스 계정 JSON 경로를 설정하세요.",
+          });
+        }
+        const pushRes = await sendSamsungFcmPush({
+          samsungToken: dev.fcmToken,
+          env,
+          fcmMessage: {
+            token: dev.fcmToken,
+            data: {
+              alertKey: `test_samsung_${Date.now()}`,
+              alertType: "INCIDENT",
+              profileId: "p_am_beomeo_buk",
+              channelId: "traffic_warning",
+              grade: "WARNING",
+              deltaMin: "12",
+              recommendedRouteType: "ALT_B",
+              recommendedLeaveAt: "07:28",
+              estimatedMin: "42",
+              messageOneLine: "[테스트] 범어동→북구 교통량 급증으로 12분 지연, 우회(B) 추천",
+              evaluatedAt: new Date().toISOString(),
+            },
+          },
+        });
+        await store.saveSamsungDevice({
+          lastPushAt: new Date().toISOString(),
+          lastPushStatus: "TEST_PUSH_OK",
+        });
+        return sendJson(res, 200, { ok: true, ...pushRes });
       }
 
       if (req.method === "GET" && pathname === "/calendar/status") {
@@ -659,4 +770,37 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   server.listen(port, "127.0.0.1", () => {
     console.log(`Daegu Traffic Backend listening on http://127.0.0.1:${port}`);
   });
+
+  // 2분 간격 자동 실시간 수집·판정·삼성폰/데스크톱 알림 감시 워커
+  setInterval(async () => {
+    if (!process.env.ITS_API_KEY && !process.env.DAEGU_TRAFFIC_API_KEY) return;
+    try {
+      const prevHealthy = await store.getLastHealthySnapshot();
+      const snapshot = await runLiveCollection(process.env, prevHealthy);
+      if (snapshot.status === "OUTAGE") return;
+      await runEvaluationCycle({
+        store,
+        snapshot,
+        sendFcmFn: async (msg) => {
+          await store.enqueueNotification({
+            profileId: msg.data.profileId,
+            alertKey: msg.data.alertKey,
+            alertType: msg.data.alertType,
+            grade: msg.data.grade,
+            deltaMin: Number(msg.data.deltaMin ?? 0),
+            recommendedLeaveAt: msg.data.recommendedLeaveAt,
+            messageOneLine: msg.data.messageOneLine,
+            createdAt: new Date().toISOString(),
+          });
+          const dev = await store.getSamsungDevice();
+          if (dev?.fcmToken && loadServiceAccount(process.env)) {
+            return sendSamsungFcmPush({ fcmMessage: msg, samsungToken: dev.fcmToken, env: process.env });
+          }
+          return { messageId: `mon_${Date.now()}` };
+        },
+      });
+    } catch {
+      // 일시 네트워크 장애는 다음 2분 주기에 재시도
+    }
+  }, 2 * 60 * 1000);
 }
