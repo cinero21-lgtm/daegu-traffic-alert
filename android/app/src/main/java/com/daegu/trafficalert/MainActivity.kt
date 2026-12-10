@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.daegu.trafficalert.data.CachedAlertEntity
@@ -23,6 +24,7 @@ import com.daegu.trafficalert.ui.screens.DaeguMapScreen
 import com.daegu.trafficalert.ui.screens.DashboardScreen
 import com.daegu.trafficalert.ui.screens.IncidentListScreen
 import com.daegu.trafficalert.ui.screens.ProfileSetupScreen
+import com.daegu.trafficalert.ui.screens.SplashScreen
 import com.daegu.trafficalert.ui.theme.T800Theme
 import kotlinx.coroutines.launch
 
@@ -56,7 +58,13 @@ class MainActivity : ComponentActivity() {
                 val snapshot by prefs.snapshotFlow.collectAsState(initial = null)
                 val drivingMode by prefs.drivingModeFlow.collectAsState(initial = false)
                 val alerts by alertDao.observeRecentAlerts().collectAsState(initial = emptyList())
+                var splashDone by rememberSaveable { mutableStateOf(false) }
                 var screen by remember { mutableStateOf<AppScreen>(AppScreen.Dashboard) }
+
+                if (!splashDone) {
+                    SplashScreen(onFinished = { splashDone = true })
+                    return@T800Theme
+                }
 
                 when (val current = screen) {
                     AppScreen.Dashboard -> DashboardScreen(

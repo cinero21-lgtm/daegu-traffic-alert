@@ -68,6 +68,7 @@ const resDrawables = new Set(
     .map((f) => f.replace(/\.(png|webp|jpg)$/i, ""))
 );
 for (const reqDrawable of [
+  "bg_splash_t800",
   "bg_dashboard_t800",
   "card_danger_eye",
   "card_normal_hud",

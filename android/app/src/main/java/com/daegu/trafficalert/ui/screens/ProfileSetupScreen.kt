@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.daegu.trafficalert.domain.CommuteProfile
+import com.daegu.trafficalert.domain.DaeguRoutePresets
 import com.daegu.trafficalert.ui.theme.T800Colors
 import com.daegu.trafficalert.ui.theme.T800HudPanel
 
@@ -63,6 +64,18 @@ fun ProfileSetupScreen(
                     color = T800Colors.TextMuted,
                     style = MaterialTheme.typography.labelMedium,
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DaeguRoutePresets.presets.forEach { preset ->
+                        HudActionButton(
+                            label = if (displayArea == preset.label) "[*] ${preset.label.take(7)}" else preset.label.take(7),
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                displayArea = preset.label
+                                baselineMin = preset.baselineMin.toString()
+                            },
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = displayArea,
                     onValueChange = { displayArea = it },
