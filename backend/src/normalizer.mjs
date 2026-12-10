@@ -102,6 +102,8 @@ export function normalizeTrafficLinks(payload, { source = "daegu_linkspeed", fet
 
     byLinkId.set(linkId, {
       linkId,
+      startNodeId: String(pickFirst(raw, ["startNodeId", "start_node_id"], "")).trim() || null,
+      endNodeId: String(pickFirst(raw, ["endNodeId", "end_node_id"], "")).trim() || null,
       roadName,
       speedKmh: safeSpeed,
       distanceM: distanceM !== null && distanceM > 0 ? distanceM : null,

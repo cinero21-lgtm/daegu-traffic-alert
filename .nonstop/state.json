@@ -1,8 +1,8 @@
 {
   "project_name": "daegu-traffic-alert",
-  "current_cycle": 22,
-  "active_stage": "its_bbox_ready_awaiting_key_input",
-  "north_star_status": "its_traffic_and_event_supported_synced_to_github",
+  "current_cycle": 23,
+  "active_stage": "phase7_route_api_and_ui",
+  "north_star_status": "in_progress",
   "consecutive_failures": 0,
   "last_failure_signature": "",
   "last_full_suite_cycle": 22,
@@ -13,6 +13,6 @@
     "kakao_map_key_and_firebase",
     "physical_device_adb_and_7day_commute_test"
   ],
-  "next_action": "앱 내 [04. API 연결·프로필 설정] 3번째 칸에 발급받은 ITS 인증키 붙여넣고 [저장] → [실연결 테스트] 클릭",
-  "updated_at": "2026-12-10T16:52:00Z"
+  "next_action": "Cycle 024: /route/search, /route/register 및 T-800 HUD 목적지 탐색 UI 구현",
+  "updated_at": "2026-12-10T17:02:00Z"
 }

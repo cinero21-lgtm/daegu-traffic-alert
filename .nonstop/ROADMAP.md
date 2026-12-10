@@ -36,3 +36,8 @@
 - [x] 21. [Cycle 020] 백엔드 `/calendar/*` API, 자동 스케줄 동기화 및 통합 테스트
 - [x] 22. [Cycle 021] T-800 HUD 구글 캘린더 자동 경로 UI·연동 가이드, Android 반영 및 맥미니 `.app` 재설치·실행 검증
 - [x] 23. [Cycle 022] ITS `/trafficInfo` + `/eventInfo` 대구 바운딩박스·응답헤더 검증 추가 및 맥미니·GitHub 동기화
+
+## Phase 7: 목적지 입력 기반 최단시간(교통흐름반영) 자가용 경로 탐색
+- [x] 24. [Cycle 023] 9,004링크 ITS 실시간 그래프 Dijkstra + 돌발 회피 + 대안 비교 라우터(`router.mjs`) 및 단위 테스트
+- [~] 25. [Cycle 024] `/route/search` · `/route/register` API & T-800 HUD 목적지 원클릭 최단경로 탐색 UI 구현
+- [ ] 26. [Cycle 025] Android 연동, 맥미니 `.app` 재설치·실데이터 최단경로 E2E 실증 및 GitHub 동기화
