@@ -53,12 +53,16 @@ function mapCongestion(rawStatus, speedKmh) {
 }
 
 function mapIncidentCategory(rawType, title) {
-  const code = String(rawType ?? "").trim();
+  const code = String(rawType ?? "").trim().toLowerCase();
   const label = `${code} ${title ?? ""}`;
-  if (code === "1" || label.includes("사고") || label.includes("추돌")) return INCIDENT_CATEGORY.ACCIDENT;
-  if (code === "2" || label.includes("공사")) return INCIDENT_CATEGORY.CONSTRUCTION;
+  if (code === "1" || code === "acc" || label.includes("사고") || label.includes("추돌")) {
+    return INCIDENT_CATEGORY.ACCIDENT;
+  }
+  if (code === "2" || code === "cor" || label.includes("공사") || label.includes("작업")) {
+    return INCIDENT_CATEGORY.CONSTRUCTION;
+  }
   if (code === "3" || label.includes("행사")) return INCIDENT_CATEGORY.EVENT;
-  if (code === "4" || label.includes("기상") || label.includes("결빙") || label.includes("침수")) {
+  if (code === "4" || code === "wea" || label.includes("기상") || label.includes("결빙") || label.includes("침수")) {
     return INCIDENT_CATEGORY.WEATHER;
   }
   if (label.includes("통제") || label.includes("차단") || label.includes("폐쇄")) {
@@ -121,10 +125,10 @@ export function normalizeIncidents(payload, { source = "daegu_incident", fetched
 
   for (const raw of items) {
     const rawId = String(
-      pickFirst(raw, ["inciId", "incidentId", "id", "INCI_ID", "돌발ID"])
+      pickFirst(raw, ["inciId", "incidentId", "eventId", "id", "INCI_ID", "돌발ID"])
     ).trim();
     const title = String(
-      pickFirst(raw, ["inciTitle", "incidentTitle", "title", "message", "돌발제목", "inciDesc"], "")
+      pickFirst(raw, ["inciTitle", "incidentTitle", "eventDetailType", "title", "message", "돌발제목", "inciDesc"], "")
     ).trim();
     const locationText = String(
       pickFirst(raw, ["inciPlace", "location", "roadName", "돌발상황발생위치", "inciLoc"], "")
@@ -136,7 +140,7 @@ export function normalizeIncidents(payload, { source = "daegu_incident", fetched
     const lng = toFiniteNumber(pickFirst(raw, ["coordX", "lng", "x", "longitude", "경도"], null));
     const rawSeverity = toFiniteNumber(pickFirst(raw, ["inciGrade", "grade", "severity", "돌발등급"], 2), 2);
     const category = mapIncidentCategory(
-      pickFirst(raw, ["inciType", "type", "category", "돌발유형"], ""),
+      pickFirst(raw, ["inciType", "eventType", "type", "category", "돌발유형"], ""),
       `${title} ${locationText}`
     );
 

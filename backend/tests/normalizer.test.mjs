@@ -95,3 +95,27 @@ test("collectWithFallback preserves last healthy data and marks DEGRADED on part
   assert.equal(res.incidents.length, 1);
   assert.equal(res.sourceStatus.daegu_incident.ok, false);
 });
+
+test("normalizeIncidents maps ITS eventType cor/acc codes and roadName", () => {
+  const itsPayload = {
+    response: {
+      header: { resultCode: "0", resultMsg: "NORMAL SERVICE" },
+      body: {
+        items: [
+          {
+            eventId: "its_99",
+            eventType: "cor",
+            roadName: "경부선 북대구IC 부근",
+            message: "갓길 포장 작업",
+            coordY: "35.910",
+            coordX: "128.590",
+          },
+        ],
+      },
+    },
+  };
+  const incidents = normalizeIncidents(itsPayload, { source: "its_event" });
+  assert.equal(incidents.length, 1);
+  assert.equal(incidents[0].category, "CONSTRUCTION");
+  assert.equal(incidents[0].locationText, "경부선 북대구IC 부근");
+});

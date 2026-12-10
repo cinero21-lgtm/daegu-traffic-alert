@@ -35,3 +35,4 @@
 - [x] 20. [Cycle 019] 구글 캘린더 ICS/JSON 파서 및 대구 구·동/지점 기반 당일 이동 경로 자동 추출기 구현
 - [x] 21. [Cycle 020] 백엔드 `/calendar/*` API, 자동 스케줄 동기화 및 통합 테스트
 - [x] 22. [Cycle 021] T-800 HUD 구글 캘린더 자동 경로 UI·연동 가이드, Android 반영 및 맥미니 `.app` 재설치·실행 검증
+- [x] 23. [Cycle 022] ITS `/trafficInfo` + `/eventInfo` 대구 바운딩박스·응답헤더 검증 추가 및 맥미니·GitHub 동기화
