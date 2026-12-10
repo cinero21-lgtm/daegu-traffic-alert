@@ -45,4 +45,4 @@
 ## Phase 8: 구글지도 목적지 검색·실시간 정체 반영 & 구글계정 연동 삼성폰 푸시
 - [x] 27. [Cycle 026] Google Maps Places 검색 + Directions(`departure_time=now`) 폴리라인·정체 판별 라우터 구현
 - [x] 28. [Cycle 027] 삼성폰 FCM HTTP v1 푸시 모듈(`samsungPush.mjs`) & 2분 주기 백그라운드 감시 루프 구현
-- [~] 29. [Cycle 028] T-800 HUD·Android 반영, 맥미니 앱·APK 재빌드 및 GitHub 최신 업로드
+- [x] 29. [Cycle 028] T-800 HUD·Android 반영, 맥미니 앱·APK 재빌드 및 GitHub 최신 업로드

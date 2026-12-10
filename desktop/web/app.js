@@ -7,7 +7,22 @@ const state = {
   presets: [],
   dashboard: null,
   alerts: [],
-  keyStatus: { hasTrafficKey: false, hasIncidentKey: false, hasItsKey: false, hasKakaoRestKey: false },
+  keyStatus: {
+    hasTrafficKey: false,
+    hasIncidentKey: false,
+    hasItsKey: false,
+    hasKakaoRestKey: false,
+    hasGoogleMapsKey: false,
+    hasFirebaseServiceAccount: false,
+  },
+  samsungStatus: {
+    googleAccount: "cinero21@gmail.com",
+    deviceLabel: "삼성 갤럭시 폰",
+    hasFcmToken: false,
+    hasServiceAccount: false,
+    lastPushAt: null,
+    lastPushStatus: null,
+  },
   calendarStatus: { hasIcsUrl: false, hasLocalCache: false, eventCount: 0, autoRouteCount: 0 },
   calendarPlan: { date: "", eventCount: 0, events: [], autoRoutes: [] },
   navResult: null,
@@ -334,8 +349,9 @@ function renderMapCanvas() {
 
   const d = state.dashboard;
   const preset = currentPreset();
-  const routeA = d?.routeA ?? preset.routeA;
-  const routeB = d?.routeB ?? preset.routeB;
+  const useNavPolyline = state.direction === "NAV" && state.navResult?.fastest?.waypoints?.length >= 2;
+  const routeA = useNavPolyline ? state.navResult.fastest : (d?.routeA ?? preset.routeA);
+  const routeB = useNavPolyline ? (state.navResult.alternative ?? null) : (d?.routeB ?? preset.routeB);
 
   const drawRoute = (route, color, active) => {
     const pts = route?.waypoints ?? [];
@@ -452,11 +468,39 @@ function renderSetup() {
   const d = state.dashboard;
   const preset = currentPreset();
   const k = state.keyStatus;
+  const sam = state.samsungStatus;
   const cal = state.calendarStatus;
   const calPlan = state.calendarPlan;
   const diag = state.lastDiagnostic;
 
   root.innerHTML = `
+    <div class="hud-panel stack" style="--accent: var(--hud-danger);">
+      <div class="mono-label danger-text">MOBILE PUSH // 구글 계정(${esc(sam.googleAccount)}) 연동 삼성폰 알림 설정</div>
+      <ol class="guide-steps">
+        <li>
+          Android APK(<code>app-debug.apk</code>)를 삼성폰에 설치하면 구글 계정 연동 FCM 토큰이 자동 등록됩니다. (또는 토큰을 아래에 직접 붙여넣기)
+        </li>
+        <li>
+          서버 푸시 발송을 위해 Firebase 콘솔 → <code>[프로젝트 설정 > 서비스 계정 > 새 비공개 키 생성]</code>으로 받은 JSON 파일 경로를 입력하세요.
+        </li>
+      </ol>
+      <div class="mono-label muted-text">
+        삼성폰 토큰: <strong class="${sam.hasFcmToken ? "cyan-text" : "danger-text"}">${sam.hasFcmToken ? "등록됨" : "미등록"}</strong> |
+        Firebase 서비스계정: <strong class="${sam.hasServiceAccount ? "cyan-text" : "danger-text"}">${sam.hasServiceAccount ? "연결됨" : "미설정"}</strong>
+        ${sam.lastPushStatus ? ` | 최근 발송: ${esc(sam.lastPushStatus)}` : ""}
+      </div>
+      <div class="form-grid">
+        <div class="field"><label>연동 구글 계정</label><input id="inp-sam-email" value="${esc(sam.googleAccount)}" /></div>
+        <div class="field"><label>삼성폰 기기명</label><input id="inp-sam-label" value="${esc(sam.deviceLabel)}" /></div>
+        <div class="field"><label>삼성폰 FCM 토큰 (앱 자동등록 또는 수동입력)</label><input id="inp-sam-token" type="password" placeholder="변경 시에만 입력" /></div>
+        <div class="field"><label>Firebase 서비스 계정 JSON 절대경로</label><input id="inp-sa-path" placeholder="/Users/luna/.../firebase-service-account.json" /></div>
+      </div>
+      <div class="btn-group">
+        <button id="btn-save-samsung" class="action-btn primary">삼성폰·Firebase 푸시 저장</button>
+        <button id="btn-test-samsung" class="action-btn">삼성폰 테스트 알림 발송</button>
+      </div>
+    </div>
+
     <div class="hud-panel stack" style="--accent: var(--hud-cyan);">
       <div class="mono-label cyan-text">STEP 0. 구글 캘린더 연동 — 당일 운행 경로 자동 등록</div>
       <ol class="guide-steps">
@@ -516,13 +560,15 @@ function renderSetup() {
         현재 키 상태 → 소통키: <strong class="${k.hasTrafficKey ? "cyan-text" : "danger-text"}">${k.hasTrafficKey ? "연결됨" : "미설정"}</strong> |
         돌발키: <strong class="${k.hasIncidentKey ? "cyan-text" : "danger-text"}">${k.hasIncidentKey ? "연결됨" : "미설정"}</strong> |
         ITS키: <strong class="${k.hasItsKey ? "cyan-text" : "muted-text"}">${k.hasItsKey ? "연결됨" : "미설정"}</strong> |
-        카카오모빌리티(선택): <strong class="${k.hasKakaoRestKey ? "cyan-text" : "muted-text"}">${k.hasKakaoRestKey ? "연결됨" : "미설정"}</strong>
+        구글지도: <strong class="${k.hasGoogleMapsKey ? "cyan-text" : "amber-text"}">${k.hasGoogleMapsKey ? "연결됨" : "미설정(ITS폴백)"}</strong> |
+        카카오모빌리티: <strong class="${k.hasKakaoRestKey ? "cyan-text" : "muted-text"}">${k.hasKakaoRestKey ? "연결됨" : "미설정"}</strong>
       </div>
       <div class="form-grid">
         <div class="field"><label>① 대구 교통소통정보(신) Decoding 키</label><input id="inp-key-traffic" type="password" placeholder="여기에 붙여넣기" /></div>
         <div class="field"><label>② 대구 돌발 교통정보(15126267) Decoding 키</label><input id="inp-key-incident" type="password" placeholder="①과 같은 포털 계정이면 동일 키 입력" /></div>
         <div class="field"><label>③ 국가교통정보센터 ITS 키 (대구 9,004링크 실시간)</label><input id="inp-key-its" type="password" placeholder="ITS 인증키 입력" /></div>
-        <div class="field"><label>④ 카카오모빌리티 REST API 키 (선택·턴바이턴 정밀)</label><input id="inp-key-kakao-rest" type="password" placeholder="선택 사항 (없어도 ITS 그래프 작동)" /></div>
+        <div class="field"><label>④ Google Maps API 키 (Places+Directions 실시간 정체)</label><input id="inp-key-google-maps" type="password" placeholder="Google Cloud Places/Directions 키" /></div>
+        <div class="field"><label>⑤ 카카오모빌리티 REST API 키 (선택)</label><input id="inp-key-kakao-rest" type="password" placeholder="선택 사항" /></div>
       </div>
       <div class="btn-group">
         <button id="btn-save-keys" class="action-btn primary">로컬 .env에 키 저장</button>
@@ -548,6 +594,34 @@ function renderSetup() {
       </div>
     </div>
   `;
+
+  document.getElementById("btn-save-samsung").onclick = async () => {
+    const email = document.getElementById("inp-sam-email").value.trim();
+    const label = document.getElementById("inp-sam-label").value.trim();
+    const token = document.getElementById("inp-sam-token").value.trim();
+    const saPath = document.getElementById("inp-sa-path").value.trim();
+    if (saPath) {
+      await apiJson("/config/keys", {
+        method: "POST",
+        body: JSON.stringify({ firebaseServiceAccountPath: saPath }),
+      });
+    }
+    const devBody = { googleAccount: email, deviceLabel: label };
+    if (token) devBody.fcmToken = token;
+    await apiJson("/devices/samsung/register", { method: "POST", body: JSON.stringify(devBody) });
+    await refreshAll();
+    showToast("[OK] 삼성폰 푸시 설정 저장", `${email} (${label}) 설정이 저장되었습니다.`);
+  };
+
+  document.getElementById("btn-test-samsung").onclick = async () => {
+    try {
+      const res = await apiJson("/devices/samsung/test-push", { method: "POST", body: "{}" });
+      await refreshAll();
+      showToast("[OK] 삼성폰 FCM 발송 성공", `메시지 ID: ${res.messageId || "OK"}`);
+    } catch (err) {
+      showToast("[!] 삼성폰 푸시 확인 필요", err.message, "WARNING");
+    }
+  };
 
   document.getElementById("btn-save-cal").onclick = async () => {
     const icsUrl = document.getElementById("inp-cal-ics").value.trim();
@@ -587,10 +661,12 @@ function renderSetup() {
     const t = document.getElementById("inp-key-traffic").value;
     const i = document.getElementById("inp-key-incident").value;
     const s = document.getElementById("inp-key-its").value;
+    const gm = document.getElementById("inp-key-google-maps").value;
     const kr = document.getElementById("inp-key-kakao-rest").value;
     if (t) body.daeguTrafficKey = t;
     if (i) body.daeguIncidentKey = i;
     if (s) body.itsKey = s;
+    if (gm) body.googleMapsKey = gm;
     if (kr) body.kakaoRestKey = kr;
     state.keyStatus = await apiJson("/config/keys", { method: "POST", body: JSON.stringify(body) });
     renderSetup();
@@ -649,22 +725,25 @@ function renderNavResult() {
   }
   const f = r.fastest;
   const alt = r.alternative;
+  const googleDirUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(`${r.origin.lat},${r.origin.lng}`)}&destination=${encodeURIComponent(`${r.destination.lat},${r.destination.lng}`)}&travelmode=driving`;
   const kakaoUrl = `https://map.kakao.com/link/to/${encodeURIComponent(r.destination.label)},${r.destination.lat},${r.destination.lng}`;
 
   root.innerHTML = `
     <div class="nav-result-card">
       <div class="hero-top">
         <span class="mono-label cyan-text">[${esc(r.engine)}] ${esc(r.origin.label)} → ${esc(r.destination.label)}</span>
-        <span class="mono-label cyan-text">도착 예상 ${esc(r.etaHm)} (약 ${f.estimatedMin}분 소요${r.savedMinutesVsAlt > 0 ? ` · 대안 대비 ${r.savedMinutesVsAlt}분 단축` : ""})</span>
+        <span class="mono-label cyan-text">도착 예상 ${esc(r.etaHm)} (약 ${f.estimatedMin}분 소요${f.deltaMin > 0 ? ` · 현재 정체 +${f.deltaMin}분` : ""}${r.savedMinutesVsAlt > 0 ? ` · 대안 대비 ${r.savedMinutesVsAlt}분 단축` : ""})</span>
       </div>
       <div class="road-seq">
-        최단 경로: ${esc((f.roadSequence ?? []).slice(0, 10).join(" → ") || f.displayArea)}
+        앱 내 최단 경로: ${esc((f.roadSequence ?? []).slice(0, 10).join(" → ") || f.displayArea)}
         ${f.avgSpeedKmh != null ? ` (평균 ${f.avgSpeedKmh}km/h)` : ""}
       </div>
+      ${r.googleMapsStatus === "GOOGLE_MAPS_KEY_NOT_CONFIGURED" ? `<div class="mono-label amber-text">안내: Google Maps API 키 미설정 상태여서 실시간 9,004링크 ITS 그래프로 계산됨 (04. 설정에서 Google Maps 키 입력 시 구글 실시간 정체 직접 반영)</div>` : ""}
       ${alt ? `<div class="mono-label muted-text">대안 경로: ${(alt.roadSequence ?? []).slice(0, 6).join(" → ")} (${alt.estimatedMin}분)</div>` : ""}
       <div class="btn-group">
-        <button id="btn-nav-register" class="action-btn primary">이 최단경로로 감시 등록</button>
-        <a href="${kakaoUrl}" target="_blank" rel="noopener noreferrer" class="action-btn" style="text-decoration:none;">카카오맵 길찾기 열기</a>
+        <button id="btn-nav-register" class="action-btn primary">앱 내 감시 등록 (삼성폰·PC 알림)</button>
+        <a href="${googleDirUrl}" target="_blank" rel="noopener noreferrer" class="action-btn" style="text-decoration:none;">구글 지도로 보기</a>
+        <a href="${kakaoUrl}" target="_blank" rel="noopener noreferrer" class="action-btn" style="text-decoration:none;">카카오맵 열기</a>
       </div>
     </div>
   `;
@@ -752,6 +831,7 @@ async function refreshAll() {
     state.alerts = [];
   }
   state.keyStatus = await apiJson("/config/status");
+  state.samsungStatus = await apiJson("/devices/samsung/status");
   state.calendarStatus = await apiJson("/calendar/status");
   state.calendarPlan = await apiJson("/calendar/routes");
   renderAll();

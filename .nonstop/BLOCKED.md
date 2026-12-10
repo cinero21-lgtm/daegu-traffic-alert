@@ -1,16 +1,14 @@
-# BLOCKED — 사람 개입 또는 외부 환경 필요 항목
+# BLOCKED — 사람 개입 또는 외부 키·기기 필요 항목
 
-아래 외부 키·기기 항목만 사용자 조치가 필요하며, 앱 소스·자산·로컬 백엔드·Android Debug APK 빌드는 모두 완료·실증되었다.
+실시간 ITS 9,004링크 수집·목적지 최단시간 경로 탐색·맥미니 앱·Android Debug APK 빌드는 모두 완료·실증되었으며, 아래 외부 키·실기기 단계만 사용자 입력/설치가 필요하다.
 
-1. **공공데이터포털·ITS API 인증키 미발급**
-   - `DAEGU_TRAFFIC_API_KEY` (대구광역시_교통소통정보(신), `data.go.kr`)
-   - `DAEGU_INCIDENT_API_KEY` (대구광역시_돌발 교통정보 조회 서비스(신) `15126267`)
-   - `ITS_API_KEY` (국가교통정보센터 오픈API)
-   - 조치: 발급 후 `backend/.env`에 등록하고 `node backend/scripts/verify-live-apis.mjs` 실행 필요.
+1. **Google Maps API 키 (`GOOGLE_MAPS_API_KEY`, 선택·구글 경로 직접 사용 시 필수)**
+   - Google Cloud Console에서 `Places API` + `Directions API` 활성화 후 API 키 발급 → 앱 내 `04. API 연결·프로필 설정` 4번째 칸 입력.
+   - 미입력 시 내장 실시간 9,004링크 ITS 그래프가 자동 폴백으로 동작한다.
 
-2. **카카오맵 Android SDK 앱 키 및 Firebase 프로젝트 미연결**
-   - `KAKAO_MAP_APP_KEY` (패키지명 `com.daegu.trafficalert` + 키 해시 제한 등록)
-   - `android/app/google-services.json` 배치 및 Firebase Functions 배포 (`firebase deploy`)
+2. **Firebase 프로젝트 연결 & 삼성폰 실기기 푸시 수신**
+   - `android/app/google-services.json` 배치 후 `bash android/scripts/build-apk.sh` 재빌드 → 삼성폰에 `app-debug.apk` 설치(앱 실행 시 FCM 토큰이 `/devices/samsung/register`로 자동 전송됨).
+   - Firebase 콘솔 → 서비스 계정 비공개 키 JSON 다운로드 후 맥미니 앱 `04. 설정`의 `Firebase 서비스 계정 JSON 절대경로`에 입력 → `[삼성폰 테스트 알림 발송]`으로 실기기 도착 검증.
 
-3. **실기기 ADB 연결 및 7일 출퇴근 병행 검증**
-   - 조치: 실기기 USB 디버깅 연결 후 `adb install -r android/app/build/outputs/apk/debug/app-debug.apk` 설치 및 앱 종료·절전(Doze)·재부팅 FCM 수신 검증 필요.
+3. **(선택) 공공데이터포털 대구 소통·돌발 키**
+   - ITS 9,004링크 + 6건 돌발은 이미 실시간 연결됨. 대구 시내 이면·보조간선 추가 보완 시 ①, ②번 칸에 입력.

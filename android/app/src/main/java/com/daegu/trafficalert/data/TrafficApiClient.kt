@@ -54,6 +54,24 @@ class TrafficApiClient(
                     put("deviceToken", deviceToken)
                 }
                 requestJson("POST", "$baseUrl/profiles/token", payload)
+                registerSamsungDevice(deviceToken = deviceToken)
+                Unit
+            }
+        }
+
+    suspend fun registerSamsungDevice(
+        googleAccount: String = "cinero21@gmail.com",
+        deviceLabel: String = "삼성 갤럭시 폰",
+        deviceToken: String,
+    ): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = JSONObject().apply {
+                    put("googleAccount", googleAccount)
+                    put("deviceLabel", deviceLabel)
+                    put("fcmToken", deviceToken)
+                }
+                requestJson("POST", "$baseUrl/devices/samsung/register", payload)
                 Unit
             }
         }
@@ -187,6 +205,9 @@ class ProfileSyncRepository(
         )
         prefs.saveSnapshot(initialSnapshot)
         val token = getSafeFcmToken()
+        if (token.isNotBlank()) {
+            api.registerSamsungDevice(deviceToken = token)
+        }
         val synced = api.syncProfile(profile, token).isSuccess
         if (synced) {
             refreshDashboard(profile.profileId)
