@@ -23,6 +23,7 @@ export class JsonStateStore {
       alertLogs: {},
       alertHistory: [],
       pendingNotifications: [],
+      calendarPlan: null,
     };
   }
 
@@ -139,5 +140,27 @@ export class JsonStateStore {
       this._flush();
     }
     return items;
+  }
+
+  async getCalendarPlan() {
+    return this.data.calendarPlan ?? null;
+  }
+
+  async saveCalendarPlan(plan) {
+    this.data.calendarPlan = plan;
+    this._flush();
+  }
+
+  async purgeStaleCalendarProfiles(activeDate) {
+    const keepPrefix = `p_cal_${activeDate}_`;
+    let changed = false;
+    for (const id of Object.keys(this.data.profiles)) {
+      if (id.startsWith("p_cal_") && !id.startsWith(keepPrefix)) {
+        delete this.data.profiles[id];
+        delete this.data.routeStates[id];
+        changed = true;
+      }
+    }
+    if (changed) this._flush();
   }
 }

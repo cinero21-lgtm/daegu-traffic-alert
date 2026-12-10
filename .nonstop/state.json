@@ -1,7 +1,7 @@
 {
   "project_name": "daegu-traffic-alert",
-  "current_cycle": 19,
-  "active_stage": "phase6_calendar_api",
+  "current_cycle": 20,
+  "active_stage": "phase6_calendar_ui_and_app",
   "north_star_status": "in_progress",
   "consecutive_failures": 0,
   "last_failure_signature": "",
@@ -13,6 +13,6 @@
     "kakao_map_key_and_firebase",
     "physical_device_adb_and_7day_commute_test"
   ],
-  "next_action": "Cycle 020: 백엔드 /calendar/* API 및 당일 자동 등록 연동",
-  "updated_at": "2026-12-10T16:04:00Z"
+  "next_action": "Cycle 021: T-800 HUD 구글 캘린더 UI·연동 가이드 및 맥미니 앱 재설치·실행",
+  "updated_at": "2026-12-10T16:10:00Z"
 }

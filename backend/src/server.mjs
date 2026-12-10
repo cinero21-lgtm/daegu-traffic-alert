@@ -3,6 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runLiveCollection } from "./collector.mjs";
+import { buildDailyCalendarPlan, getKstDateString, parseIcsEvents } from "./calendarSync.mjs";
 import { evaluateProfile } from "./engine.mjs";
 import { DAEGU_PRESETS } from "./presets.mjs";
 import { JsonStateStore } from "./stateStore.mjs";
@@ -119,6 +120,9 @@ function toDashboardDto(profile, state, latestSnapshot, routeA, routeB) {
 
   return {
     profileId: profile.profileId,
+    source: profile.source ?? "manual",
+    isAutoRegistered: Boolean(profile.isAutoRegistered),
+    eventSummary: profile.eventSummary ?? null,
     displayArea: profile.displayArea ?? profile.label ?? "대구 출퇴근",
     departureTime: profile.departureTime,
     targetArrivalTime: profile.targetArrivalTime,
@@ -153,10 +157,92 @@ export function createRequestHandler({
   store,
   env = process.env,
   envFilePath = path.join(PROJECT_ROOT, "backend/.env"),
+  calendarCachePath = path.join(PROJECT_ROOT, "backend/data/calendar-cache.json"),
   webDir = path.join(PROJECT_ROOT, "desktop/web"),
   assetsDir = path.join(PROJECT_ROOT, "assets"),
+  fetchIcsFn = null,
   sendFcmFn = null,
 } = {}) {
+  const effectiveFetchIcs =
+    fetchIcsFn ??
+    (async (icsUrl) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      try {
+        const res = await fetch(icsUrl, { signal: controller.signal });
+        if (!res.ok) throw new Error(`ICS_HTTP_${res.status}`);
+        return await res.text();
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+
+  async function syncDailyCalendar({ events = null, targetDate = getKstDateString() } = {}) {
+    let rawEvents = Array.isArray(events) ? events : null;
+    let source = "direct_events";
+
+    if (!rawEvents && env.GOOGLE_CALENDAR_ICS_URL) {
+      const icsText = await effectiveFetchIcs(env.GOOGLE_CALENDAR_ICS_URL);
+      rawEvents = parseIcsEvents(icsText, targetDate);
+      source = "google_ics_url";
+    } else if (!rawEvents && calendarCachePath && fs.existsSync(calendarCachePath)) {
+      const cached = JSON.parse(fs.readFileSync(calendarCachePath, "utf-8"));
+      rawEvents = Array.isArray(cached) ? cached : cached.events ?? [];
+      source = "local_gcalendar_cache";
+    }
+
+    if (!rawEvents) {
+      return { ok: false, error: "CALENDAR_NOT_CONFIGURED", date: targetDate };
+    }
+
+    const plan = buildDailyCalendarPlan(rawEvents, targetDate);
+    await store.purgeStaleCalendarProfiles(targetDate);
+
+    const latest = await store.getLatestSnapshot();
+    for (const auto of plan.autoRoutes) {
+      await store.upsertRoute(auto.routeA);
+      const profile = {
+        profileId: auto.profileId,
+        source: "google_calendar",
+        isAutoRegistered: true,
+        eventSummary: auto.eventSummary,
+        deviceToken: "pc_desktop_local",
+        label: auto.label,
+        displayArea: auto.displayArea,
+        activeDays: auto.activeDays,
+        departureTime: auto.departureTime,
+        targetArrivalTime: auto.targetArrivalTime,
+        baselineDurationMin: auto.baselineDurationMin,
+        alertThresholdMin: auto.alertThresholdMin,
+        bufferMin: auto.bufferMin,
+        quietModeEnabled: false,
+        holidayPause: false,
+        routeAId: auto.routeA.routeId,
+        routeBId: null,
+      };
+      await store.upsertProfile(profile);
+
+      if (latest) {
+        const evalRes = evaluateProfile({
+          profile,
+          routeA: auto.routeA,
+          routeB: null,
+          snapshot: latest,
+          previousState: await store.getRouteState(profile.profileId),
+          alertLogsByKey: await store.getAlertLogsMap(profile.profileId),
+        });
+        await store.saveRouteState(profile.profileId, evalRes);
+      }
+    }
+
+    const savedPlan = {
+      ...plan,
+      source,
+      syncedAt: new Date().toISOString(),
+    };
+    await store.saveCalendarPlan(savedPlan);
+    return { ok: true, ...savedPlan };
+  }
   const effectiveSendFcm =
     sendFcmFn ??
     (async (msg) => {
@@ -244,6 +330,52 @@ export function createRequestHandler({
           incidentCount: snapshot.incidents.length,
           sourceStatus: snapshot.sourceStatus,
         });
+      }
+
+      if (req.method === "GET" && pathname === "/calendar/status") {
+        const plan = await store.getCalendarPlan();
+        return sendJson(res, 200, {
+          hasIcsUrl: Boolean(env.GOOGLE_CALENDAR_ICS_URL),
+          hasLocalCache: Boolean(calendarCachePath && fs.existsSync(calendarCachePath)),
+          syncedAt: plan?.syncedAt ?? null,
+          date: plan?.date ?? getKstDateString(),
+          eventCount: plan?.eventCount ?? 0,
+          autoRouteCount: plan?.autoRoutes?.length ?? 0,
+          source: plan?.source ?? null,
+        });
+      }
+
+      if (req.method === "GET" && pathname === "/calendar/routes") {
+        const plan = await store.getCalendarPlan();
+        return sendJson(res, 200, plan ?? { date: getKstDateString(), eventCount: 0, events: [], autoRoutes: [] });
+      }
+
+      if (req.method === "POST" && pathname === "/calendar/config") {
+        const body = await readJsonBody(req);
+        if (typeof body.icsUrl !== "string") {
+          return sendJson(res, 400, { error: "icsUrl must be a string" });
+        }
+        const trimmed = body.icsUrl.trim();
+        if (trimmed && !/^https?:\/\//i.test(trimmed)) {
+          return sendJson(res, 400, { error: "INVALID_ICS_URL" });
+        }
+        if (trimmed) env.GOOGLE_CALENDAR_ICS_URL = trimmed;
+        else delete env.GOOGLE_CALENDAR_ICS_URL;
+        saveEnvKeys(envFilePath, { GOOGLE_CALENDAR_ICS_URL: trimmed });
+        return sendJson(res, 200, {
+          saved: true,
+          hasIcsUrl: Boolean(env.GOOGLE_CALENDAR_ICS_URL),
+        });
+      }
+
+      if (req.method === "POST" && pathname === "/calendar/sync") {
+        const body = await readJsonBody(req);
+        const result = await syncDailyCalendar({
+          events: body.events ?? null,
+          targetDate: body.targetDate ?? getKstDateString(),
+        });
+        if (!result.ok) return sendJson(res, 400, result);
+        return sendJson(res, 200, result);
       }
 
       if (req.method === "GET" && pathname === "/notifications/poll") {
@@ -410,10 +542,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const port = Number(process.env.PORT ?? 8787);
   const dataDir = process.env.DAEGU_DATA_DIR || path.resolve(PROJECT_ROOT, "backend/data");
   const envFile = process.env.DAEGU_ENV_FILE || path.resolve(PROJECT_ROOT, "backend/.env");
+  const calendarCachePath = path.join(dataDir, "calendar-cache.json");
   loadEnvFile(envFile, process.env);
 
   const store = new JsonStateStore(path.join(dataDir, "server-state.json"));
-  const server = createTrafficServer({ store, env: process.env, envFilePath: envFile });
+  const server = createTrafficServer({ store, env: process.env, envFilePath: envFile, calendarCachePath });
   server.listen(port, "127.0.0.1", () => {
     console.log(`Daegu Traffic Backend listening on http://127.0.0.1:${port}`);
   });
