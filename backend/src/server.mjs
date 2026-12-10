@@ -353,7 +353,8 @@ export function createRequestHandler({
         }
 
         let snap = (await store.getLastHealthySnapshot()) || (await store.getLatestSnapshot());
-        if (!snap?.links?.length && (env.ITS_API_KEY || env.DAEGU_TRAFFIC_API_KEY)) {
+        const hasGraphNodes = Boolean(snap?.links?.some((l) => l.startNodeId && l.endNodeId));
+        if (!hasGraphNodes && (env.ITS_API_KEY || env.DAEGU_TRAFFIC_API_KEY)) {
           snap = await runLiveCollection(env, snap);
           if (snap?.links?.length) await store.saveSnapshot(snap);
         }

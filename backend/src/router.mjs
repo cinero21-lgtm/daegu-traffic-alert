@@ -11,8 +11,8 @@ export const DAEGU_DESTINATIONS = Object.freeze([
     lat: 35.8590,
     lng: 128.6260,
     keywords: ["범어", "수성구", "범어네거리", "수성구청", "만촌", "범어역"],
-    nodeIds: ["1500000100", "1510011600", "1550011700"],
-    roadHints: ["달구벌대로", "동대구로", "범어"],
+    nodeIds: ["1500000100", "1550011700"],
+    roadHints: ["달구벌대로", "범어"],
   },
   {
     id: "dong_dongdaegu",
@@ -433,7 +433,11 @@ export async function findFastestCarRoute({
 
   // 2순위: 내장 실시간 ITS 9,004링크 교통흐름 가중 Dijkstra 최단시간 탐색
   const startNodes = collectAnchorNodes(originPlace, links, "origin");
-  const targetSet = new Set(collectAnchorNodes(destPlace, links, "dest"));
+  const startSet = new Set(startNodes);
+  const targetNodesRaw = collectAnchorNodes(destPlace, links, "dest");
+  const targetSet = new Set(
+    originPlace.id === destPlace.id ? targetNodesRaw : targetNodesRaw.filter((n) => !startSet.has(n))
+  );
 
   const adjFastest = buildTrafficGraph(links, incidents);
   const fastest = runMultiSourceDijkstra(adjFastest, startNodes, targetSet);

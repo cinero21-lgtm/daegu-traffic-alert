@@ -66,6 +66,28 @@ class TrafficApiClient(
             }
         }
 
+    suspend fun searchFastestRoute(
+        originText: String,
+        destinationText: String,
+    ): Result<JSONObject> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = JSONObject().apply {
+                    put("originText", originText)
+                    put("destinationText", destinationText)
+                }
+                requestJson("POST", "$baseUrl/route/search", payload)
+            }
+        }
+
+    suspend fun registerFastestRoute(searchResponse: JSONObject): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val res = requestJson("POST", "$baseUrl/route/register", searchResponse)
+                res.optString("profileId", "")
+            }
+        }
+
     suspend fun syncCalendarRoutes(): Result<List<String>> =
         withContext(Dispatchers.IO) {
             runCatching {
