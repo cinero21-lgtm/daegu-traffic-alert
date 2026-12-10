@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -95,7 +96,8 @@ fun DashboardScreen(
                         else R.drawable.bg_dashboard_t800
                     ),
                     contentDescription = "T-800 엔도스켈레톤 HUD 배경",
-                    contentScale = ContentScale.Crop,
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.CenterEnd,
                     modifier = Modifier
                         .matchParentSize()
                         .background(T800Colors.BgPrimary),
@@ -242,16 +244,17 @@ private fun EmptyRouteState(onOpenSetup: () -> Unit) {
     T800HudPanel(modifier = Modifier.fillMaxWidth(), accentColor = T800Colors.HudCyan) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Image(
-                painter = painterResource(id = R.drawable.state_error_pistons),
-                contentDescription = "점검 중인 T-800 목 피스톤",
-                contentScale = ContentScale.Crop,
+                painter = painterResource(id = R.drawable.card_normal_hud),
+                contentDescription = "대기 상태 T-800 엔도스켈레톤 HUD",
+                contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(140.dp),
+                    .aspectRatio(16f / 9f)
+                    .background(T800Colors.BgPrimary),
             )
-            Text("등록된 출퇴근 경로가 없습니다", style = MaterialTheme.typography.headlineMedium)
+            Text("주 이용 경로(범어동 ⇄ 북구)를 설정하세요", style = MaterialTheme.typography.headlineMedium)
             Text(
-                "상세 집/회사 주소 입력 없이 지도에서 출발·도착 구역만 선택하면 2분 내 설정됩니다.",
+                "상세 집/회사 주소 입력 없이 오전 범어동→북구, 오후 북구→범어동 경로를 1-탭으로 등록합니다.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = T800Colors.TextMuted,
             )

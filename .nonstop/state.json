@@ -1,7 +1,7 @@
 {
   "project_name": "daegu-traffic-alert",
-  "current_cycle": 16,
-  "active_stage": "phase5_t800_hud_redesign",
+  "current_cycle": 17,
+  "active_stage": "phase5_rebuild_and_relaunch",
   "north_star_status": "in_progress",
   "consecutive_failures": 0,
   "last_failure_signature": "",
@@ -13,6 +13,6 @@
     "kakao_map_key_and_firebase",
     "physical_device_adb_and_7day_commute_test"
   ],
-  "next_action": "Cycle 017: T-800 전체 앱 HUD 디자인 리뉴얼 및 이미지 비율 교정",
-  "updated_at": "2026-12-10T15:38:00Z"
+  "next_action": "Cycle 018: 맥미니 앱 재빌드·재설치·재실행 및 Android APK 재빌드",
+  "updated_at": "2026-12-10T15:52:00Z"
 }

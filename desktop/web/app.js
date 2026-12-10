@@ -1,6 +1,5 @@
-const PROFILE_ID = "p_default";
-
 const state = {
+  direction: "AM", // AM: 수성구(범어동) -> 북구, PM: 북구 -> 수성구(범어동)
   view: "dashboard",
   mapRoute: "PRIMARY_A",
   drivingMode: false,
@@ -8,7 +7,27 @@ const state = {
   dashboard: null,
   alerts: [],
   keyStatus: { hasTrafficKey: false, hasIncidentKey: false, hasItsKey: false },
+  lastDiagnostic: null,
 };
+
+function currentProfileId() {
+  return state.direction === "PM" ? "p_pm_buk_beomeo" : "p_am_beomeo_buk";
+}
+
+function currentPreset() {
+  return (
+    state.presets.find((p) => p.direction === state.direction) ||
+    state.presets[0] || {
+      id: "beomeo_to_buk_am",
+      direction: "AM",
+      profileId: "p_am_beomeo_buk",
+      label: "오전 출근 | 수성구(범어동) → 대구 북구",
+      departureTime: "07:40",
+      targetArrivalTime: "08:15",
+      baselineDurationMin: 30,
+    }
+  );
+}
 
 function esc(value) {
   return String(value ?? "")
@@ -28,6 +47,25 @@ function gradeMeta(grade) {
       return { symbol: "[X]", label: "위험", colorVar: "var(--hud-danger)", cls: "danger-text" };
     default:
       return { symbol: "[OK]", label: "정상", colorVar: "var(--hud-cyan)", cls: "cyan-text" };
+  }
+}
+
+function causeLabel(causeTag) {
+  switch (causeTag) {
+    case "CONSTRUCTION":
+      return "경로상 도로 공사";
+    case "ACCIDENT":
+      return "경로상 사고 발생";
+    case "CONTROL":
+      return "도로 전면 통제";
+    case "TRAFFIC_SURGE":
+      return "차량 이동교통량 급증";
+    case "CONGESTION":
+      return "차량 도로 혼잡";
+    case "WEATHER":
+      return "기상 악화";
+    default:
+      return "소통 원활 (CLEAR)";
   }
 }
 
@@ -79,72 +117,156 @@ function switchView(viewName) {
   if (viewName === "map") renderMapCanvas();
 }
 
+function updateTelemetryBar() {
+  const preset = currentPreset();
+  const d = state.dashboard;
+  const meta = gradeMeta(d?.grade ?? "NORMAL");
+
+  document.getElementById("tel-sector").textContent = d?.displayArea ?? preset.label;
+  const opticEl = document.getElementById("tel-optic");
+  opticEl.textContent = d ? `${meta.symbol} ${meta.label}` : "[STANDBY]";
+  opticEl.className = `mono-label ${meta.cls}`;
+
+  const causeEl = document.getElementById("tel-cause");
+  causeEl.textContent = d ? causeLabel(d.causeTag) : "AWAITING ROUTE";
+  causeEl.className = `mono-label ${d && d.causeTag !== "CLEAR" ? meta.cls : "cyan-text"}`;
+
+  const sb = document.getElementById("sidebar-status");
+  sb.textContent = d ? `${meta.label} · ${d.updatedAtLabel}` : "STANDBY // NO ROUTE";
+  sb.className = `mono-label ${meta.cls}`;
+}
+
 function renderDashboard() {
   const root = document.getElementById("dashboard-root");
   const d = state.dashboard;
+  const preset = currentPreset();
 
   if (!d) {
     root.innerHTML = `
-      <div class="hud-panel stack" style="--accent: var(--hud-cyan);">
-        <img src="/assets/state_error_pistons.png" alt="경로 미설정" style="width:100%;max-height:220px;object-fit:cover;opacity:0.75;" />
-        <h2 style="margin:0;">등록된 출퇴근 경로가 없습니다</h2>
-        <p class="muted-text" style="margin:0;">상세 집/회사 주소 없이 대구 출퇴근 축 프리셋(예: 수성구 → 달서구)을 1-탭으로 등록하세요.</p>
-        <div class="btn-group">
-          <button id="btn-empty-setup" class="action-btn primary">출퇴근 경로 설정 시작</button>
-          <button id="btn-quick-preset" class="action-btn">수성구→달서구(07:40) 즉시 등록</button>
+      <div class="stack">
+        <div class="hud-panel t800-hero-stage status-normal" style="--accent: var(--hud-cyan);">
+          <div class="hero-telemetry">
+            <div class="mono-label cyan-text">[STANDBY] T-800 OPTICAL ROUTE SCANNER</div>
+            <h2 style="margin:0;font-size:28px;">주 이용 경로를 활성화하세요</h2>
+            <p class="muted-text" style="margin:0;line-height:1.55;">
+              집·회사 상세 주소 저장 없이, <strong>오전 수성구(범어동) → 대구 북구</strong> 및 <strong>오후 대구 북구 → 수성구(범어동)</strong> 경로상 정체·차량 교통량 급증·도로 공사를 자동 감시합니다.
+            </p>
+            <div class="btn-group">
+              <button id="btn-quick-both" class="action-btn primary">오전·오후 주 경로 한 번에 활성화</button>
+              <button id="btn-open-api-guide" class="action-btn">API 연결 안내 보기</button>
+            </div>
+          </div>
+          <div class="t800-optic-frame">
+            <img src="/assets/card_normal_hud.png" alt="T-800 대기 광학 HUD" />
+            <div class="optic-reticle"></div>
+            <span class="mono-label cyan-text optic-tag">OPTIC // STANDBY MODE</span>
+          </div>
         </div>
       </div>
     `;
-    document.getElementById("btn-empty-setup").onclick = () => switchView("setup");
-    document.getElementById("btn-quick-preset").onclick = () => saveDefaultPreset();
+    document.getElementById("btn-quick-both").onclick = () => registerDefaultPair();
+    document.getElementById("btn-open-api-guide").onclick = () => switchView("setup");
     return;
   }
 
   const meta = gradeMeta(d.grade);
-  const bgImg = d.apiStatus === "OUTAGE" ? "/assets/state_error_pistons.png" : "/assets/bg_dashboard_t800.png";
+  const isNormal = d.grade === "NORMAL" && d.apiStatus !== "OUTAGE";
+  const opticImg =
+    d.apiStatus === "OUTAGE"
+      ? "/assets/state_error_pistons.png"
+      : d.grade === "DANGER" || d.grade === "WARNING"
+        ? "/assets/card_danger_eye.png"
+        : "/assets/bg_dashboard_t800.png";
+  const opticTag =
+    d.apiStatus === "OUTAGE"
+      ? "POWER LOSS // API OFFLINE"
+      : d.grade === "DANGER" || d.grade === "WARNING"
+        ? `TARGET LOCK // ${causeLabel(d.causeTag)}`
+        : "OPTIC // NORMAL SCAN";
+
   const headline = d.deltaMin > 0 ? `${d.deltaMin}분 일찍 출발` : "정시 출발";
-  const freshCls = d.freshnessMin >= 10 || d.apiStatus === "OUTAGE" ? "danger-text" : d.freshnessMin >= 5 ? "amber-text" : "cyan-text";
+  const freshCls =
+    d.freshnessMin >= 10 || d.apiStatus === "OUTAGE"
+      ? "danger-text"
+      : d.freshnessMin >= 5
+        ? "amber-text"
+        : "cyan-text";
+
+  const maxMin = Math.max(d.routeAEstimatedMin || 30, d.routeBEstimatedMin || 30, 30);
+  const pctA = Math.min(100, Math.round(((d.routeAEstimatedMin || 30) / maxMin) * 100));
+  const pctB = d.routeBEstimatedMin ? Math.min(100, Math.round((d.routeBEstimatedMin / maxMin) * 100)) : 0;
+
+  const segmentsHtml = (d.congestedSegments ?? []).length
+    ? `<div class="hud-panel" style="--accent: ${meta.colorVar};">
+        <div class="mono-label ${meta.cls}">정체·혼잡 감지 구간 (${d.congestedSegments.length}개 링크)</div>
+        <div class="seg-list">
+          ${d.congestedSegments
+            .map(
+              (s) => `
+              <div class="seg-chip">
+                <span>${esc(s.roadName)}</span>
+                <span class="mono-label ${s.congestionLevel === "CONGESTED" ? "danger-text" : "amber-text"}">
+                  ${s.speedKmh != null ? `${s.speedKmh} km/h` : s.congestionLevel}
+                </span>
+              </div>`
+            )
+            .join("")}
+        </div>
+      </div>`
+    : "";
 
   root.innerHTML = `
     <div class="stack">
-      <div class="hud-panel hero-card" style="--accent: ${meta.colorVar};">
-        <img src="${bgImg}" alt="T-800 HUD" class="hero-bg" />
-        <div class="hero-overlay"></div>
-        <div class="hero-body">
+      <div class="hud-panel t800-hero-stage ${isNormal ? "status-normal" : ""}" style="--accent: ${meta.colorVar};">
+        <div class="hero-telemetry">
           <div class="hero-top">
             <span class="mono-label ${meta.cls}">${meta.symbol} ${meta.label} · ${esc(d.displayArea)}</span>
             <span class="mono-label ${freshCls}">${d.freshnessMin}분 전 갱신 (${esc(d.updatedAtLabel)})</span>
           </div>
           <div class="big-metric ${state.drivingMode ? "driving" : ""} ${meta.cls}">${esc(headline)}</div>
-          <div class="sub-metric">출발 권장 ${esc(d.recommendedLeaveAt)} &nbsp;|&nbsp; 주 경로 예상 ${d.routeAEstimatedMin}분</div>
+          <div class="sub-metric">출발 권장 ${esc(d.recommendedLeaveAt)} &nbsp;|&nbsp; 예상 ${d.routeAEstimatedMin}분 (평소 ${d.baselineDurationMin ?? preset.baselineDurationMin}분)</div>
+          <div class="cause-pills">
+            <span class="cause-pill ${meta.cls}">원인: ${esc(causeLabel(d.causeTag))}</span>
+            ${d.avgSpeedKmh != null ? `<span class="cause-pill cyan-text">평균 소통속도 ${d.avgSpeedKmh} km/h</span>` : ""}
+            <span class="cause-pill">돌발 ${(d.incidents ?? []).length}건</span>
+          </div>
           <div class="one-line">${esc(d.summaryOneLine)}</div>
+        </div>
+        <div class="t800-optic-frame">
+          <img src="${opticImg}" alt="T-800 광학 센서 상태" />
+          <div class="optic-reticle"></div>
+          <span class="mono-label ${meta.cls} optic-tag">${esc(opticTag)}</span>
         </div>
       </div>
 
       ${d.apiStatus === "OUTAGE" ? `
         <div class="hud-panel" style="--accent: var(--hud-danger); display:flex; justify-content:space-between; align-items:center;">
-          <span class="danger-text"><strong>[API 장애]</strong> 데이터 수집 지연 중 — 마지막 정상 스냅샷(${esc(d.updatedAtLabel)}) 유지</span>
+          <span class="danger-text"><strong>[API 장애]</strong> 공공데이터 서버 응답 지연 중 — 마지막 정상 스냅샷(${esc(d.updatedAtLabel)}) 유지</span>
           <button id="btn-dash-retry" class="action-btn danger">수동 재수집</button>
         </div>
       ` : ""}
 
       <div class="hud-panel" style="--accent: var(--hud-cyan);">
-        <div class="mono-label cyan-text">경로 A / B 비교 (3초 판단)</div>
+        <div class="mono-label cyan-text">경로 A / B 유압 비교 게이지 (3초 판단)</div>
         <div class="compare-grid">
           <div class="route-cell ${d.recommendedRouteType === "PRIMARY_A" ? "recommended" : ""}">
             <div class="mono-label ${d.recommendedRouteType === "PRIMARY_A" ? "cyan-text" : "muted-text"}">
-              주 경로(A) ${d.recommendedRouteType === "PRIMARY_A" ? "[추천]" : ""}
+              주 경로(A) ${esc(d.routeA?.displayArea ?? "신천대로 축")} ${d.recommendedRouteType === "PRIMARY_A" ? "[추천]" : ""}
             </div>
             <div class="route-mins">${d.routeAEstimatedMin}분</div>
+            <div class="hyd-bar-track"><div class="hyd-bar-fill" style="width:${pctA}%;background:${meta.colorVar};"></div></div>
           </div>
           <div class="route-cell ${d.recommendedRouteType === "ALT_B" ? "recommended" : ""}">
             <div class="mono-label ${d.recommendedRouteType === "ALT_B" ? "cyan-text" : "muted-text"}">
-              우회(B) ${d.recommendedRouteType === "ALT_B" ? "[추천]" : ""}
+              우회(B) ${esc(d.routeB?.displayArea ?? "동대구로·복현 축")} ${d.recommendedRouteType === "ALT_B" ? "[추천]" : ""}
             </div>
             <div class="route-mins">${d.routeBEstimatedMin != null ? `${d.routeBEstimatedMin}분` : "미등록"}</div>
+            <div class="hyd-bar-track"><div class="hyd-bar-fill" style="width:${pctB}%;background:var(--hud-cyan);"></div></div>
           </div>
         </div>
       </div>
+
+      ${segmentsHtml}
     </div>
   `;
 
@@ -158,7 +280,7 @@ function renderMapCanvas() {
   const dpr = window.devicePixelRatio || 1;
   const rect = canvas.getBoundingClientRect();
   const w = Math.max(320, rect.width || 720);
-  const h = 460;
+  const h = 440;
   canvas.width = w * dpr;
   canvas.height = h * dpr;
 
@@ -167,7 +289,6 @@ function renderMapCanvas() {
   ctx.fillStyle = "#080b0f";
   ctx.fillRect(0, 0, w, h);
 
-  // 대구 HUD 좌표 격자 (위도 35.81~35.95, 경도 128.49~128.75)
   ctx.strokeStyle = "rgba(0, 194, 209, 0.10)";
   ctx.lineWidth = 1;
   for (let x = 0; x < w; x += 48) {
@@ -177,15 +298,17 @@ function renderMapCanvas() {
     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
   }
 
+  // 범어동(35.859, 128.626) ↔ 북구(35.908, 128.583) 중심 좌표 창
   const project = (lat, lng) => {
-    const x = ((lng - 128.49) / (128.75 - 128.49)) * (w - 80) + 40;
-    const y = h - (((lat - 35.81) / (35.95 - 35.81)) * (h - 80) + 40);
+    const x = ((lng - 128.56) / (128.65 - 128.56)) * (w - 140) + 70;
+    const y = h - (((lat - 35.845) / (35.920 - 35.845)) * (h - 90) + 45);
     return { x, y };
   };
 
   const d = state.dashboard;
-  const routeA = d?.routeA ?? state.presets[0]?.routeA;
-  const routeB = d?.routeB ?? state.presets[0]?.routeB;
+  const preset = currentPreset();
+  const routeA = d?.routeA ?? preset.routeA;
+  const routeB = d?.routeB ?? preset.routeB;
 
   const drawRoute = (route, color, active) => {
     const pts = route?.waypoints ?? [];
@@ -219,7 +342,6 @@ function renderMapCanvas() {
   drawRoute(routeA, state.mapRoute === "PRIMARY_A" ? meta.colorVar : "#3a4352", state.mapRoute === "PRIMARY_A");
   drawRoute(routeB, state.mapRoute === "ALT_B" ? "#00c2d1" : "#2d5a63", state.mapRoute === "ALT_B");
 
-  // 돌발 마커 렌더링
   const matchedSet = new Set(d?.matchedIncidentIds ?? []);
   for (const inc of d?.incidents ?? []) {
     if (inc.lat == null || inc.lng == null) continue;
@@ -235,8 +357,8 @@ function renderMapCanvas() {
   }
 
   document.getElementById("map-legend").innerHTML = `
-    <span>표시 중: <strong>${state.mapRoute === "PRIMARY_A" ? "주 경로(A)" : "우회(B)"}</strong> (${esc(d?.displayArea ?? "대구 기본 축")})</span>
-    <span>사각 마커: 적색=내 경로 영향 돌발 / 회색=무관 지역 돌발</span>
+    <span>표시 중: <strong>${state.mapRoute === "PRIMARY_A" ? "주 경로(A) 신천대로" : "우회(B) 동대구로·복현"}</strong></span>
+    <span>적색 사각 마커: 내 경로 반경 300m 영향 돌발 / 회색: 타 지역</span>
   `;
 }
 
@@ -249,11 +371,11 @@ function renderIncidents() {
   if (activeIncidents.length === 0 && history.length === 0) {
     root.innerHTML = `
       <div class="hud-panel incident-card" style="--accent: var(--hud-cyan);">
-        <img src="/assets/card_normal_hud.png" alt="정상 상태" class="incident-card-bg" />
-        <div class="incident-card-body">
-          <div class="mono-label cyan-text">[OK] CLEAR</div>
-          <p style="margin:8px 0 0;">내 경로 반경 300m 내 활성 돌발 및 최근 경보 이력이 없습니다.</p>
+        <div>
+          <div class="mono-label cyan-text">[OK] CLEAR — NO ACTIVE INCIDENTS</div>
+          <p style="margin:8px 0 0;">내 경로(범어동 ⇄ 북구) 반경 300m 내 도로 공사·사고·통제 및 최근 경보 이력이 없습니다.</p>
         </div>
+        <img src="/assets/card_normal_hud.png" alt="정상 상태" class="incident-thumb" />
       </div>
     `;
     return;
@@ -270,16 +392,16 @@ function renderIncidents() {
           : `https://map.kakao.com/link/search/${encodeURIComponent(inc.locationText || "대구 교통")}`;
       return `
         <div class="hud-panel incident-card" style="--accent: ${accent};">
-          <img src="${bg}" alt="돌발 카드" class="incident-card-bg" />
-          <div class="incident-card-body stack">
+          <div class="stack">
             <div class="mono-label ${isDanger ? "danger-text" : "amber-text"}">
-              [${esc(inc.category)}] 등급 ${inc.severity} · ${esc(inc.locationText)}
+              [${esc(inc.category)}] 심각도 ${inc.severity} · ${esc(inc.locationText)}
             </div>
-            <div>${esc(inc.title)}</div>
+            <div style="font-size:16px;font-weight:700;">${esc(inc.title)}</div>
             <div class="btn-group">
-              <a href="${kakaoUrl}" target="_blank" rel="noopener noreferrer" class="action-btn" style="text-decoration:none;">카카오맵 웹으로 길찾기</a>
+              <a href="${kakaoUrl}" target="_blank" rel="noopener noreferrer" class="action-btn" style="text-decoration:none;">카카오맵 웹 길찾기 열기</a>
             </div>
           </div>
+          <img src="${bg}" alt="T-800 돌발 상태" class="incident-thumb" />
         </div>
       `;
     })
@@ -301,86 +423,65 @@ function renderIncidents() {
 function renderSetup() {
   const root = document.getElementById("setup-root");
   const d = state.dashboard;
+  const preset = currentPreset();
   const k = state.keyStatus;
+  const diag = state.lastDiagnostic;
 
   root.innerHTML = `
-    <div class="hud-panel stack" style="--accent: var(--hud-cyan);">
-      <div class="mono-label cyan-text">1. 출퇴근 프로필 (상세 주소 미저장)</div>
-      <div class="btn-group">
-        ${state.presets
-          .map(
-            (p) =>
-              `<button class="action-btn preset-pick" data-id="${esc(p.id)}">${esc(p.label)} (${p.baselineDurationMin}분)</button>`
-          )
-          .join("")}
+    <div class="hud-panel stack" style="--accent: var(--hud-amber);">
+      <div class="mono-label amber-text">STEP 1. 공공데이터포털 API 무료 발급 및 연결 안내 (5분 소요)</div>
+      <ol class="guide-steps">
+        <li>
+          <strong>공공데이터포털 로그인</strong> →
+          <a href="https://www.data.go.kr" target="_blank" rel="noopener noreferrer">data.go.kr</a> 접속 후 회원가입/로그인(간편인증 가능).
+        </li>
+        <li>
+          <strong>대구 교통소통정보(신) 활용신청</strong>: 포털 검색창에 <code>대구광역시 교통소통정보(신)</code> 검색 → <code>[활용신청]</code> 클릭(대부분 자동승인).
+        </li>
+        <li>
+          <strong>대구 돌발 교통정보(신) 활용신청</strong>: 포털 검색창에 <code>대구광역시 돌발 교통정보 조회 서비스(신)</code> (ID: <code>15126267</code>) 검색 → <code>[활용신청]</code> 클릭.
+        </li>
+        <li>
+          <strong>인증키 복사 주의</strong>: 마이페이지 → <code>[오픈API > 개발계정]</code>에서 <strong>일반 인증키(Decoding)</strong> 값을 아래 입력칸에 붙여넣으세요. (<code>%</code> 문자가 포함된 Encoding 키를 넣으면 이중 인코딩되어 오류가 날 수 있습니다.)
+        </li>
+        <li>
+          <strong>(선택) 고속도로·외곽 보완 ITS 키</strong>: <a href="https://www.its.go.kr/opendata/opendataList" target="_blank" rel="noopener noreferrer">its.go.kr 오픈API</a>에서 인증키 발급 후 3번째 칸에 입력.
+        </li>
+      </ol>
+      <div class="mono-label muted-text">
+        현재 키 상태 → 소통키: <strong class="${k.hasTrafficKey ? "cyan-text" : "danger-text"}">${k.hasTrafficKey ? "연결됨" : "미설정"}</strong> |
+        돌발키: <strong class="${k.hasIncidentKey ? "cyan-text" : "danger-text"}">${k.hasIncidentKey ? "연결됨" : "미설정"}</strong> |
+        ITS키(선택): <strong class="${k.hasItsKey ? "cyan-text" : "muted-text"}">${k.hasItsKey ? "연결됨" : "미설정"}</strong>
       </div>
       <div class="form-grid">
-        <div class="field"><label>구간 요약</label><input id="inp-area" value="${esc(d?.displayArea ?? "수성구(범어) → 달서구(성서)")}" /></div>
-        <div class="field"><label>평소 소요시간(분)</label><input id="inp-base" type="number" value="${esc(d?.baselineDurationMin ?? 40)}" /></div>
-        <div class="field"><label>출발 시각(HH:MM)</label><input id="inp-dep" value="${esc(d?.departureTime ?? "07:40")}" /></div>
-        <div class="field"><label>도착 희망(HH:MM)</label><input id="inp-arr" value="${esc(d?.targetArrivalTime ?? "08:25")}" /></div>
-        <div class="field"><label>알림 기준 지연(+분)</label><input id="inp-thresh" type="number" value="${esc(d?.alertThresholdMin ?? 5)}" /></div>
-        <div class="field"><label>조용한 시간 (위험만 통과)</label><input id="inp-quiet" type="checkbox" ${d?.quietModeEnabled ? "checked" : ""} style="width:20px;height:20px;" /></div>
+        <div class="field"><label>① 대구 교통소통정보(신) Decoding 키</label><input id="inp-key-traffic" type="password" placeholder="여기에 붙여넣기" /></div>
+        <div class="field"><label>② 대구 돌발 교통정보(15126267) Decoding 키</label><input id="inp-key-incident" type="password" placeholder="①과 같은 포털 계정이면 동일 키 입력" /></div>
+        <div class="field"><label>③ 국가교통정보센터 ITS 키 (선택)</label><input id="inp-key-its" type="password" placeholder="선택 사항" /></div>
       </div>
-      <input type="hidden" id="inp-preset-id" value="suseong_dalseo" />
       <div class="btn-group">
-        <button id="btn-save-profile" class="action-btn primary">프로필 저장 및 동기화</button>
-        <button id="btn-delete-profile" class="action-btn danger">내 경로·이력 완전 삭제</button>
+        <button id="btn-save-keys" class="action-btn primary">로컬 .env에 키 저장</button>
+        <button id="btn-test-live" class="action-btn">저장된 키로 실연결 테스트</button>
       </div>
+      ${diag ? `<pre class="code-box">${esc(JSON.stringify(diag, null, 2))}</pre>` : ""}
     </div>
 
-    <div class="hud-panel stack" style="--accent: var(--hud-amber);">
-      <div class="mono-label amber-text">2. 공공데이터·ITS 실API 키 설정 (로컬 backend/.env 저장, 외부 전송 안 함)</div>
-      <div class="mono-label muted-text">
-        소통키: ${k.hasTrafficKey ? "설정됨" : "미설정"} | 돌발키: ${k.hasIncidentKey ? "설정됨" : "미설정"} | ITS키: ${k.hasItsKey ? "설정됨" : "미설정"}
-      </div>
+    <div class="hud-panel stack" style="--accent: var(--hud-cyan);">
+      <div class="mono-label cyan-text">STEP 2. 주 이용 경로 설정 (${state.direction === "AM" ? "오전 출근: 범어동 → 북구" : "오후 퇴근: 북구 → 범어동"})</div>
       <div class="form-grid">
-        <div class="field"><label>대구 교통소통정보(신) 인증키</label><input id="inp-key-traffic" type="password" placeholder="변경 시에만 입력" /></div>
-        <div class="field"><label>대구 돌발 교통정보(15126267) 인증키</label><input id="inp-key-incident" type="password" placeholder="변경 시에만 입력" /></div>
-        <div class="field"><label>국가교통정보센터(ITS) 키 (선택)</label><input id="inp-key-its" type="password" placeholder="변경 시에만 입력" /></div>
+        <div class="field"><label>구간 요약</label><input id="inp-area" value="${esc(d?.displayArea ?? preset.label)}" /></div>
+        <div class="field"><label>평소 소요시간(분)</label><input id="inp-base" type="number" value="${esc(d?.baselineDurationMin ?? preset.baselineDurationMin)}" /></div>
+        <div class="field"><label>출발 시각(HH:MM)</label><input id="inp-dep" value="${esc(d?.departureTime ?? preset.departureTime)}" /></div>
+        <div class="field"><label>도착 희망(HH:MM)</label><input id="inp-arr" value="${esc(d?.targetArrivalTime ?? preset.targetArrivalTime)}" /></div>
+        <div class="field"><label>알림 기준 지연(+분)</label><input id="inp-thresh" type="number" value="${esc(d?.alertThresholdMin ?? 5)}" /></div>
+        <div class="field"><label>조용한 시간 (위험 등급만 알림)</label><input id="inp-quiet" type="checkbox" ${d?.quietModeEnabled ? "checked" : ""} style="width:20px;height:20px;" /></div>
       </div>
       <div class="btn-group">
-        <button id="btn-save-keys" class="action-btn">로컬 .env에 키 저장</button>
+        <button id="btn-save-profile" class="action-btn primary">현재 방향(${state.direction}) 저장</button>
+        <button id="btn-save-pair" class="action-btn">오전·오후 왕복 한 번에 초기화</button>
+        <button id="btn-delete-profile" class="action-btn danger">현재 프로필·이력 삭제</button>
       </div>
     </div>
   `;
-
-  document.querySelectorAll(".preset-pick").forEach((btn) => {
-    btn.onclick = () => {
-      const p = state.presets.find((x) => x.id === btn.dataset.id);
-      if (!p) return;
-      document.getElementById("inp-preset-id").value = p.id;
-      document.getElementById("inp-area").value = p.label;
-      document.getElementById("inp-base").value = p.baselineDurationMin;
-    };
-  });
-
-  document.getElementById("btn-save-profile").onclick = async () => {
-    await apiJson("/profiles", {
-      method: "POST",
-      body: JSON.stringify({
-        profileId: PROFILE_ID,
-        presetId: document.getElementById("inp-preset-id").value,
-        displayArea: document.getElementById("inp-area").value,
-        baselineDurationMin: Number(document.getElementById("inp-base").value || 40),
-        departureTime: document.getElementById("inp-dep").value || "07:40",
-        targetArrivalTime: document.getElementById("inp-arr").value || "08:25",
-        alertThresholdMin: Number(document.getElementById("inp-thresh").value || 5),
-        quietModeEnabled: document.getElementById("inp-quiet").checked,
-      }),
-    });
-    await refreshAll();
-    showToast("[OK] 프로필 저장", "출퇴근 경로가 로컬 백엔드에 저장되었습니다.");
-    switchView("dashboard");
-  };
-
-  document.getElementById("btn-delete-profile").onclick = async () => {
-    await apiJson(`/profiles/${PROFILE_ID}`, { method: "DELETE" });
-    state.dashboard = null;
-    state.alerts = [];
-    renderAll();
-    showToast("[OK] 삭제 완료", "경로 및 알림 이력이 완전히 삭제되었습니다.");
-  };
 
   document.getElementById("btn-save-keys").onclick = async () => {
     const body = {};
@@ -392,37 +493,82 @@ function renderSetup() {
     if (s) body.itsKey = s;
     state.keyStatus = await apiJson("/config/keys", { method: "POST", body: JSON.stringify(body) });
     renderSetup();
-    showToast("[OK] API 키 저장", "backend/.env에 안전하게 저장되었습니다.");
+    showToast("[OK] API 키 저장 완료", "로컬 Application Support/.env에 안전하게 저장되었습니다.");
+  };
+
+  document.getElementById("btn-test-live").onclick = async () => {
+    try {
+      const res = await fetch("/config/test-live", { method: "POST" });
+      state.lastDiagnostic = await res.json();
+      renderSetup();
+      if (res.ok) {
+        showToast("[OK] 실API 연결 성공", `링크 ${state.lastDiagnostic.linkCount}개, 돌발 ${state.lastDiagnostic.incidentCount}건 수신`);
+      } else {
+        showToast("[!] 실API 연결 점검 필요", "아래 진단 박스(sourceStatus)를 확인하세요.", "WARNING");
+      }
+    } catch (err) {
+      showToast("[!] 진단 요청 실패", err.message, "DANGER");
+    }
+  };
+
+  document.getElementById("btn-save-profile").onclick = async () => {
+    await apiJson("/profiles", {
+      method: "POST",
+      body: JSON.stringify({
+        profileId: currentProfileId(),
+        presetId: preset.id,
+        displayArea: document.getElementById("inp-area").value,
+        baselineDurationMin: Number(document.getElementById("inp-base").value || preset.baselineDurationMin),
+        departureTime: document.getElementById("inp-dep").value || preset.departureTime,
+        targetArrivalTime: document.getElementById("inp-arr").value || preset.targetArrivalTime,
+        alertThresholdMin: Number(document.getElementById("inp-thresh").value || 5),
+        quietModeEnabled: document.getElementById("inp-quiet").checked,
+      }),
+    });
+    await refreshAll();
+    showToast("[OK] 경로 저장", `${state.direction === "AM" ? "오전 출근" : "오후 퇴근"} 경로가 저장되었습니다.`);
+    switchView("dashboard");
+  };
+
+  document.getElementById("btn-save-pair").onclick = () => registerDefaultPair();
+  document.getElementById("btn-delete-profile").onclick = async () => {
+    await apiJson(`/profiles/${currentProfileId()}`, { method: "DELETE" });
+    await refreshAll();
+    showToast("[OK] 삭제 완료", "해당 방향 경로 및 알림 이력이 삭제되었습니다.");
   };
 }
 
 function renderAll() {
+  updateTelemetryBar();
   renderDashboard();
   renderIncidents();
   renderSetup();
   if (state.view === "map") renderMapCanvas();
 }
 
-async function saveDefaultPreset() {
-  await apiJson("/profiles", {
-    method: "POST",
-    body: JSON.stringify({
-      profileId: PROFILE_ID,
-      presetId: "suseong_dalseo",
-      displayArea: "수성구(범어) → 달서구(성서)",
-      departureTime: "07:40",
-      targetArrivalTime: "08:25",
-      baselineDurationMin: 40,
-    }),
-  });
+async function registerDefaultPair() {
+  for (const p of state.presets) {
+    await apiJson("/profiles", {
+      method: "POST",
+      body: JSON.stringify({
+        profileId: p.profileId,
+        presetId: p.id,
+        displayArea: p.label,
+        departureTime: p.departureTime,
+        targetArrivalTime: p.targetArrivalTime,
+        baselineDurationMin: p.baselineDurationMin,
+      }),
+    });
+  }
   await refreshAll();
-  showToast("[OK] 기본 축 등록", "수성구 → 달서구 (07:40) 경로가 등록되었습니다.");
+  showToast("[OK] 오전·오후 주 경로 활성화", "수성구(범어동) ⇄ 대구 북구 왕복 경로가 준비되었습니다.");
 }
 
 async function refreshAll() {
+  const id = currentProfileId();
   try {
-    state.dashboard = await apiJson(`/dashboard/${PROFILE_ID}`);
-    const alertRes = await apiJson(`/alerts/${PROFILE_ID}`);
+    state.dashboard = await apiJson(`/dashboard/${id}`);
+    const alertRes = await apiJson(`/alerts/${id}`);
     state.alerts = alertRes.alerts ?? [];
   } catch {
     state.dashboard = null;
@@ -439,54 +585,98 @@ async function drainDesktopNotifications() {
       triggerDesktopNotification(n);
     }
   } catch {
-    // 폴링 일시 오류는 다음 주기에 복구
+    // 다음 폴링 주기에 자동 재시도
   }
 }
 
 async function injectScenario(kind) {
-  if (!state.dashboard) await saveDefaultPreset();
+  if (!state.dashboard) await registerDefaultPair();
   const baseTime = new Date().toISOString();
+  const isPm = state.direction === "PM";
+  const link1 = isPm ? "DG_BK_A1" : "DG_BB_A1";
+  const link2 = isPm ? "DG_BK_A2" : "DG_BB_A2";
+  const alt1 = isPm ? "DG_BK_B1" : "DG_BB_B1";
+  const whereMain = isPm ? "신천대로 침산교 남행" : "신천대로 수성교 북행";
+
   const payloads = {
-    caution: {
+    congestion: {
       status: "OK",
       fetchedAt: baseTime,
-      links: [{ linkId: "DG_A1", roadName: "달구벌대로 범어", speedKmh: 21, travelTimeSec: 2820 }],
-      incidents: [{ incidentId: "sim_1", category: "CONSTRUCTION", severity: 3, locationText: "달구벌대로 범어네거리", lat: 35.859, lng: 128.626, affectedLinkIds: ["DG_A1"], isFullControl: false }],
+      links: [
+        { linkId: link1, roadName: whereMain, speedKmh: 21, travelTimeSec: 1200, congestionLevel: "SLOW" },
+        { linkId: link2, roadName: "도청교 구간", speedKmh: 28, travelTimeSec: 1020, congestionLevel: "SLOW" },
+      ],
+      incidents: [],
     },
-    warning: {
+    surge: {
       status: "OK",
       fetchedAt: baseTime,
-      links: [{ linkId: "DG_A1", roadName: "신천대로 상동교", speedKmh: 15, travelTimeSec: 3240 }],
-      incidents: [{ incidentId: "sim_1", category: "ACCIDENT", severity: 4, locationText: "신천대로 상동교 방면", lat: 35.839, lng: 128.606, affectedLinkIds: ["DG_A1"], isFullControl: false }],
+      links: [
+        { linkId: link1, roadName: whereMain, speedKmh: 13, travelTimeSec: 1560, congestionLevel: "CONGESTED" },
+        { linkId: link2, roadName: "도청교 구간", speedKmh: 15, travelTimeSec: 1140, congestionLevel: "CONGESTED" },
+        { linkId: alt1, roadName: "동대구로·복현오거리", speedKmh: 42, travelTimeSec: 1800, congestionLevel: "SMOOTH" },
+      ],
+      incidents: [],
+    },
+    construction: {
+      status: "OK",
+      fetchedAt: baseTime,
+      links: [
+        { linkId: link1, roadName: whereMain, speedKmh: 16, travelTimeSec: 1440, congestionLevel: "CONGESTED" },
+        { linkId: alt1, roadName: "동대구로·복현오거리", speedKmh: 42, travelTimeSec: 1800, congestionLevel: "SMOOTH" },
+      ],
+      incidents: [{
+        incidentId: "sim_work_1",
+        category: "CONSTRUCTION",
+        severity: 4,
+        locationText: `${whereMain} 1차로`,
+        lat: isPm ? 35.8948 : 35.8624,
+        lng: isPm ? 128.5912 : 128.6062,
+        affectedLinkIds: [link1],
+        isFullControl: false,
+      }],
     },
     danger: {
       status: "OK",
       fetchedAt: baseTime,
       links: [
-        { linkId: "DG_A1", roadName: "성서IC 진입로", speedKmh: 6, travelTimeSec: 3960 },
-        { linkId: "DG_B1", roadName: "앞산순환로", speedKmh: 45, travelTimeSec: 2400 },
+        { linkId: link1, roadName: whereMain, speedKmh: 6, travelTimeSec: 2100, congestionLevel: "CONGESTED" },
+        { linkId: alt1, roadName: "동대구로·복현오거리", speedKmh: 42, travelTimeSec: 1800, congestionLevel: "SMOOTH" },
       ],
-      incidents: [{ incidentId: "sim_1", category: "CONTROL", severity: 5, locationText: "성서IC 진입로", lat: 35.8515, lng: 128.512, affectedLinkIds: ["DG_A1"], isFullControl: true }],
+      incidents: [{
+        incidentId: "sim_work_1",
+        category: "CONTROL",
+        severity: 5,
+        locationText: whereMain,
+        lat: isPm ? 35.8948 : 35.8624,
+        lng: isPm ? 128.5912 : 128.6062,
+        affectedLinkIds: [link1],
+        isFullControl: true,
+      }],
     },
     resolved: {
       status: "OK",
       fetchedAt: baseTime,
-      links: [{ linkId: "DG_A1", roadName: "달구벌대로", speedKmh: 45, travelTimeSec: 2400 }],
+      links: [
+        { linkId: link1, roadName: whereMain, speedKmh: 45, travelTimeSec: 900, congestionLevel: "SMOOTH" },
+        { linkId: link2, roadName: "도청교 구간", speedKmh: 45, travelTimeSec: 900, congestionLevel: "SMOOTH" },
+      ],
       incidents: [],
     },
-    outage: {
-      status: "OUTAGE",
-      fetchedAt: baseTime,
-      lastHealthyAt: new Date(Date.now() - 12 * 60000).toISOString(),
-      links: [],
-      incidents: [],
-    },
-    recover: {
-      status: "OK",
-      fetchedAt: baseTime,
-      links: [{ linkId: "DG_A1", roadName: "달구벌대로", speedKmh: 45, travelTimeSec: 2400 }],
-      incidents: [],
-    },
+    outage: state.dashboard?.apiStatus === "OUTAGE"
+      ? {
+          status: "OK",
+          fetchedAt: baseTime,
+          links: [{ linkId: link1, roadName: whereMain, speedKmh: 45, travelTimeSec: 900, congestionLevel: "SMOOTH" }],
+          incidents: [],
+        }
+      : {
+          status: "OUTAGE",
+          fetchedAt: baseTime,
+          lastHealthyAt: new Date(Date.now() - 12 * 60000).toISOString(),
+          links: [],
+          incidents: [],
+        },
   };
 
   await apiJson("/dev/snapshot", { method: "POST", body: JSON.stringify(payloads[kind]) });
@@ -501,8 +691,15 @@ async function triggerLiveCollect() {
     await drainDesktopNotifications();
     showToast("[OK] 실데이터 수집 완료", "공공데이터포털 응답이 대시보드에 반영되었습니다.");
   } catch (err) {
-    showToast("[!] 실수집 실패", `${err.message} — [프로필·API 설정]에서 키를 확인하세요.`, "WARNING");
+    showToast("[!] 실수집 실패", `${err.message} — [04. API 연결·프로필 설정] 안내를 확인하세요.`, "WARNING");
   }
+}
+
+function setDirection(dir) {
+  state.direction = dir;
+  document.getElementById("btn-dir-am").classList.toggle("active", dir === "AM");
+  document.getElementById("btn-dir-pm").classList.toggle("active", dir === "PM");
+  refreshAll();
 }
 
 async function boot() {
@@ -512,6 +709,8 @@ async function boot() {
   document.querySelectorAll(".sim-btn").forEach((btn) => {
     btn.onclick = () => injectScenario(btn.dataset.sim);
   });
+  document.getElementById("btn-dir-am").onclick = () => setDirection("AM");
+  document.getElementById("btn-dir-pm").onclick = () => setDirection("PM");
   document.getElementById("btn-live-collect").onclick = () => triggerLiveCollect();
   document.getElementById("btn-refresh-alerts").onclick = () => refreshAll();
   document.getElementById("btn-map-a").onclick = () => {
@@ -530,6 +729,11 @@ async function boot() {
     state.drivingMode = e.target.checked;
     renderDashboard();
   };
+
+  setInterval(() => {
+    const el = document.getElementById("tel-clock");
+    if (el) el.textContent = new Date().toTimeString().slice(0, 8);
+  }, 1000);
 
   if ("Notification" in window && Notification.permission === "default") {
     Notification.requestPermission().catch(() => {});
