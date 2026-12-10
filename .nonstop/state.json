@@ -1,11 +1,11 @@
 {
   "project_name": "daegu-traffic-alert",
-  "current_cycle": 17,
-  "active_stage": "phase5_rebuild_and_relaunch",
-  "north_star_status": "in_progress",
+  "current_cycle": 18,
+  "active_stage": "phase5_verified_running",
+  "north_star_status": "t800_hud_beomeo_buk_live_on_mac_and_apk_rebuilt",
   "consecutive_failures": 0,
   "last_failure_signature": "",
-  "last_full_suite_cycle": 15,
+  "last_full_suite_cycle": 18,
   "last_commit": "pending",
   "last_session_surface": "chat_session",
   "blocked_items": [
@@ -13,6 +13,6 @@
     "kakao_map_key_and_firebase",
     "physical_device_adb_and_7day_commute_test"
   ],
-  "next_action": "Cycle 018: 맥미니 앱 재빌드·재설치·재실행 및 Android APK 재빌드",
-  "updated_at": "2026-12-10T15:52:00Z"
+  "next_action": "공공데이터포털 키 발급 후 앱 내 [04. API 연결·프로필 설정]에서 저장 및 실연결 테스트 진행",
+  "updated_at": "2026-12-10T15:58:00Z"
 }
