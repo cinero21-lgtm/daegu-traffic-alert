@@ -237,6 +237,7 @@ export function evaluateProfile({
       });
       const entry = {
         alertKey: incKey,
+        profileId: profile.profileId,
         alertType: "INCIDENT",
         incidentId: primaryInc.incidentId,
         grade: evalA.grade,
@@ -303,6 +304,7 @@ export function evaluateProfile({
         });
         const entry = {
           alertKey: slotKey,
+          profileId: profile.profileId,
           alertType: `BRIEFING_${offset}`,
           grade: recommended.grade,
           deltaMin: recommended.deltaMin,
