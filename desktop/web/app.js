@@ -701,9 +701,9 @@ async function injectScenario(kind) {
   if (!state.dashboard) await registerDefaultPair();
   const baseTime = new Date().toISOString();
   const isPm = state.direction === "PM";
-  const link1 = isPm ? "DG_BK_A1" : "DG_BB_A1";
-  const link2 = isPm ? "DG_BK_A2" : "DG_BB_A2";
-  const alt1 = isPm ? "DG_BK_B1" : "DG_BB_B1";
+  const link1 = isPm ? "1540020800" : "1500001900";
+  const link2 = isPm ? "1500024400" : "1500002000";
+  const alt1 = isPm ? "1540039801" : "1510033800";
   const whereMain = isPm ? "신천대로 침산교 남행" : "신천대로 수성교 북행";
 
   const payloads = {

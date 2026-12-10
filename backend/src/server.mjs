@@ -406,6 +406,7 @@ export function createRequestHandler({
         await store.upsertRoute({
           routeId: routeAId,
           type: "PRIMARY_A",
+          useSpeedProbe: Boolean(routeAInput.useSpeedProbe),
           displayArea: routeAInput.displayArea ?? body.displayArea ?? "주 경로(A)",
           waypoints: routeAInput.waypoints ?? preset.routeA.waypoints,
           linkIds: routeAInput.linkIds ?? preset.routeA.linkIds,
@@ -415,6 +416,7 @@ export function createRequestHandler({
           await store.upsertRoute({
             routeId: routeBId,
             type: "ALT_B",
+            useSpeedProbe: Boolean(routeBInput.useSpeedProbe),
             displayArea: routeBInput.displayArea ?? "우회 경로(B)",
             waypoints: routeBInput.waypoints ?? preset.routeB.waypoints,
             linkIds: routeBInput.linkIds ?? preset.routeB.linkIds,

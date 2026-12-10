@@ -127,9 +127,11 @@ export function normalizeIncidents(payload, { source = "daegu_incident", fetched
     const rawId = String(
       pickFirst(raw, ["inciId", "incidentId", "eventId", "id", "INCI_ID", "돌발ID"])
     ).trim();
-    const title = String(
-      pickFirst(raw, ["inciTitle", "incidentTitle", "eventDetailType", "title", "message", "돌발제목", "inciDesc"], "")
-    ).trim();
+    const detailType = String(pickFirst(raw, ["eventDetailType", "inciTitle", "incidentTitle", "title", "돌발제목"], "")).trim();
+    const msgText = String(pickFirst(raw, ["message", "inciDesc"], "")).trim();
+    const title = detailType && msgText && msgText !== detailType
+      ? `${detailType} — ${msgText}`
+      : (detailType || msgText);
     const locationText = String(
       pickFirst(raw, ["inciPlace", "location", "roadName", "돌발상황발생위치", "inciLoc"], "")
     ).trim();
@@ -149,8 +151,13 @@ export function normalizeIncidents(payload, { source = "daegu_incident", fetched
       ? rawLinkField.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean)
       : [];
 
-    const fallbackId = `${locationText}_${title}`.replace(/\s+/g, "_").slice(0, 48);
+    const startedAt = String(pickFirst(raw, ["startDate", "inciStartTime", "시작일", "createdAt"], fetchedAt));
+    const drc = String(pickFirst(raw, ["roadDrcType"], "")).trim();
+    const fallbackId = `${locationText}_${drc}_${startedAt}_${lng ?? ""}_${lat ?? ""}`
+      .replace(/\s+/g, "_")
+      .slice(0, 64);
     const incidentId = `${source}_${rawId || fallbackId}`;
+    const lanesBlockType = String(pickFirst(raw, ["lanesBlockType"], "")).trim();
 
     byId.set(incidentId, {
       incidentId,
@@ -162,8 +169,12 @@ export function normalizeIncidents(payload, { source = "daegu_incident", fetched
       lat,
       lng,
       affectedLinkIds,
-      isFullControl: category === INCIDENT_CATEGORY.CONTROL || title.includes("전면 통제") || title.includes("전면통제"),
-      startedAt: String(pickFirst(raw, ["startDate", "inciStartTime", "시작일", "createdAt"], fetchedAt)),
+      isFullControl:
+        category === INCIDENT_CATEGORY.CONTROL ||
+        title.includes("전면 통제") ||
+        title.includes("전면통제") ||
+        lanesBlockType.includes("전면"),
+      startedAt,
       expectedEndAt: pickFirst(raw, ["endDate", "inciEndTime", "종료일"], null) || null,
       isActive: true,
       fetchedAt,

@@ -127,7 +127,11 @@ export function evaluateRoute(route, linksById, incidents, baselineMin) {
   }, 0);
 
   const linkDurationMin = Math.round(totalSec / 60);
-  const estimatedMin = Math.max(linkDurationMin, baselineMin + incidentPenaltyMin);
+  const speedProbeMin =
+    route?.useSpeedProbe && avgSpeedKmh !== null && avgSpeedKmh < 26
+      ? Math.round(baselineMin * (26 / Math.max(8, avgSpeedKmh)))
+      : baselineMin;
+  const estimatedMin = Math.max(linkDurationMin, speedProbeMin, baselineMin + incidentPenaltyMin);
   const deltaMin = Math.max(0, estimatedMin - baselineMin);
   const grade = classifyGrade(deltaMin, hasFullControl);
   const causeTag = classifyCauseTag({

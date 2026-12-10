@@ -74,7 +74,7 @@ test("desktop API endpoints serve presets, mask API keys, block traversal, and d
     });
     await dispatch(handler, "POST", "/dev/snapshot", {
       nowIso: "2026-12-10T22:10:00Z", // KST 07:10
-      links: [{ linkId: "DG_BB_A1", roadName: "신천대로 수성교", speedKmh: 12, travelTimeSec: 3600 }],
+      links: [{ linkId: "1500001900", roadName: "신천대로 수성교", speedKmh: 12, travelTimeSec: 3600 }],
       incidents: [
         {
           incidentId: "pc_inc_1",
@@ -83,7 +83,7 @@ test("desktop API endpoints serve presets, mask API keys, block traversal, and d
           locationText: "신천대로 수성교 부근",
           lat: 35.8624,
           lng: 128.6062,
-          affectedLinkIds: ["DG_BB_A1"],
+          affectedLinkIds: ["1500001900"],
           isFullControl: true,
         },
       ],
