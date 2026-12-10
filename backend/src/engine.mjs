@@ -10,12 +10,29 @@ const GRADE_RANK = Object.freeze({
 
 const CATEGORY_KO = Object.freeze({
   [INCIDENT_CATEGORY.ACCIDENT]: "사고",
-  [INCIDENT_CATEGORY.CONSTRUCTION]: "공사",
+  [INCIDENT_CATEGORY.CONSTRUCTION]: "도로 공사",
   [INCIDENT_CATEGORY.EVENT]: "행사",
   [INCIDENT_CATEGORY.WEATHER]: "기상 악화",
   [INCIDENT_CATEGORY.CONTROL]: "도로 통제",
   [INCIDENT_CATEGORY.OTHER]: "돌발 상황",
 });
+
+/**
+ * 경로상 소통 속도 및 돌발 상황을 바탕으로 핵심 지연 원인 태그를 판별한다.
+ * - CONSTRUCTION / ACCIDENT / CONTROL / WEATHER / EVENT: 경로 반경 돌발 우선
+ * - TRAFFIC_SURGE: 경로 링크 다수 정체 또는 평균 속도 18km/h 이하 / +10분 이상 급증
+ * - CONGESTION: 도로 혼잡(서행·지체)
+ */
+export function classifyCauseTag({ primaryIncident, congestedLinks, avgSpeedKmh, deltaMin }) {
+  if (primaryIncident) return primaryIncident.category;
+  if (deltaMin >= GRADE_THRESHOLDS.WARNING_MIN_DELTA || (avgSpeedKmh !== null && avgSpeedKmh <= 18) || congestedLinks.length >= 2) {
+    return "TRAFFIC_SURGE";
+  }
+  if (deltaMin >= GRADE_THRESHOLDS.CAUTION_MIN_DELTA || congestedLinks.length >= 1) {
+    return "CONGESTION";
+  }
+  return "CLEAR";
+}
 
 /** 등급 우선순위 비교를 위한 정수 순위를 반환한다. */
 export function gradeRank(grade) {
@@ -64,13 +81,28 @@ export function evaluateRoute(route, linksById, incidents, baselineMin) {
 
   let measuredCount = 0;
   let totalSec = 0;
+  let speedSum = 0;
+  let speedCount = 0;
   let slowestLink = null;
+  const congestedSegments = [];
 
   for (const id of linkIds) {
     const link = linksById.get(id);
     if (link && link.travelTimeSec != null) {
       measuredCount += 1;
       totalSec += link.travelTimeSec;
+      if (link.speedKmh != null) {
+        speedSum += link.speedKmh;
+        speedCount += 1;
+      }
+      if (link.congestionLevel === "CONGESTED" || link.congestionLevel === "SLOW" || (link.speedKmh != null && link.speedKmh < 25)) {
+        congestedSegments.push({
+          linkId: link.linkId,
+          roadName: link.roadName,
+          speedKmh: link.speedKmh,
+          congestionLevel: link.congestionLevel,
+        });
+      }
       if (!slowestLink || (link.speedKmh ?? 999) < (slowestLink.speedKmh ?? 999)) {
         slowestLink = link;
       }
@@ -78,6 +110,8 @@ export function evaluateRoute(route, linksById, incidents, baselineMin) {
       totalSec += perLinkBaselineSec;
     }
   }
+
+  const avgSpeedKmh = speedCount > 0 ? Math.round(speedSum / speedCount) : null;
 
   const matchedIncidents = (incidents ?? [])
     .filter((inc) => inc.isActive !== false && isIncidentOnRoute(inc, route, ALERT_RULES.INCIDENT_RADIUS_METERS))
@@ -96,6 +130,12 @@ export function evaluateRoute(route, linksById, incidents, baselineMin) {
   const estimatedMin = Math.max(linkDurationMin, baselineMin + incidentPenaltyMin);
   const deltaMin = Math.max(0, estimatedMin - baselineMin);
   const grade = classifyGrade(deltaMin, hasFullControl);
+  const causeTag = classifyCauseTag({
+    primaryIncident: matchedIncidents[0] ?? null,
+    congestedLinks: congestedSegments,
+    avgSpeedKmh,
+    deltaMin,
+  });
 
   return {
     routeId: route.routeId,
@@ -103,6 +143,9 @@ export function evaluateRoute(route, linksById, incidents, baselineMin) {
     estimatedMin,
     deltaMin,
     grade,
+    causeTag,
+    avgSpeedKmh,
+    congestedSegments,
     hasFullControl,
     matchedIncidents,
     primaryCauseIncident: matchedIncidents[0] ?? null,
@@ -116,6 +159,8 @@ export function evaluateRoute(route, linksById, incidents, baselineMin) {
  */
 export function formatOneLineAlert({
   grade,
+  causeTag,
+  avgSpeedKmh,
   primaryDeltaMin,
   deltaMin,
   recommendedLeaveAt,
@@ -131,11 +176,14 @@ export function formatOneLineAlert({
   }
 
   const where = primaryIncident?.locationText || slowestRoadName || "주요 구간";
+  const speedInfo = avgSpeedKmh != null ? `(${avgSpeedKmh}km/h)` : "";
   const what = primaryIncident
     ? CATEGORY_KO[primaryIncident.category] ?? "돌발"
-    : grade === GRADES.NORMAL
-      ? "소통 원활"
-      : "차량 정체";
+    : causeTag === "TRAFFIC_SURGE"
+      ? `차량 교통량 급증${speedInfo}`
+      : grade === GRADES.NORMAL
+        ? "소통 원활"
+        : `차량 도로 혼잡${speedInfo}`;
 
   const mainDelay = primaryDeltaMin ?? deltaMin;
   if (recommendedRouteType === "ALT_B" && mainDelay > 0) {
@@ -227,6 +275,8 @@ export function evaluateProfile({
     if (shouldSendIncident && allowedByQuiet) {
       const msg = formatOneLineAlert({
         grade: evalA.grade,
+        causeTag: evalA.causeTag,
+        avgSpeedKmh: evalA.avgSpeedKmh,
         primaryDeltaMin: evalA.deltaMin,
         deltaMin: recommended.deltaMin,
         recommendedLeaveAt,
@@ -294,6 +344,8 @@ export function evaluateProfile({
 
         const msg = formatOneLineAlert({
           grade: evalA.grade,
+          causeTag: evalA.causeTag,
+          avgSpeedKmh: evalA.avgSpeedKmh,
           primaryDeltaMin: evalA.deltaMin,
           deltaMin: recommended.deltaMin,
           recommendedLeaveAt,
@@ -329,10 +381,15 @@ export function evaluateProfile({
     recommendedRouteType: recommended.type,
     recommendedLeaveAt,
     grade: evalA.grade,
+    causeTag: evalA.causeTag,
+    avgSpeedKmh: evalA.avgSpeedKmh,
+    congestedSegments: evalA.congestedSegments,
     recommendedGrade: recommended.grade,
     deltaMin: recommended.deltaMin,
     summaryOneLine: formatOneLineAlert({
       grade: evalA.grade,
+      causeTag: evalA.causeTag,
+      avgSpeedKmh: evalA.avgSpeedKmh,
       primaryDeltaMin: evalA.deltaMin,
       deltaMin: recommended.deltaMin,
       recommendedLeaveAt,

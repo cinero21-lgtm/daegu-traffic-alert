@@ -6,50 +6,64 @@ data class DaeguCommutePreset(
     val id: String,
     val label: String,
     val baselineMin: Int,
+    val departureTime: String,
+    val targetArrivalTime: String,
     val routeAWaypoints: List<WaypointLatLng>,
     val routeBWaypoints: List<WaypointLatLng>,
 )
 
 /**
- * 정확한 집/회사 주소 입력 없이 바로 선택할 수 있는 대구 대표 출퇴근 축 프리셋
+ * 주 이용 경로(오전 수성구 범어동 → 대구 북구 / 오후 북구 → 수성구 범어동) 프리셋
  */
 object DaeguRoutePresets {
     val presets = listOf(
         DaeguCommutePreset(
-            id = "suseong_dalseo",
-            label = "수성구(범어) → 달서구(성서)",
-            baselineMin = 40,
+            id = "beomeo_to_buk_am",
+            label = "오전 | 수성구(범어동) → 대구 북구",
+            baselineMin = 30,
+            departureTime = "07:40",
+            targetArrivalTime = "08:15",
             routeAWaypoints = listOf(
                 WaypointLatLng(35.8590, 128.6260), // 범어네거리
-                WaypointLatLng(35.8647, 128.5933), // 반월당네거리
-                WaypointLatLng(35.8565, 128.5540), // 두류네거리
-                WaypointLatLng(35.8515, 128.5120), // 성서IC 부근
+                WaypointLatLng(35.8624, 128.6062), // 수성교(신천대로)
+                WaypointLatLng(35.8878, 128.6036), // 도청교
+                WaypointLatLng(35.8948, 128.5912), // 침산교
+                WaypointLatLng(35.9080, 128.5830), // 북구(산격·칠곡방면)
             ),
             routeBWaypoints = listOf(
                 WaypointLatLng(35.8590, 128.6260), // 범어네거리
-                WaypointLatLng(35.8390, 128.6060), // 상동교
-                WaypointLatLng(35.8340, 128.5670), // 앞산순환로
-                WaypointLatLng(35.8515, 128.5120), // 성서IC 부근
+                WaypointLatLng(35.8778, 128.6285), // 동대구역네거리
+                WaypointLatLng(35.8902, 128.6280), // 아양교
+                WaypointLatLng(35.9010, 128.6080), // 복현오거리
+                WaypointLatLng(35.9080, 128.5830), // 북구
             ),
         ),
         DaeguCommutePreset(
-            id = "buk_dong",
-            label = "북구(칠곡) → 동구(혁신도시)",
-            baselineMin = 45,
+            id = "buk_to_beomeo_pm",
+            label = "오후 | 대구 북구 → 수성구(범어동)",
+            baselineMin = 30,
+            departureTime = "18:10",
+            targetArrivalTime = "18:45",
             routeAWaypoints = listOf(
-                WaypointLatLng(35.9320, 128.5540), // 칠곡 태전
-                WaypointLatLng(35.9010, 128.6080), // 복현오거리
-                WaypointLatLng(35.8790, 128.6650), // 방촌
-                WaypointLatLng(35.8780, 128.7290), // 혁신도시
+                WaypointLatLng(35.9080, 128.5830), // 북구(산격·침산)
+                WaypointLatLng(35.8948, 128.5912), // 침산교
+                WaypointLatLng(35.8878, 128.6036), // 도청교
+                WaypointLatLng(35.8624, 128.6062), // 수성교
+                WaypointLatLng(35.8590, 128.6260), // 수성구(범어동)
             ),
             routeBWaypoints = listOf(
-                WaypointLatLng(35.9320, 128.5540), // 칠곡
-                WaypointLatLng(35.9150, 128.6360), // 동명/팔공로 외곽
-                WaypointLatLng(35.8780, 128.7290), // 혁신도시
+                WaypointLatLng(35.9080, 128.5830), // 북구
+                WaypointLatLng(35.9010, 128.6080), // 복현오거리
+                WaypointLatLng(35.8902, 128.6280), // 아양교
+                WaypointLatLng(35.8778, 128.6285), // 동대구역네거리
+                WaypointLatLng(35.8590, 128.6260), // 수성구(범어동)
             ),
         ),
     )
 
     fun findByArea(displayArea: String): DaeguCommutePreset =
-        presets.firstOrNull { displayArea.contains("칠곡") && it.id == "buk_dong" } ?: presets.first()
+        presets.firstOrNull {
+            (displayArea.contains("오후") || displayArea.startsWith("북구") || displayArea.contains("북구 →")) &&
+                it.id == "buk_to_beomeo_pm"
+        } ?: presets.first()
 }

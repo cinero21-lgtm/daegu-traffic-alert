@@ -145,3 +145,44 @@ test("60m briefing is skipped when NORMAL, but 30m briefing fires", () => {
   assert.equal(at30.alertsToSend.length, 1);
   assert.equal(at30.alertsToSend[0].alertType, "BRIEFING_30");
 });
+
+test("engine distinguishes traffic surge, road congestion, and construction causes", () => {
+  const surgeSnap = {
+    status: "OK",
+    fetchedAt: "2026-12-10T07:10:00Z",
+    links: [
+      { linkId: "L1", roadName: "신천대로 수성교", speedKmh: 13, travelTimeSec: 1800, congestionLevel: "CONGESTED" },
+      { linkId: "L2", roadName: "신천대로 침산교", speedKmh: 14, travelTimeSec: 1500, congestionLevel: "CONGESTED" },
+    ],
+    incidents: [],
+  };
+  const surgeEval = evaluateProfile({
+    profile: baseProfile,
+    routeA,
+    routeB: null,
+    snapshot: surgeSnap,
+    nowIso: "2026-12-10T07:10:00Z",
+  });
+  assert.equal(surgeEval.causeTag, "TRAFFIC_SURGE");
+  assert.equal(surgeEval.congestedSegments.length, 2);
+  assert.match(surgeEval.summaryOneLine, /차량 교통량 급증/);
+
+  const congSnap = {
+    status: "OK",
+    fetchedAt: "2026-12-10T07:15:00Z",
+    links: [
+      { linkId: "L1", roadName: "신천대로 수성교", speedKmh: 22, travelTimeSec: 1560, congestionLevel: "SLOW" },
+      { linkId: "L2", roadName: "신천대로 침산교", speedKmh: 40, travelTimeSec: 1200, congestionLevel: "SMOOTH" },
+    ],
+    incidents: [],
+  };
+  const congEval = evaluateProfile({
+    profile: baseProfile,
+    routeA,
+    routeB: null,
+    snapshot: congSnap,
+    nowIso: "2026-12-10T07:15:00Z",
+  });
+  assert.equal(congEval.causeTag, "CONGESTION");
+  assert.match(congEval.summaryOneLine, /차량 도로 혼잡/);
+});

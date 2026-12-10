@@ -38,10 +38,10 @@ fun ProfileSetupScreen(
     onDeleteAllData: () -> Unit,
     onBack: () -> Unit,
 ) {
-    var displayArea by remember { mutableStateOf(initial?.displayArea ?: "수성구 → 달서구") }
-    var departureTime by remember { mutableStateOf(initial?.departureTime ?: "07:40") }
-    var targetArrival by remember { mutableStateOf(initial?.targetArrivalTime ?: "08:25") }
-    var baselineMin by remember { mutableStateOf((initial?.baselineDurationMin ?: 40).toString()) }
+    var displayArea by remember { mutableStateOf(initial?.displayArea ?: DaeguRoutePresets.presets.first().label) }
+    var departureTime by remember { mutableStateOf(initial?.departureTime ?: DaeguRoutePresets.presets.first().departureTime) }
+    var targetArrival by remember { mutableStateOf(initial?.targetArrivalTime ?: DaeguRoutePresets.presets.first().targetArrivalTime) }
+    var baselineMin by remember { mutableStateOf((initial?.baselineDurationMin ?: DaeguRoutePresets.presets.first().baselineMin).toString()) }
     var thresholdMin by remember { mutableStateOf((initial?.alertThresholdMin ?: 5).toString()) }
     var quietMode by remember { mutableStateOf(initial?.quietModeEnabled ?: false) }
 
@@ -72,6 +72,8 @@ fun ProfileSetupScreen(
                             onClick = {
                                 displayArea = preset.label
                                 baselineMin = preset.baselineMin.toString()
+                                departureTime = preset.departureTime
+                                targetArrival = preset.targetArrivalTime
                             },
                         )
                     }

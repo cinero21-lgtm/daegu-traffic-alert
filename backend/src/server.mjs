@@ -126,6 +126,9 @@ function toDashboardDto(profile, state, latestSnapshot, routeA, routeB) {
     alertThresholdMin: profile.alertThresholdMin,
     quietModeEnabled: Boolean(profile.quietModeEnabled),
     grade: state?.grade ?? "NORMAL",
+    causeTag: state?.causeTag ?? "CLEAR",
+    avgSpeedKmh: state?.avgSpeedKmh ?? null,
+    congestedSegments: state?.congestedSegments ?? [],
     deltaMin: state?.deltaMin ?? 0,
     routeAEstimatedMin: state?.routeA?.estimatedMin ?? profile.baselineDurationMin ?? 40,
     routeBEstimatedMin: state?.routeB?.estimatedMin ?? null,
@@ -233,6 +236,16 @@ export function createRequestHandler({
         });
       }
 
+      if (req.method === "POST" && pathname === "/config/test-live") {
+        const snapshot = await runLiveCollection(env, null);
+        return sendJson(res, snapshot.status === "OUTAGE" ? 400 : 200, {
+          status: snapshot.status,
+          linkCount: snapshot.links.length,
+          incidentCount: snapshot.incidents.length,
+          sourceStatus: snapshot.sourceStatus,
+        });
+      }
+
       if (req.method === "GET" && pathname === "/notifications/poll") {
         const notifications = await store.drainNotifications();
         return sendJson(res, 200, { notifications });
@@ -282,8 +295,8 @@ export function createRequestHandler({
           label: String(body.label ?? `출근 (${body.displayArea ?? preset.label})`),
           displayArea: String(body.displayArea ?? preset.label),
           activeDays: Array.isArray(body.activeDays) ? body.activeDays : [1, 2, 3, 4, 5],
-          departureTime: String(body.departureTime),
-          targetArrivalTime: String(body.targetArrivalTime ?? "08:25"),
+          departureTime: String(body.departureTime ?? preset.departureTime),
+          targetArrivalTime: String(body.targetArrivalTime ?? preset.targetArrivalTime),
           baselineDurationMin: Number(body.baselineDurationMin ?? preset.baselineDurationMin),
           alertThresholdMin: Number(body.alertThresholdMin ?? 5),
           bufferMin: Number(body.bufferMin ?? 5),

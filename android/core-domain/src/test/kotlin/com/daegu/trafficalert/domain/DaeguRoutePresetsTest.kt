@@ -6,14 +6,14 @@ import kotlin.test.assertTrue
 
 class DaeguRoutePresetsTest {
     @Test
-    fun `presets contain suseong-dalseo and buk-dong corridors with valid coordinates`() {
+    fun `presets contain AM beomeo-to-buk and PM buk-to-beomeo corridors with valid coordinates`() {
         assertEquals(2, DaeguRoutePresets.presets.size)
-        val suseong = DaeguRoutePresets.findByArea("수성구 → 달서구")
-        assertEquals("suseong_dalseo", suseong.id)
-        assertTrue(suseong.routeAWaypoints.size >= 3)
-        assertTrue(suseong.routeBWaypoints.size >= 3)
+        val am = DaeguRoutePresets.findByArea("오전 | 수성구(범어동) → 대구 북구")
+        assertEquals("beomeo_to_buk_am", am.id)
+        assertTrue(am.routeAWaypoints.size >= 4)
+        assertTrue(am.routeBWaypoints.size >= 4)
 
-        val buk = DaeguRoutePresets.findByArea("북구(칠곡) → 동구")
-        assertEquals("buk_dong", buk.id)
+        val pm = DaeguRoutePresets.findByArea("오후 | 대구 북구 → 수성구(범어동)")
+        assertEquals("buk_to_beomeo_pm", pm.id)
     }
 }

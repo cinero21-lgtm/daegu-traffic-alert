@@ -68,22 +68,22 @@ test("desktop API endpoints serve presets, mask API keys, block traversal, and d
     // 4. 프로필 등록 + 스냅샷 주입 → 알림 큐 drain + 이력 조회
     await dispatch(handler, "POST", "/profiles", {
       profileId: "p_pc",
-      presetId: "suseong_dalseo",
+      presetId: "beomeo_to_buk_am",
       departureTime: "07:40",
-      targetArrivalTime: "08:25",
+      targetArrivalTime: "08:15",
     });
     await dispatch(handler, "POST", "/dev/snapshot", {
       nowIso: "2026-12-10T22:10:00Z", // KST 07:10
-      links: [{ linkId: "DG_A1", roadName: "달구벌대로", speedKmh: 12, travelTimeSec: 3600 }],
+      links: [{ linkId: "DG_BB_A1", roadName: "신천대로 수성교", speedKmh: 12, travelTimeSec: 3600 }],
       incidents: [
         {
           incidentId: "pc_inc_1",
-          category: "ACCIDENT",
+          category: "CONSTRUCTION",
           severity: 5,
-          locationText: "달구벌대로 범어네거리",
-          lat: 35.859,
-          lng: 128.626,
-          affectedLinkIds: ["DG_A1"],
+          locationText: "신천대로 수성교 부근",
+          lat: 35.8624,
+          lng: 128.6062,
+          affectedLinkIds: ["DG_BB_A1"],
           isFullControl: true,
         },
       ],
