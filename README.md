@@ -1,20 +1,20 @@
-# DAEGU TRAFFIC ALERT (T-800 Optical HUD) — v0.2.0
+# DAEGU TRAFFIC ALERT (T-800 Optical HUD) — v0.2.1
 
 대구광역시 실시간 교통소통·돌발 상황(`수성구 범어동 ⇄ 대구 북구` 주 이용 경로, 목적지 실시간 최단경로 탐색, 구글 캘린더 당일 일정 자동 경로)을 수집·판정하여 **Mac 데스크톱 앱**과 **Android(삼성 스마트폰) 앱**으로 즉시 안내하고 푸시 알림을 보내는 시스템입니다.
 
 ---
 
-## 1. 최신 버전 다운로드 및 설치 (`v0.2.0`)
+## 1. 최신 버전 다운로드 및 설치 (`v0.2.1`)
 
-아래 **GitHub Releases (`v0.2.0`)** 에서 OS별 설치 파일과 실행 파일을 바로 내려받을 수 있습니다:
-👉 **[GitHub Releases v0.2.0 다운로드 페이지](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/tag/v0.2.0)**
+아래 **GitHub Releases (`v0.2.1`)** 에서 OS별 설치 파일과 실행 파일을 바로 내려받을 수 있습니다:
+👉 **[GitHub Releases v0.2.1 다운로드 페이지](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/tag/v0.2.1)**
 
 | 플랫폼 | 파일명 | 용도 | 직접 다운로드 링크 |
 | :--- | :--- | :--- | :--- |
-| **macOS (Apple Silicon / Mac)** | `DaeguTrafficAlert-0.2.0.dmg` | 설치 디스크 이미지 (`Applications`로 드래그 설치) | [DaeguTrafficAlert-0.2.0.dmg](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/download/v0.2.0/DaeguTrafficAlert-0.2.0.dmg) |
-| **macOS (실행 번들 압축)** | `DaeguTrafficAlert-0.2.0-macOS.zip` | 압축 해제 후 즉시 `DaeguTrafficAlert.app` 실행 | [DaeguTrafficAlert-0.2.0-macOS.zip](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/download/v0.2.0/DaeguTrafficAlert-0.2.0-macOS.zip) |
-| **Android (삼성 스마트폰)** | `DaeguTrafficAlert-0.2.0-android-debug.apk` | 스마트폰 단독 설치 및 실행용 APK | [DaeguTrafficAlert-0.2.0-android-debug.apk](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/download/v0.2.0/DaeguTrafficAlert-0.2.0-android-debug.apk) |
-| **무결성 검증** | `SHA256SUMS.txt` | 설치 파일 SHA-256 체크섬 | [SHA256SUMS.txt](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/download/v0.2.0/SHA256SUMS.txt) |
+| **macOS (Apple Silicon / Mac)** | `DaeguTrafficAlert-0.2.1.dmg` | 설치 디스크 이미지 (`Applications`로 드래그 설치) | [DaeguTrafficAlert-0.2.1.dmg](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/download/v0.2.1/DaeguTrafficAlert-0.2.1.dmg) |
+| **macOS (실행 번들 압축)** | `DaeguTrafficAlert-0.2.1-macOS.zip` | 압축 해제 후 즉시 `DaeguTrafficAlert.app` 실행 | [DaeguTrafficAlert-0.2.1-macOS.zip](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/download/v0.2.1/DaeguTrafficAlert-0.2.1-macOS.zip) |
+| **Android (삼성 스마트폰)** | `DaeguTrafficAlert-0.2.1-android-debug.apk` | 스마트폰 단독 설치 및 실행용 APK | [DaeguTrafficAlert-0.2.1-android-debug.apk](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/download/v0.2.1/DaeguTrafficAlert-0.2.1-android-debug.apk) |
+| **무결성 검증** | `SHA256SUMS.txt` | 설치 파일 SHA-256 체크섬 | [SHA256SUMS.txt](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/download/v0.2.1/SHA256SUMS.txt) |
 
 ### 설치 및 실행 방법
 - **Mac (macOS):**

@@ -475,7 +475,10 @@ body.hud-scanlines {
 .app-shell.driving-fullscreen .sidebar { display: none; }
 .app-shell.driving-fullscreen { grid-template-columns: 1fr; }
 .app-shell.driving-fullscreen .gmap-stage,
-.app-shell.driving-fullscreen #daegu-map-canvas { height: calc(100vh - 230px); min-height: 480px; }
+.app-shell.driving-fullscreen #daegu-map-canvas { height: calc(100dvh - 210px); min-height: 420px; }
+@media (max-width: 900px) {
+  .gmap-stage, #daegu-map-canvas { height: 64dvh; min-height: 360px; width: 100%; }
+}
 .map-alert-head {
   display: flex;
   justify-content: space-between;

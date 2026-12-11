@@ -218,33 +218,26 @@ export function createDrivingMapController({
         const dragListener = gmap.addListener("dragstart", () => onUserDrag());
         gmapListeners.push(dragListener);
 
-        if (google.maps.marker?.AdvancedMarkerElement) {
-          userMarker = new google.maps.marker.AdvancedMarkerElement({
-            map: gmap,
-            position: { lat: userPos.lat, lng: userPos.lng },
-            content: createGlowBeaconNode(),
-            title: "내 실시간 위치",
-          });
-        } else {
-          class GlowOverlay extends google.maps.OverlayView {
-            constructor(pos) { super(); this.pos = pos; this.node = null; }
-            onAdd() {
-              this.node = createGlowBeaconNode();
-              this.node.style.position = "absolute";
-              this.node.style.transform = "translate(-28px, -28px)";
-              this.getPanes().overlayMouseTarget.appendChild(this.node);
-            }
-            draw() {
-              if (!this.node) return;
-              const p = this.getProjection()?.fromLatLngToDivPixel(new google.maps.LatLng(this.pos.lat, this.pos.lng));
-              if (p) { this.node.style.left = `${p.x}px`; this.node.style.top = `${p.y}px`; }
-            }
-            setPosition(next) { this.pos = next; this.draw(); }
-            onRemove() { this.node?.remove(); this.node = null; }
+        // Cloud Map ID 미설정 환경에서도 항상 동작하는 OverlayView 회전 발광 포인터
+        class GlowOverlay extends google.maps.OverlayView {
+          constructor(pos) { super(); this.pos = pos; this.node = null; }
+          onAdd() {
+            this.node = createGlowBeaconNode();
+            this.node.style.position = "absolute";
+            this.node.style.transform = "translate(-28px, -28px)";
+            this.getPanes().overlayMouseTarget.appendChild(this.node);
           }
-          userMarker = new GlowOverlay({ lat: userPos.lat, lng: userPos.lng });
-          userMarker.setMap(gmap);
+          draw() {
+            if (!this.node) return;
+            const p = this.getProjection()?.fromLatLngToDivPixel(new google.maps.LatLng(this.pos.lat, this.pos.lng));
+            if (p) { this.node.style.left = `${p.x}px`; this.node.style.top = `${p.y}px`; }
+          }
+          setPosition(next) { this.pos = next; this.draw(); }
+          onRemove() { this.node?.remove(); this.node = null; }
         }
+        userMarker = new GlowOverlay({ lat: userPos.lat, lng: userPos.lng });
+        userMarker.setMap(gmap);
+        setTimeout(() => { try { google.maps.event.trigger(gmap, "resize"); } catch {} }, 120);
         syncGoogleGraphics();
         return { engine: "GOOGLE_MAPS_JS" };
       }

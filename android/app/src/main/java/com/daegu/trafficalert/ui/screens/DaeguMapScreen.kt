@@ -9,7 +9,12 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Handler
 import android.os.Looper
+import android.view.View
+import android.webkit.ConsoleMessage
+import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -96,10 +101,22 @@ private fun mapDistanceKm(a: WaypointLatLng, lat2: Double?, lng2: Double?): Doub
 private class AndroidMapJsBridge(
     private val mainHandler: Handler = Handler(Looper.getMainLooper()),
     private val onDrag: () -> Unit,
+    private val onDiagnostic: (String) -> Unit,
+    private val onEngineReady: (String) -> Unit,
 ) {
     @JavascriptInterface
     fun onUserDrag() {
         mainHandler.post { onDrag() }
+    }
+
+    @JavascriptInterface
+    fun onMapDiagnostic(msg: String) {
+        mainHandler.post { onDiagnostic(msg) }
+    }
+
+    @JavascriptInterface
+    fun onMapEngineReady(engine: String) {
+        mainHandler.post { onEngineReady(engine) }
     }
 }
 
@@ -128,7 +145,15 @@ fun DaeguMapScreen(
     var viewMode by remember { mutableStateOf("NAVI") }
     var pointerStyle by remember { mutableStateOf("ARROW") }
     var focusedLatLng by remember { mutableStateOf<WaypointLatLng?>(null) }
+    var fitRouteSeq by remember { mutableIntStateOf(0) }
     var cardPaused by remember { mutableStateOf(false) }
+    var mapDiagnostic by remember(googleMapsKey) {
+        mutableStateOf(
+            if (googleMapsKey.isBlank()) "Google Maps API 키 미입력 — 대구 도로타일 지도 + 실시간 경로 구동 중"
+            else "Google Maps + TrafficLayer 로딩 중..."
+        )
+    }
+    var activeMapEngine by remember { mutableStateOf(if (googleMapsKey.isBlank()) "TILE" else "LOADING") }
 
     var hasLocationPermission by remember {
         mutableStateOf(
@@ -301,7 +326,7 @@ fun DaeguMapScreen(
     }
 
     // WebView 지도에 경로·위치·이벤트 실시간 동기화
-    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, userBearingDeg, selectedRoute, routeAPoints, routeBPoints, activeNav?.incidents, autoFollow, focusedLatLng, viewMode, pointerStyle) {
+    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, userBearingDeg, selectedRoute, routeAPoints, routeBPoints, activeNav?.incidents, autoFollow, focusedLatLng, viewMode, pointerStyle, fitRouteSeq) {
         val wv = webViewRef ?: return@LaunchedEffect
         val activePts = if (selectedRoute == "ALT_B") routeBPoints else routeAPoints
         val u = userLatLng ?: activePts.firstOrNull() ?: DEFAULT_DAEGU
@@ -319,6 +344,7 @@ fun DaeguMapScreen(
             put("autoFollow", autoFollow)
             put("viewMode", viewMode)
             put("pointerStyle", pointerStyle)
+            put("fitSeq", fitRouteSeq)
             if (focusedLatLng != null) {
                 put("focusLat", focusedLatLng?.lat)
                 put("focusLng", focusedLatLng?.lng)
@@ -362,20 +388,74 @@ fun DaeguMapScreen(
             .fillMaxSize()
             .background(T800Colors.BgPrimary),
     ) {
-        // 1) 전체 화면 실시간 이동 지도 (Google Maps JS 또는 OSM 도로 타일 + 빛나는 점멸 내 위치)
+        // 1) 전체 화면 실시간 이동 지도 (Google Maps JS 또는 도로 타일 + 빛나는 점멸 내 위치)
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
+                WebView.setWebContentsDebuggingEnabled(true)
                 WebView(ctx).apply {
+                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
-                    addJavascriptInterface(AndroidMapJsBridge { autoFollow = false }, "AndroidMapBridge")
+                    settings.setGeolocationEnabled(true)
+                    settings.loadsImagesAutomatically = true
+                    settings.setSupportZoom(true)
+                    settings.builtInZoomControls = false
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                    addJavascriptInterface(
+                        AndroidMapJsBridge(
+                            onDrag = { autoFollow = false },
+                            onDiagnostic = { msg -> mapDiagnostic = msg },
+                            onEngineReady = { eng ->
+                                activeMapEngine = eng
+                                mapDiagnostic = if (eng == "GOOGLE") {
+                                    "Google Maps + TrafficLayer 정상 구동 중"
+                                } else {
+                                    if (googleMapsKey.isBlank()) "Google Maps 키 미설정 — 대구 실시간 도로타일 지도 구동 중"
+                                    else mapDiagnostic
+                                }
+                            },
+                        ),
+                        "AndroidMapBridge",
+                    )
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onGeolocationPermissionsShowPrompt(
+                            origin: String?,
+                            callback: GeolocationPermissions.Callback?,
+                        ) {
+                            callback?.invoke(origin, hasLocationPermission, false)
+                        }
+
+                        override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                            val msg = cm?.message().orEmpty()
+                            if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR && msg.isNotBlank()) {
+                                if (msg.contains("RefererNotAllowedMapError")) {
+                                    mapDiagnostic = "Google Maps 도메인 제한(RefererNotAllowedMapError) — 콘솔 허용 또는 도로타일 사용 중"
+                                } else if (msg.contains("InvalidKeyMapError")) {
+                                    mapDiagnostic = "Google Maps 키 오류(InvalidKeyMapError) — API 키 확인 필요"
+                                } else if (msg.contains("BillingNotEnabledMapError")) {
+                                    mapDiagnostic = "Google Cloud 결제 미활성(BillingNotEnabledMapError) — 도로타일 폴백 중"
+                                } else if (msg.contains("Google Maps", ignoreCase = true)) {
+                                    mapDiagnostic = "Google Maps 콘솔: ${msg.take(72)}"
+                                }
+                            }
+                            return super.onConsoleMessage(cm)
+                        }
+                    }
                     webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, url: String?) {
                             webViewRef = view
                         }
                     }
+                    tag = googleMapsKey
                     loadDataWithBaseURL("https://localhost/", mapHtml, "text/html", "UTF-8", null)
+                }
+            },
+            update = { wv ->
+                // DataStore 비동기 로드 뒤 googleMapsKey가 바뀌면 WebView HTML 재주입
+                if ((wv.tag as? String) != googleMapsKey) {
+                    wv.tag = googleMapsKey
+                    wv.loadDataWithBaseURL("https://localhost/", buildDrivingMapHtml(googleMapsKey), "text/html", "UTF-8", null)
                 }
             },
         )
@@ -414,6 +494,21 @@ fun DaeguMapScreen(
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 )
             }
+            val diagColor = when {
+                !hasLocationPermission -> T800Colors.HudDanger
+                activeMapEngine == "GOOGLE" -> T800Colors.HudCyan
+                else -> T800Colors.HudAmber
+            }
+            val diagText = if (!hasLocationPermission) {
+                "[진단] GPS 위치 권한 미허용 — 하단 '위치 켜기'를 눌러주세요."
+            } else {
+                "[진단/$activeMapEngine] $mapDiagnostic"
+            }
+            Text(
+                text = diagText,
+                color = diagColor,
+                style = MaterialTheme.typography.labelSmall,
+            )
         }
 
         // 3) 우측 상단: 최대 3개 플로팅 알림 카드 스택 (사고=빨강, 급정체=주황, 공사·통제=노랑)
@@ -525,6 +620,19 @@ fun DaeguMapScreen(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
+                        text = "전체경로",
+                        color = T800Colors.HudAmber,
+                        modifier = Modifier
+                            .border(1.dp, T800Colors.HudAmber, RectangleShape)
+                            .clickable {
+                                viewMode = "MAP"
+                                autoFollow = false
+                                focusedLatLng = null
+                                fitRouteSeq += 1
+                            }
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                    Text(
                         text = if (viewMode == "NAVI") "내비모드" else "지도모드",
                         color = T800Colors.HudCyan,
                         modifier = Modifier
@@ -534,7 +642,7 @@ fun DaeguMapScreen(
                                 autoFollow = viewMode == "NAVI"
                                 if (autoFollow) focusedLatLng = null
                             }
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
                     )
                     Text(
                         text = if (pointerStyle == "CAR") "차량" else "화살표",
@@ -542,7 +650,7 @@ fun DaeguMapScreen(
                         modifier = Modifier
                             .border(1.dp, T800Colors.BorderMetal, RectangleShape)
                             .clickable { pointerStyle = if (pointerStyle == "ARROW") "CAR" else "ARROW" }
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
                     )
                     Text(
                         text = if (selectedRoute == "PRIMARY_A") "[A]" else "A",
@@ -550,7 +658,7 @@ fun DaeguMapScreen(
                         modifier = Modifier
                             .border(1.dp, T800Colors.BorderMetal, RectangleShape)
                             .clickable { selectedRoute = "PRIMARY_A" }
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
                     )
                     Text(
                         text = if (selectedRoute == "ALT_B") "[B]" else "B",
@@ -558,7 +666,7 @@ fun DaeguMapScreen(
                         modifier = Modifier
                             .border(1.dp, T800Colors.BorderMetal, RectangleShape)
                             .clickable { selectedRoute = "ALT_B" }
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
                     )
                 }
             }
@@ -618,23 +726,14 @@ private fun buildDrivingMapHtml(googleMapsKey: String): String {
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <style>
-  html, body { margin:0; padding:0; width:100%; height:100%; background:#080b0f; overflow:hidden; font-family:sans-serif; }
-  #gmap { position:absolute; inset:0; display:none; }
-  #tileCanvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
-  .beacon-wrap { position:relative; width:36px; height:36px; transform:translate(-18px,-18px); pointer-events:none; }
-  .beacon-ring {
-    position:absolute; inset:0; border-radius:50%;
-    background:rgba(0,245,255,0.45);
-    animation:beaconPulse 1.1s ease-in-out infinite;
-  }
-  .beacon-core {
-    position:absolute; left:9px; top:9px; width:18px; height:18px; border-radius:50%;
-    background:#00f5ff; border:3px solid #ffffff;
-    box-shadow:0 0 18px #00f5ff, 0 0 32px #ffffff;
-  }
-  @keyframes beaconPulse {
-    0%, 100% { transform:scale(0.8); opacity:0.95; }
-    50% { transform:scale(1.6); opacity:0.25; }
+  html, body { margin:0; padding:0; width:100%; height:100%; min-height:100dvh; background:#080b0f; overflow:hidden; font-family:sans-serif; }
+  #gmap { position:fixed; inset:0; width:100vw; height:100vh; height:100dvh; display:none; touch-action:none; }
+  #tileCanvas { position:fixed; inset:0; width:100vw; height:100vh; height:100dvh; display:block; touch-action:none; }
+  .beacon-wrap { position:relative; width:52px; height:52px; transform:translate(-26px,-26px); pointer-events:none; }
+  .beacon-halo { fill:rgba(0,245,255,0.34); transform-origin:center; animation:beaconHalo 1.1s ease-in-out infinite; }
+  @keyframes beaconHalo {
+    0%, 100% { r:13; opacity:0.95; }
+    50% { r:24; opacity:0.18; }
   }
 </style>
 </head>
@@ -643,20 +742,34 @@ private fun buildDrivingMapHtml(googleMapsKey: String): String {
 <canvas id="tileCanvas"></canvas>
 <script>
 const GOOGLE_KEY = "$safeKey";
-let driveState = { route: [], incidents: [], userLat: 35.8589, userLng: 128.6306, hasGps: false, speedKmh: 0, autoFollow: true, viewMode: "NAVI", pointerStyle: "ARROW" };
+let driveState = { route: [], incidents: [], userLat: 35.8589, userLng: 128.6306, hasGps: false, speedKmh: 0, autoFollow: true, viewMode: "NAVI", pointerStyle: "ARROW", fitSeq: 0 };
 let viewCenter = { lat: 35.8589, lng: 128.6306 };
-let dragActive = false, dragPrev = null;
+let dragActive = false, dragPrev = null, pinchStartDist = null, pinchStartZoom = 16;
+let tileZoom = 16, lastFitSeq = 0, lastModeTile = "NAVI", canvasStarted = false, canvasAnimId = null;
 const tileCache = new Map();
 let gmap = null, gPoly = null, gIncMarkers = [], gUserOverlay = null, lastGMode = "NAVI";
+
+function buildPointerSvg(style, deg) {
+  const r = Math.round(deg || 0);
+  const g = style === "CAR"
+    ? '<g transform="rotate(' + r + ' 26 26)"><rect x="17" y="12" width="18" height="28" rx="5" fill="#00f5ff" stroke="#ffffff" stroke-width="2"/><polygon points="26,6 31,12 21,12" fill="#ffe66d"/></g>'
+    : '<g transform="rotate(' + r + ' 26 26)"><polygon points="26,7 38,37 26,31 14,37" fill="#00f5ff" stroke="#ffffff" stroke-width="2.5" stroke-linejoin="round"/></g>';
+  return '<svg width="52" height="52" viewBox="0 0 52 52"><circle class="beacon-halo" cx="26" cy="26" r="14"/>' + g + '</svg>';
+}
 
 function getOsmTile(z, x, y) {
   const k = z + "/" + x + "/" + y;
   if (tileCache.has(k)) return tileCache.get(k);
   const img = new Image();
-  img.crossOrigin = "anonymous";
-  const rec = { img, loaded: false };
+  const rec = { img, loaded: false, triedOsm: false };
   img.onload = () => { rec.loaded = true; };
-  img.src = "https://tile.openstreetmap.org/" + z + "/" + x + "/" + y + ".png";
+  img.onerror = () => {
+    if (!rec.triedOsm) {
+      rec.triedOsm = true;
+      img.src = "https://tile.openstreetmap.org/" + z + "/" + x + "/" + y + ".png";
+    }
+  };
+  img.src = "https://a.basemaps.cartocdn.com/dark_all/" + z + "/" + x + "/" + y + ".png";
   tileCache.set(k, rec);
   return rec;
 }
@@ -674,33 +787,50 @@ function drawOsmCanvas() {
   const c = document.getElementById("tileCanvas");
   if (!c) return;
   const dpr = window.devicePixelRatio || 1;
-  const w = window.innerWidth, h = window.innerHeight;
-  if (c.width !== w * dpr || c.height !== h * dpr) {
-    c.width = w * dpr; c.height = h * dpr;
+  const w = Math.max(320, c.clientWidth || window.innerWidth || 360);
+  const h = Math.max(480, c.clientHeight || window.innerHeight || 640);
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+    c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
   }
   const ctx = c.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = "#0b1118";
+  ctx.fillStyle = "#080b0f";
   ctx.fillRect(0, 0, w, h);
 
-  const z = driveState.viewMode === "MAP" ? 13 : 16;
+  if ((driveState.viewMode || "NAVI") !== lastModeTile) {
+    lastModeTile = driveState.viewMode || "NAVI";
+    tileZoom = lastModeTile === "MAP" ? 13 : 16;
+  }
+  if ((driveState.fitSeq || 0) > lastFitSeq) {
+    lastFitSeq = driveState.fitSeq;
+    const pts = driveState.route || [];
+    if (pts.length >= 2) {
+      let minLat = 90, maxLat = -90, minLng = 180, maxLng = -180;
+      pts.forEach(p => { minLat = Math.min(minLat, p.lat); maxLat = Math.max(maxLat, p.lat); minLng = Math.min(minLng, p.lng); maxLng = Math.max(maxLng, p.lng); });
+      viewCenter = { lat: (minLat + maxLat) / 2, lng: (minLng + maxLng) / 2 };
+      tileZoom = 12;
+    }
+  } else {
+    const uLat = driveState.userLat || 35.8589;
+    const uLng = driveState.userLng || 128.6306;
+    if (driveState.focusLat != null && driveState.focusLng != null) {
+      viewCenter = { lat: driveState.focusLat, lng: driveState.focusLng };
+    } else if (driveState.autoFollow !== false) {
+      viewCenter = { lat: uLat, lng: uLng };
+    }
+  }
+
+  const z = tileZoom;
   const uLat = driveState.userLat || 35.8589;
   const uLng = driveState.userLng || 128.6306;
-  if (driveState.focusLat != null && driveState.focusLng != null) {
-    viewCenter = { lat: driveState.focusLat, lng: driveState.focusLng };
-  } else if (driveState.autoFollow !== false) {
-    viewCenter = { lat: uLat, lng: uLng };
-  }
-  const cLat = viewCenter.lat;
-  const cLng = viewCenter.lng;
-  const cw = latLngToWorld(cLat, cLng, z);
+  const cw = latLngToWorld(viewCenter.lat, viewCenter.lng, z);
   const topLeftX = cw.wx - w / 2;
   const topLeftY = cw.wy - h / 2;
   const minTx = Math.floor(topLeftX / 256), maxTx = Math.floor((topLeftX + w) / 256);
   const minTy = Math.floor(topLeftY / 256), maxTy = Math.floor((topLeftY + h) / 256);
 
   ctx.save();
-  ctx.filter = "brightness(0.84) contrast(1.08)";
+  ctx.filter = "brightness(1.05) contrast(1.06)";
   for (let tx = minTx; tx <= maxTx; tx++) {
     for (let ty = minTy; ty <= maxTy; ty++) {
       const t = getOsmTile(z, tx, ty);
@@ -776,7 +906,60 @@ function drawOsmCanvas() {
   }
   ctx.restore();
 
-  requestAnimationFrame(drawOsmCanvas);
+  canvasAnimId = requestAnimationFrame(drawOsmCanvas);
+}
+
+function startFallbackCanvas(diagMsg) {
+  if (diagMsg) window.AndroidMapBridge?.onMapDiagnostic?.(diagMsg);
+  window.AndroidMapBridge?.onMapEngineReady?.("TILE");
+  document.getElementById("gmap").style.display = "none";
+  const cv = document.getElementById("tileCanvas");
+  cv.style.display = "block";
+  if (canvasStarted) return;
+  canvasStarted = true;
+
+  cv.addEventListener("pointerdown", (e) => {
+    if (pinchStartDist !== null) return;
+    dragActive = true;
+    dragPrev = { x: e.clientX, y: e.clientY };
+  });
+  cv.addEventListener("pointermove", (e) => {
+    if (!dragActive || !dragPrev || pinchStartDist !== null) return;
+    const dx = e.clientX - dragPrev.x, dy = e.clientY - dragPrev.y;
+    dragPrev = { x: e.clientX, y: e.clientY };
+    if (Math.abs(dx) + Math.abs(dy) < 2) return;
+    window.AndroidMapBridge?.onUserDrag?.();
+    const scale = 256 * (1 << tileZoom);
+    const cw = latLngToWorld(viewCenter.lat, viewCenter.lng, tileZoom);
+    const nx = cw.wx - dx, ny = cw.wy - dy;
+    const nLng = (nx / scale) * 360 - 180;
+    const n = Math.PI - (2 * Math.PI * ny) / scale;
+    const nLat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+    viewCenter = { lat: nLat, lng: nLng };
+  });
+  cv.addEventListener("pointerup", () => { dragActive = false; dragPrev = null; });
+  cv.addEventListener("pointercancel", () => { dragActive = false; dragPrev = null; });
+  cv.addEventListener("touchstart", (e) => {
+    if (e.touches && e.touches.length === 2) {
+      dragActive = false;
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchStartDist = Math.hypot(dx, dy);
+      pinchStartZoom = tileZoom;
+    }
+  }, { passive: true });
+  cv.addEventListener("touchmove", (e) => {
+    if (e.touches && e.touches.length === 2 && pinchStartDist) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const ratio = Math.hypot(dx, dy) / Math.max(10, pinchStartDist);
+      tileZoom = Math.max(11, Math.min(18, Math.round(pinchStartZoom + Math.log2(ratio))));
+    }
+  }, { passive: true });
+  cv.addEventListener("touchend", (e) => {
+    if (!e.touches || e.touches.length < 2) pinchStartDist = null;
+  });
+  canvasAnimId = requestAnimationFrame(drawOsmCanvas);
 }
 
 function syncGoogleMap() {
@@ -792,10 +975,22 @@ function syncGoogleMap() {
       gmap.setZoom(17);
     }
   }
-  if (driveState.focusLat != null && driveState.focusLng != null) {
+  if ((driveState.fitSeq || 0) > lastFitSeq) {
+    lastFitSeq = driveState.fitSeq;
+    const pts = driveState.route || [];
+    if (pts.length >= 2) {
+      const bounds = new google.maps.LatLngBounds();
+      pts.forEach(p => bounds.extend({ lat: p.lat, lng: p.lng }));
+      bounds.extend(c);
+      gmap.fitBounds(bounds, 64);
+    }
+  } else if (driveState.focusLat != null && driveState.focusLng != null) {
     gmap.panTo({ lat: driveState.focusLat, lng: driveState.focusLng });
   } else if (driveState.autoFollow !== false) {
     gmap.panTo(c);
+    if ((driveState.viewMode || "NAVI") === "NAVI") {
+      try { gmap.setHeading(Math.round(driveState.bearingDeg || 0)); } catch {}
+    }
   }
   if (gPoly) gPoly.setMap(null);
   if (driveState.route && driveState.route.length >= 2) {
@@ -812,16 +1007,24 @@ function syncGoogleMap() {
     title: inc.title || "돌발",
     map: gmap
   }));
-  if (gUserOverlay) gUserOverlay.updatePos(c);
+  if (gUserOverlay) gUserOverlay.updatePos(c, driveState.pointerStyle || "ARROW", driveState.bearingDeg || 0);
 }
 
 window.updateDriveState = function(next) {
   if (next) driveState = next;
-  if (GOOGLE_KEY && window.google?.maps) syncGoogleMap();
+  if (GOOGLE_KEY && window.google?.maps && gmap) syncGoogleMap();
+};
+
+window.gm_authFailure = function() {
+  startFallbackCanvas("Google Maps 키 인증/도메인(Referer) 오류 발생 — 도로타일 지도로 자동 전환됨");
 };
 
 if (GOOGLE_KEY) {
+  const sdkWatchdog = setTimeout(() => {
+    if (!gmap) startFallbackCanvas("Google Maps SDK 응답 지연(3초) — 도로타일 지도로 자동 전환됨");
+  }, 3000);
   window.__initGMap = function() {
+    clearTimeout(sdkWatchdog);
     document.getElementById("tileCanvas").style.display = "none";
     const el = document.getElementById("gmap");
     el.style.display = "block";
@@ -830,55 +1033,54 @@ if (GOOGLE_KEY) {
       zoom: 17,
       tilt: 45,
       gestureHandling: "greedy",
-      disableDefaultUI: false
+      disableDefaultUI: false,
+      zoomControl: true,
+      rotateControl: true,
+      mapTypeControl: false,
+      streetViewControl: false
     });
     new google.maps.TrafficLayer().setMap(gmap);
     gmap.addListener("dragstart", () => { window.AndroidMapBridge?.onUserDrag?.(); });
 
     class BeaconOverlay extends google.maps.OverlayView {
-      constructor(pos) { super(); this.pos = pos; this.div = null; }
+      constructor(pos) { super(); this.pos = pos; this.style = "ARROW"; this.deg = 0; this.div = null; }
       onAdd() {
         const d = document.createElement("div");
         d.className = "beacon-wrap";
-        d.innerHTML = '<div class="beacon-ring"></div><div class="beacon-core"></div>';
+        d.innerHTML = buildPointerSvg(this.style, this.deg);
         this.div = d;
         this.getPanes().overlayMouseTarget.appendChild(d);
       }
       draw() {
         if (!this.div) return;
-        const p = this.getProjection().fromLatLngToDivPixel(new google.maps.LatLng(this.pos.lat, this.pos.lng));
+        const p = this.getProjection()?.fromLatLngToDivPixel(new google.maps.LatLng(this.pos.lat, this.pos.lng));
         if (p) { this.div.style.left = p.x + "px"; this.div.style.top = p.y + "px"; }
       }
-      updatePos(next) { this.pos = next; this.draw(); }
+      updatePos(next, style, deg) {
+        this.pos = next;
+        if (this.div && (this.style !== style || Math.abs(this.deg - deg) >= 3)) {
+          this.style = style; this.deg = deg;
+          this.div.innerHTML = buildPointerSvg(style, deg);
+        }
+        this.draw();
+      }
     }
-    gUserOverlay = new BeaconOverlay({ lat: driveState.userLat || 35.859, lng: driveState.userLng || 128.626 });
+    gUserOverlay = new BeaconOverlay({ lat: driveState.userLat || 35.8589, lng: driveState.userLng || 128.6306 });
     gUserOverlay.setMap(gmap);
+    setTimeout(() => { try { google.maps.event.trigger(gmap, "resize"); } catch {} }, 150);
+    window.addEventListener("resize", () => { try { google.maps.event.trigger(gmap, "resize"); } catch {} });
+    window.AndroidMapBridge?.onMapEngineReady?.("GOOGLE");
     syncGoogleMap();
   };
   const s = document.createElement("script");
   s.src = "https://maps.googleapis.com/maps/api/js?key=" + encodeURIComponent(GOOGLE_KEY) + "&language=ko&callback=__initGMap";
-  s.onerror = () => { requestAnimationFrame(drawOsmCanvas); };
+  s.onerror = () => {
+    clearTimeout(sdkWatchdog);
+    startFallbackCanvas("Google Maps 스크립트 네트워크 로드 실패 — 도로타일 지도 전환됨");
+  };
   document.head.appendChild(s);
 } else {
-  const cv = document.getElementById("tileCanvas");
-  cv.addEventListener("pointerdown", (e) => { dragActive = true; dragPrev = { x: e.clientX, y: e.clientY }; });
-  cv.addEventListener("pointermove", (e) => {
-    if (!dragActive || !dragPrev) return;
-    const dx = e.clientX - dragPrev.x, dy = e.clientY - dragPrev.y;
-    dragPrev = { x: e.clientX, y: e.clientY };
-    if (Math.abs(dx) + Math.abs(dy) < 2) return;
-    window.AndroidMapBridge?.onUserDrag?.();
-    const scale = 256 * (1 << 14);
-    const cw = latLngToWorld(viewCenter.lat, viewCenter.lng, 14);
-    const nx = cw.wx - dx, ny = cw.wy - dy;
-    const nLng = (nx / scale) * 360 - 180;
-    const n = Math.PI - (2 * Math.PI * ny) / scale;
-    const nLat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
-    viewCenter = { lat: nLat, lng: nLng };
-  });
-  cv.addEventListener("pointerup", () => { dragActive = false; dragPrev = null; });
-  cv.addEventListener("pointercancel", () => { dragActive = false; dragPrev = null; });
-  requestAnimationFrame(drawOsmCanvas);
+  startFallbackCanvas("Google Maps 키 미입력 — 실시간 대구 도로타일 지도 활성");
 }
 </script>
 </body>
