@@ -21,10 +21,14 @@ android {
         versionName = "0.1.0"
 
         val kakaoKey = System.getenv("KAKAO_MAP_APP_KEY") ?: ""
-        val backendUrl = System.getenv("DAEGU_BACKEND_URL") ?: "http://10.0.2.2:8787"
+        val backendUrl = System.getenv("DAEGU_BACKEND_URL") ?: ""
+        val itsApiKey = System.getenv("ITS_API_KEY") ?: ""
+        val googleMapsKey = System.getenv("GOOGLE_MAPS_API_KEY") ?: ""
         manifestPlaceholders["KAKAO_MAP_APP_KEY"] = kakaoKey
         buildConfigField("String", "KAKAO_MAP_APP_KEY", "\"$kakaoKey\"")
         buildConfigField("String", "BACKEND_BASE_URL", "\"$backendUrl\"")
+        buildConfigField("String", "DEFAULT_ITS_API_KEY", "\"$itsApiKey\"")
+        buildConfigField("String", "DEFAULT_GOOGLE_MAPS_API_KEY", "\"$googleMapsKey\"")
     }
 
     buildTypes {

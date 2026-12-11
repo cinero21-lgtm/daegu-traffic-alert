@@ -1,0 +1,533 @@
+package com.daegu.trafficalert.data
+
+import android.content.Context
+import android.net.Uri
+import com.daegu.trafficalert.domain.CommuteProfile
+import com.daegu.trafficalert.domain.DaeguRoutePresets
+import com.daegu.trafficalert.domain.DepartureCalculator
+import com.daegu.trafficalert.domain.RouteDashboardSnapshot
+import com.daegu.trafficalert.domain.TrafficGrade
+import com.daegu.trafficalert.domain.WaypointLatLng
+import com.daegu.trafficalert.fcm.TrafficNotifier
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+data class DaeguHub(
+    val id: String,
+    val label: String,
+    val lat: Double,
+    val lng: Double,
+    val roadHints: List<String>,
+    val keywords: List<String>,
+)
+
+data class LiveItsLink(
+    val roadName: String,
+    val speedKmh: Double,
+    val travelTimeSec: Double,
+)
+
+data class LiveItsIncident(
+    val title: String,
+    val category: String,
+    val locationText: String,
+    val lat: Double?,
+    val lng: Double?,
+    val isFullControl: Boolean,
+)
+
+/**
+ * 집 밖(LTE/5G) 환경에서 Mac/로컬 서버 연결 없이도 삼성폰 단독으로
+ * ITS 국가교통정보센터 및 Google Maps 실시간 정체를 직접 조회하고 로컬 푸시 알림을 띄우는 독립 엔진.
+ */
+object StandaloneTrafficEngine {
+    private const val DAEGU_BBOX = "minX=128.450000&maxX=128.780000&minY=35.750000&maxY=35.980000"
+
+    private val hubs = listOf(
+        DaeguHub("beomeo", "수성구(범어동)", 35.8590, 128.6260, listOf("달구벌대로", "동대구로", "범어네거리"), listOf("범어", "수성구", "범어동")),
+        DaeguHub("bukgu", "대구 북구", 35.9080, 128.5830, listOf("신천대로", "침산교", "노원로"), listOf("북구", "침산", "산격", "복현")),
+        DaeguHub("exco", "북구 엑스코(EXCO)", 35.9069, 128.6119, listOf("유통단지로", "엑스코로", "신천대로", "동북로"), listOf("엑스코", "exco", "유통단지")),
+        DaeguHub("dongdaegu", "동대구역", 35.8778, 128.6285, listOf("동대구로", "효신로", "신암남로"), listOf("동대구", "동대구역", "신세계")),
+        DaeguHub("seongseo", "성서공단", 35.8520, 128.5100, listOf("달구벌대로", "성서공단로", "신천대로"), listOf("성서", "성서공단", "계명대", "달서")),
+        DaeguHub("chilgok", "북구 칠곡", 35.9390, 128.5560, listOf("칠곡중앙대로", "팔거천동로", "신천대로"), listOf("칠곡", "태전", "학정", "읍내")),
+        DaeguHub("suseongmot", "수성못", 35.8280, 128.6180, listOf("수성못길", "무학로", "신천대로"), listOf("수성못", "지산", "범물")),
+        DaeguHub("banwoldang", "반월당", 35.8648, 128.5933, listOf("달구벌대로", "중앙대로", "반월당"), listOf("반월당", "중구", "동성로")),
+        DaeguHub("innov", "대구 혁신도시", 35.8825, 128.7280, listOf("안심로", "이노밸리로", "동대구로"), listOf("혁신", "각산", "신서")),
+        DaeguHub("seodaegu", "서대구역", 35.8814, 128.5401, listOf("와룡로", "신천대로", "서대구로"), listOf("서대구", "이현")),
+    )
+
+    fun resolveHub(query: String): DaeguHub {
+        val q = query.trim()
+        val coordMatch = Regex("""^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$""").find(q)
+        if (coordMatch != null) {
+            val lat = coordMatch.groupValues[1].toDoubleOrNull() ?: 35.8714
+            val lng = coordMatch.groupValues[2].toDoubleOrNull() ?: 128.6014
+            val nearest = hubs.minByOrNull { (it.lat - lat) * (it.lat - lat) + (it.lng - lng) * (it.lng - lng) }
+            return DaeguHub(
+                id = "gps_origin",
+                label = "내 현재 위치",
+                lat = lat,
+                lng = lng,
+                roadHints = nearest?.roadHints ?: listOf("신천대로", "달구벌대로"),
+                keywords = emptyList(),
+            )
+        }
+        val lower = q.lowercase()
+        val matched = hubs.firstOrNull { hub -> hub.keywords.any { lower.contains(it.lowercase()) } }
+        if (matched != null) return matched
+        return DaeguHub(
+            id = "custom_${q.hashCode().toString().replace("-", "n")}",
+            label = q.ifBlank { "대구 중심" },
+            lat = 35.8714,
+            lng = 128.6014,
+            roadHints = listOf(q, "달구벌대로", "신천대로"),
+            keywords = listOf(q),
+        )
+    }
+
+    suspend fun startOutdoorImmediateDrive(
+        context: Context,
+        originText: String,
+        destinationText: String,
+        originLat: Double? = null,
+        originLng: Double? = null,
+        itsApiKey: String,
+        googleMapsKey: String,
+    ): Result<ActiveNavigationSession> = withContext(Dispatchers.IO) {
+        runCatching {
+            val resolvedOriginText = if (originLat != null && originLng != null &&
+                (originText.isBlank() || originText == "범어동" || originText == "내 위치")
+            ) {
+                "$originLat,$originLng"
+            } else {
+                originText.ifBlank { "범어동" }
+            }
+
+            val originHub = resolveHub(resolvedOriginText)
+            val destHub = resolveHub(destinationText)
+            val profileId = "p_nav_${destHub.id}"
+
+            val profile = CommuteProfile(
+                profileId = profileId,
+                label = "[바로 운행] ${destHub.label}",
+                displayArea = "${originHub.label} → ${destHub.label}",
+                activeDays = listOf(1, 2, 3, 4, 5, 6, 7),
+                departureTime = currentHm(),
+                targetArrivalTime = DepartureCalculator.formatMinutesToHm(
+                    DepartureCalculator.parseHmToMinutes(currentHm()) + 30
+                ),
+                baselineDurationMin = 25,
+                alertThresholdMin = 5,
+                watchMode = "IMMEDIATE",
+                activeNavigation = true,
+            )
+
+            val session = evaluateRouteLive(
+                context = context,
+                profile = profile,
+                originHub = originHub,
+                destHub = destHub,
+                itsApiKey = itsApiKey,
+                googleMapsKey = googleMapsKey,
+                fireAlertIfNeeded = true,
+            )
+            TrafficPreferencesStore(context).saveProfile(profile)
+            session
+        }
+    }
+
+    suspend fun evaluateProfileLive(
+        context: Context,
+        profile: CommuteProfile,
+        itsApiKey: String,
+        googleMapsKey: String,
+        fireAlertIfNeeded: Boolean,
+    ): RouteDashboardSnapshot = withContext(Dispatchers.IO) {
+        val parts = profile.displayArea.split("→").map { it.trim() }
+        val originHub = resolveHub(parts.firstOrNull() ?: "범어동")
+        val destHub = resolveHub(parts.getOrNull(1) ?: "대구 북구")
+        evaluateRouteLive(
+            context = context,
+            profile = profile,
+            originHub = originHub,
+            destHub = destHub,
+            itsApiKey = itsApiKey,
+            googleMapsKey = googleMapsKey,
+            fireAlertIfNeeded = fireAlertIfNeeded,
+        ).dashboard
+    }
+
+    private suspend fun evaluateRouteLive(
+        context: Context,
+        profile: CommuteProfile,
+        originHub: DaeguHub,
+        destHub: DaeguHub,
+        itsApiKey: String,
+        googleMapsKey: String,
+        fireAlertIfNeeded: Boolean,
+    ): ActiveNavigationSession {
+        val distKm = haversineKm(originHub.lat, originHub.lng, destHub.lat, destHub.lng) * 1.25
+        val baseMin = max(8, ((distKm / 30.0) * 60.0).roundToInt())
+
+        // 1순위: Google Maps API 키가 있으면 Google Directions 실시간 교통 직접 조회
+        if (googleMapsKey.isNotBlank()) {
+            val gRes = runCatching {
+                queryGoogleDirections(originHub, destHub, googleMapsKey)
+            }.getOrNull()
+            if (gRes != null) {
+                val (wpsA, wpsB, estMin, altMin, deltaMin, roadSummary) = gRes
+                val grade = DepartureCalculator.classifyGrade(deltaMin, false)
+                val leaveAt = if (profile.watchMode == "IMMEDIATE") "지금 출발"
+                else DepartureCalculator.computeRecommendedDeparture(profile.targetArrivalTime, estMin, profile.bufferMin)
+                val summary = if (deltaMin >= 5) {
+                    "$roadSummary 정체로 평소보다 ${deltaMin}분 지연 (예상 ${estMin}분)"
+                } else {
+                    "$roadSummary 소통 원활 (${estMin}분)"
+                }
+                val snap = RouteDashboardSnapshot(
+                    profileId = profile.profileId,
+                    grade = grade,
+                    deltaMin = deltaMin,
+                    routeAEstimatedMin = estMin,
+                    routeBEstimatedMin = altMin,
+                    recommendedRouteType = if (altMin != null && altMin + 2 < estMin) "ALT_B" else "PRIMARY_A",
+                    recommendedLeaveAt = leaveAt,
+                    summaryOneLine = summary,
+                    apiStatus = "OK",
+                    freshnessMin = 0,
+                    updatedAtLabel = currentHm(),
+                    watchMode = profile.watchMode,
+                    activeNavigation = profile.activeNavigation,
+                )
+                persistAndNotify(context, profile, snap, null, fireAlertIfNeeded)
+                return ActiveNavigationSession(
+                    profileId = profile.profileId,
+                    destinationLabel = destHub.label,
+                    destinationLat = destHub.lat,
+                    destinationLng = destHub.lng,
+                    routeAWaypoints = wpsA,
+                    routeBWaypoints = wpsB,
+                    estimatedMin = estMin,
+                    dashboard = snap,
+                )
+            }
+        }
+
+        // 2순위: ITS 국가교통정보센터 실API 직접 조회 (집 밖 LTE/5G 단독 동작)
+        val (links, incidents, apiOk) = if (itsApiKey.isNotBlank()) {
+            fetchItsLive(itsApiKey)
+        } else {
+            Triple(emptyList(), emptyList(), false)
+        }
+
+        val hints = (originHub.roadHints + destHub.roadHints).toSet()
+        val matchedLinks = links.filter { l -> hints.any { h -> l.roadName.contains(h) } }
+        val avgSpeed = if (matchedLinks.isNotEmpty()) {
+            matchedLinks.map { it.speedKmh }.average()
+        } else if (links.isNotEmpty()) {
+            links.take(100).map { it.speedKmh }.average()
+        } else {
+            28.0
+        }
+
+        val corridorIncidents = incidents.filter { inc ->
+            if (inc.lat != null && inc.lng != null) {
+                isNearSegment(inc.lat, inc.lng, originHub.lat, originHub.lng, destHub.lat, destHub.lng, 2.5)
+            } else {
+                hints.any { h -> inc.locationText.contains(h) || inc.title.contains(h) }
+            }
+        }
+
+        val speedFactor = when {
+            avgSpeed <= 14.0 -> 1.85
+            avgSpeed <= 20.0 -> 1.45
+            avgSpeed <= 26.0 -> 1.20
+            else -> 1.0
+        }
+        val incDelay = if (corridorIncidents.any { it.isFullControl }) 22 else corridorIncidents.size * 5
+        val estMin = max(8, (baseMin * speedFactor).roundToInt() + incDelay)
+        val deltaMin = max(0, estMin - baseMin)
+        val hasFullControl = corridorIncidents.any { it.isFullControl }
+        val grade = DepartureCalculator.classifyGrade(deltaMin, hasFullControl)
+        val primaryInc = corridorIncidents.firstOrNull()
+
+        val preset = DaeguRoutePresets.findByArea(profile.displayArea)
+        val wpsA = listOf(
+            WaypointLatLng(originHub.lat, originHub.lng),
+            WaypointLatLng((originHub.lat + destHub.lat) / 2.0, (originHub.lng + destHub.lng) / 2.0),
+            WaypointLatLng(destHub.lat, destHub.lng),
+        )
+        val wpsB = preset.routeBWaypoints
+        val leaveAt = if (profile.watchMode == "IMMEDIATE") "지금 출발"
+        else DepartureCalculator.computeRecommendedDeparture(profile.targetArrivalTime, estMin, profile.bufferMin)
+
+        val slowRoad = matchedLinks.minByOrNull { it.speedKmh }?.roadName ?: destHub.roadHints.firstOrNull() ?: destHub.label
+        val summary = when {
+            !apiOk && itsApiKey.isBlank() -> "ITS API 키 미설정 — 설정에서 키 입력 후 실시간 소통·알림을 받으세요."
+            !apiOk -> "${destHub.label} 기본 경로 안내 중 (ITS 일시 지연 · 예상 ${estMin}분)"
+            primaryInc != null -> "${primaryInc.locationText.ifBlank { slowRoad }} ${primaryInc.category} — 예상 ${estMin}분 (+${deltaMin}분)"
+            deltaMin >= 5 -> "$slowRoad(${avgSpeed.roundToInt()}km/h) 혼잡으로 +${deltaMin}분 지연 (예상 ${estMin}분)"
+            else -> "${originHub.label} → ${destHub.label} 소통 원활 (${avgSpeed.roundToInt()}km/h · 예상 ${estMin}분)"
+        }
+
+        val snap = RouteDashboardSnapshot(
+            profileId = profile.profileId,
+            grade = grade,
+            deltaMin = deltaMin,
+            routeAEstimatedMin = estMin,
+            routeBEstimatedMin = max(8, estMin - 2),
+            recommendedRouteType = if (hasFullControl) "ALT_B" else "PRIMARY_A",
+            recommendedLeaveAt = leaveAt,
+            summaryOneLine = summary,
+            apiStatus = if (apiOk) "OK" else "DEGRADED",
+            freshnessMin = 0,
+            updatedAtLabel = currentHm(),
+            incidentTitle = primaryInc?.title,
+            incidentLocation = primaryInc?.locationText,
+            incidentLat = primaryInc?.lat,
+            incidentLng = primaryInc?.lng,
+            watchMode = profile.watchMode,
+            activeNavigation = profile.activeNavigation,
+        )
+        persistAndNotify(context, profile, snap, primaryInc, fireAlertIfNeeded)
+        return ActiveNavigationSession(
+            profileId = profile.profileId,
+            destinationLabel = destHub.label,
+            destinationLat = destHub.lat,
+            destinationLng = destHub.lng,
+            routeAWaypoints = wpsA,
+            routeBWaypoints = wpsB,
+            estimatedMin = estMin,
+            dashboard = snap,
+        )
+    }
+
+    private suspend fun persistAndNotify(
+        context: Context,
+        profile: CommuteProfile,
+        snap: RouteDashboardSnapshot,
+        primaryInc: LiveItsIncident?,
+        fireAlertIfNeeded: Boolean,
+    ) {
+        val prefs = TrafficPreferencesStore(context)
+        prefs.saveSnapshot(snap)
+        if (!fireAlertIfNeeded) return
+
+        val quietBlock = profile.quietModeEnabled && snap.grade != TrafficGrade.DANGER
+        if (!quietBlock && prefs.shouldTriggerAlert(snap.grade, 15)) {
+            val alertEntity = CachedAlertEntity(
+                alertKey = "${snap.profileId}_OUTDOOR_${System.currentTimeMillis() / 900000}",
+                profileId = snap.profileId,
+                alertType = if (primaryInc != null) "INCIDENT" else "LIVE_CONGESTION",
+                grade = snap.grade.name,
+                deltaMin = snap.deltaMin,
+                recommendedRouteType = snap.recommendedRouteType,
+                recommendedLeaveAt = snap.recommendedLeaveAt,
+                messageOneLine = snap.summaryOneLine,
+                incidentTitle = primaryInc?.title,
+                incidentLocation = primaryInc?.locationText,
+                incidentLat = primaryInc?.lat,
+                incidentLng = primaryInc?.lng,
+                evaluatedAt = currentIso(),
+            )
+            TrafficDatabase.get(context).alertDao().upsert(alertEntity)
+            prefs.recordAlertSent(snap.grade)
+            TrafficNotifier.show(context, snap.grade, snap.deltaMin, snap.recommendedLeaveAt, snap.summaryOneLine)
+        }
+    }
+
+    private fun fetchItsLive(itsKey: String): Triple<List<LiveItsLink>, List<LiveItsIncident>, Boolean> {
+        val encodedKey = Uri.encode(itsKey.trim())
+        val links = mutableListOf<LiveItsLink>()
+        val incidents = mutableListOf<LiveItsIncident>()
+        var ok = false
+
+        runCatching {
+            val url = "https://openapi.its.go.kr:9443/trafficInfo?apiKey=$encodedKey&type=all&$DAEGU_BBOX&getType=json"
+            val json = httpGetJson(url)
+            val items = extractItems(json)
+            for (i in 0 until items.length()) {
+                val it = items.optJSONObject(i) ?: continue
+                val spd = it.optString("speed", it.optString("spd", "")).toDoubleOrNull() ?: continue
+                val tSec = it.optString("travelTime", "60").toDoubleOrNull() ?: 60.0
+                val road = it.optString("roadName", "")
+                if (spd > 0) links.add(LiveItsLink(road, spd, tSec))
+            }
+            if (links.isNotEmpty()) ok = true
+        }
+
+        runCatching {
+            val url = "https://openapi.its.go.kr:9443/eventInfo?apiKey=$encodedKey&type=all&eventType=all&$DAEGU_BBOX&getType=json"
+            val json = httpGetJson(url)
+            val items = extractItems(json)
+            for (i in 0 until items.length()) {
+                val it = items.optJSONObject(i) ?: continue
+                val evType = it.optString("eventType", "돌발")
+                val detail = it.optString("eventDetailType", "")
+                val msg = it.optString("message", it.optString("eventDetailMsg", "")).ifBlank { "$evType $detail".trim() }
+                val road = it.optString("roadName", "").ifBlank { msg.take(18) }
+                val lng = it.optString("coordX", "").toDoubleOrNull()
+                val lat = it.optString("coordY", "").toDoubleOrNull()
+                val full = msg.contains("통제") || evType.contains("통제")
+                incidents.add(LiveItsIncident(msg, evType, road, lat, lng, full))
+            }
+            ok = true
+        }
+
+        return Triple(links, incidents, ok)
+    }
+
+    private data class GoogleDirSummary(
+        val wpsA: List<WaypointLatLng>,
+        val wpsB: List<WaypointLatLng>,
+        val estMin: Int,
+        val altMin: Int?,
+        val deltaMin: Int,
+        val roadSummary: String,
+    )
+
+    private fun queryGoogleDirections(origin: DaeguHub, dest: DaeguHub, apiKey: String): GoogleDirSummary? {
+        val url = "https://maps.googleapis.com/maps/api/directions/json" +
+            "?origin=${origin.lat},${origin.lng}" +
+            "&destination=${dest.lat},${dest.lng}" +
+            "&departure_time=now&traffic_model=best_guess&alternatives=true&language=ko&region=kr" +
+            "&key=${Uri.encode(apiKey.trim())}"
+        val json = httpGetJson(url)
+        if (json.optString("status") != "OK") return null
+        val routes = json.optJSONArray("routes") ?: return null
+        if (routes.length() == 0) return null
+
+        val primary = routes.getJSONObject(0)
+        val leg = primary.optJSONArray("legs")?.optJSONObject(0) ?: return null
+        val baseSec = leg.optJSONObject("duration")?.optInt("value", 1200) ?: 1200
+        val trafficSec = leg.optJSONObject("duration_in_traffic")?.optInt("value", baseSec) ?: baseSec
+        val estMin = max(1, (trafficSec / 60.0).roundToInt())
+        val baseMin = max(1, (baseSec / 60.0).roundToInt())
+        val deltaMin = max(0, estMin - baseMin)
+        val wpsA = decodePolyline(primary.optJSONObject("overview_polyline")?.optString("points").orEmpty())
+        val roadSummary = primary.optString("summary", dest.label).ifBlank { dest.label }
+
+        var altMin: Int? = null
+        var wpsB: List<WaypointLatLng> = emptyList()
+        if (routes.length() > 1) {
+            val alt = routes.getJSONObject(1)
+            val altLeg = alt.optJSONArray("legs")?.optJSONObject(0)
+            val altSec = altLeg?.optJSONObject("duration_in_traffic")?.optInt("value")
+                ?: altLeg?.optJSONObject("duration")?.optInt("value")
+            if (altSec != null) altMin = max(1, (altSec / 60.0).roundToInt())
+            wpsB = decodePolyline(alt.optJSONObject("overview_polyline")?.optString("points").orEmpty())
+        }
+        return GoogleDirSummary(wpsA, wpsB, estMin, altMin, deltaMin, roadSummary)
+    }
+
+    private fun extractItems(json: JSONObject): JSONArray {
+        val body = json.optJSONObject("body")
+            ?: json.optJSONObject("response")?.optJSONObject("body")
+            ?: return JSONArray()
+        val items = body.opt("items")
+        return when (items) {
+            is JSONArray -> items
+            is JSONObject -> items.optJSONArray("item") ?: JSONArray()
+            else -> JSONArray()
+        }
+    }
+
+    private fun httpGetJson(urlStr: String): JSONObject {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8000
+            readTimeout = 10000
+            setRequestProperty("Accept", "application/json")
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: "{}"
+            if (code !in 200..299) throw IllegalStateException("HTTP_$code")
+            JSONObject(text)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun decodePolyline(encoded: String): List<WaypointLatLng> {
+        if (encoded.isBlank()) return emptyList()
+        val pts = mutableListOf<WaypointLatLng>()
+        var index = 0
+        var lat = 0
+        var lng = 0
+        while (index < encoded.length) {
+            var b: Int
+            var shift = 0
+            var result = 0
+            do {
+                b = encoded[index++].code - 63
+                result = result or ((b and 0x1f) shl shift)
+                shift += 5
+            } while (b >= 0x20 && index < encoded.length)
+            val dLat = if ((result and 1) != 0) (result shr 1).inv() else (result shr 1)
+            lat += dLat
+
+            shift = 0
+            result = 0
+            while (index < encoded.length) {
+                b = encoded[index++].code - 63
+                result = result or ((b and 0x1f) shl shift)
+                shift += 5
+                if (b < 0x20) break
+            }
+            val dLng = if ((result and 1) != 0) (result shr 1).inv() else (result shr 1)
+            lng += dLng
+            pts.add(WaypointLatLng(lat / 1e5, lng / 1e5))
+        }
+        if (pts.size <= 40) return pts
+        val step = max(1, pts.size / 40)
+        return pts.filterIndexed { idx, _ -> idx == 0 || idx == pts.lastIndex || idx % step == 0 }
+    }
+
+    private fun haversineKm(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
+        val r = 6371.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLng = Math.toRadians(lng2 - lng1)
+        val a = sin(dLat / 2) * sin(dLat / 2) +
+            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLng / 2) * sin(dLng / 2)
+        return r * 2.0 * atan2(sqrt(a), sqrt(max(0.0, 1.0 - a)))
+    }
+
+    private fun isNearSegment(
+        pLat: Double,
+        pLng: Double,
+        aLat: Double,
+        aLng: Double,
+        bLat: Double,
+        bLng: Double,
+        thresholdKm: Double,
+    ): Boolean {
+        val midLat = (aLat + bLat) / 2.0
+        val midLng = (aLng + bLng) / 2.0
+        return min(
+            min(haversineKm(pLat, pLng, aLat, aLng), haversineKm(pLat, pLng, bLat, bLng)),
+            haversineKm(pLat, pLng, midLat, midLng),
+        ) <= thresholdKm
+    }
+
+    private fun currentHm(): String =
+        SimpleDateFormat("HH:mm", Locale.KOREA).format(Calendar.getInstance().time)
+
+    private fun currentIso(): String =
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Calendar.getInstance().time)
+}

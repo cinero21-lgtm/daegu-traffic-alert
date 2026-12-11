@@ -11,6 +11,7 @@ import com.daegu.trafficalert.widget.TrafficGlanceWidget
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -257,13 +258,19 @@ class TrafficApiClient(
 }
 
 /**
- * 로컬 DataStore/Room 캐시와 서버 REST API 동기화를 통합 관리한다.
+ * 로컬 DataStore/Room 캐시 + 실외 독립 ITS/Google 수집 + 선택적 원격 서버 동기화를 통합 관리한다.
+ * 집 밖(LTE/5G)에서 Mac/로컬 서버 연결이 없어도 StandaloneTrafficEngine으로 즉시 동작한다.
  */
 class ProfileSyncRepository(
     private val context: Context,
     private val prefs: TrafficPreferencesStore = TrafficPreferencesStore(context),
     private val api: TrafficApiClient = TrafficApiClient(),
 ) {
+    private suspend fun activeRemoteClient(): TrafficApiClient? {
+        val url = prefs.customServerUrlFlow.first().trim()
+        return if (url.isNotBlank()) TrafficApiClient(url) else null
+    }
+
     suspend fun getSafeFcmToken(): String {
         if (FirebaseApp.getApps(context).isEmpty()) return ""
         return runCatching { FirebaseMessaging.getInstance().token.await() }.getOrDefault("")
@@ -275,19 +282,51 @@ class ProfileSyncRepository(
         originLat: Double? = null,
         originLng: Double? = null,
     ): Result<ActiveNavigationSession> {
-        val result = api.startImmediateNavigation(originText, destinationText, originLat, originLng)
-        result.onSuccess { session ->
-            prefs.saveSnapshot(session.dashboard)
-            runCatching { TrafficGlanceWidget().updateAll(context) }
+        val remote = activeRemoteClient()
+        if (remote != null) {
+            val remoteRes = remote.startImmediateNavigation(originText, destinationText, originLat, originLng)
+            if (remoteRes.isSuccess) {
+                remoteRes.getOrNull()?.let { session ->
+                    prefs.saveSnapshot(session.dashboard)
+                    runCatching { TrafficGlanceWidget().updateAll(context) }
+                    CommuteMonitorWorker.schedule(context)
+                }
+                return remoteRes
+            }
         }
-        return result
+
+        val itsKey = prefs.itsApiKeyFlow.first()
+        val googleKey = prefs.googleMapsKeyFlow.first()
+        val localRes = StandaloneTrafficEngine.startOutdoorImmediateDrive(
+            context = context,
+            originText = originText,
+            destinationText = destinationText,
+            originLat = originLat,
+            originLng = originLng,
+            itsApiKey = itsKey,
+            googleMapsKey = googleKey,
+        )
+        localRes.onSuccess {
+            runCatching { TrafficGlanceWidget().updateAll(context) }
+            CommuteMonitorWorker.schedule(context)
+        }
+        return localRes
     }
 
     suspend fun stopNavigation(profileId: String) {
-        api.stopNavigation(profileId)
+        activeRemoteClient()?.stopNavigation(profileId)
+        val saved = prefs.getSavedProfile()
+        if (saved != null) {
+            prefs.saveProfile(saved.copy(activeNavigation = false, watchMode = "PAUSED"))
+        }
+        val cur = prefs.snapshotFlow.first()
+        if (cur != null) {
+            prefs.saveSnapshot(cur.copy(activeNavigation = false, watchMode = "PAUSED"))
+        }
     }
 
     suspend fun saveAndSyncProfile(profile: CommuteProfile): Boolean {
+        prefs.saveProfile(profile)
         val initialSnapshot = RouteDashboardSnapshot(
             profileId = profile.profileId,
             grade = TrafficGrade.NORMAL,
@@ -296,7 +335,7 @@ class ProfileSyncRepository(
             routeBEstimatedMin = null,
             recommendedRouteType = "PRIMARY_A",
             recommendedLeaveAt = if (profile.watchMode == "IMMEDIATE") "지금 출발" else profile.departureTime,
-            summaryOneLine = "${profile.displayArea} 등록 완료 — 서버 동기화 중",
+            summaryOneLine = "${profile.displayArea} 등록 완료 — 실시간 교통 수집 중",
             apiStatus = "OK",
             freshnessMin = 0,
             updatedAtLabel = "방금",
@@ -304,31 +343,75 @@ class ProfileSyncRepository(
             activeNavigation = profile.activeNavigation,
         )
         prefs.saveSnapshot(initialSnapshot)
-        val token = getSafeFcmToken()
-        if (token.isNotBlank()) {
-            api.registerSamsungDevice(deviceToken = token)
+
+        val remote = activeRemoteClient()
+        var synced = false
+        if (remote != null) {
+            val token = getSafeFcmToken()
+            if (token.isNotBlank()) {
+                remote.registerSamsungDevice(deviceToken = token)
+            }
+            synced = remote.syncProfile(profile, token).isSuccess
         }
-        val synced = api.syncProfile(profile, token).isSuccess
         if (synced) {
             refreshDashboard(profile.profileId)
+        } else {
+            val itsKey = prefs.itsApiKeyFlow.first()
+            val googleKey = prefs.googleMapsKeyFlow.first()
+            StandaloneTrafficEngine.evaluateProfileLive(
+                context = context,
+                profile = profile,
+                itsApiKey = itsKey,
+                googleMapsKey = googleKey,
+                fireAlertIfNeeded = true,
+            )
+            synced = true
         }
+        CommuteMonitorWorker.schedule(context)
         runCatching { TrafficGlanceWidget().updateAll(context) }
         return synced
     }
 
     suspend fun refreshDashboard(profileId: String): Boolean {
-        val fetched = api.fetchDashboard(profileId).getOrNull() ?: return false
-        prefs.saveSnapshot(fetched)
+        val remote = activeRemoteClient()
+        if (remote != null) {
+            val fetched = remote.fetchDashboard(profileId).getOrNull()
+            if (fetched != null) {
+                prefs.saveSnapshot(fetched)
+                runCatching { TrafficGlanceWidget().updateAll(context) }
+                return true
+            }
+        }
+        val profile = prefs.getSavedProfile() ?: CommuteProfile(
+            profileId = profileId,
+            label = "대구 실시간 경로",
+            displayArea = "수성구(범어동) → 대구 북구",
+            activeDays = listOf(1, 2, 3, 4, 5, 6, 7),
+            departureTime = "07:40",
+            targetArrivalTime = "08:25",
+            baselineDurationMin = 30,
+            watchMode = "IMMEDIATE",
+            activeNavigation = true,
+        )
+        val itsKey = prefs.itsApiKeyFlow.first()
+        val googleKey = prefs.googleMapsKeyFlow.first()
+        StandaloneTrafficEngine.evaluateProfileLive(
+            context = context,
+            profile = profile,
+            itsApiKey = itsKey,
+            googleMapsKey = googleKey,
+            fireAlertIfNeeded = true,
+        )
         runCatching { TrafficGlanceWidget().updateAll(context) }
         return true
     }
 
     suspend fun syncNewToken(profileId: String, token: String) {
-        api.updateFcmToken(profileId, token)
+        activeRemoteClient()?.updateFcmToken(profileId, token)
     }
 
     suspend fun deleteAll(profileId: String) {
-        api.deleteProfile(profileId)
+        activeRemoteClient()?.deleteProfile(profileId)
         prefs.clearAll()
         TrafficDatabase.get(context).alertDao().clearAll()
         runCatching { TrafficGlanceWidget().updateAll(context) }

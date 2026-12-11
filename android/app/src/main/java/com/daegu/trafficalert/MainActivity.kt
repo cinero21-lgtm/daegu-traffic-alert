@@ -1,7 +1,10 @@
 package com.daegu.trafficalert
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -58,6 +61,9 @@ class MainActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 val snapshot by prefs.snapshotFlow.collectAsState(initial = null)
                 val drivingMode by prefs.drivingModeFlow.collectAsState(initial = false)
+                val itsKey by prefs.itsApiKeyFlow.collectAsState(initial = "")
+                val googleKey by prefs.googleMapsKeyFlow.collectAsState(initial = "")
+                val serverUrl by prefs.customServerUrlFlow.collectAsState(initial = "")
                 val alerts by alertDao.observeRecentAlerts().collectAsState(initial = emptyList())
                 var splashDone by rememberSaveable { mutableStateOf(false) }
                 var screen by remember { mutableStateOf<AppScreen>(AppScreen.Dashboard) }
@@ -80,14 +86,20 @@ class MainActivity : ComponentActivity() {
                         onStartImmediateDrive = { origin, dest ->
                             navBusy = true
                             navError = null
+                            val gpsCoords = readLastKnownGps()
                             scope.launch {
-                                val res = syncRepo.startImmediateNavigation(origin, dest)
+                                val res = syncRepo.startImmediateNavigation(
+                                    originText = origin,
+                                    destinationText = dest,
+                                    originLat = gpsCoords?.first,
+                                    originLng = gpsCoords?.second,
+                                )
                                 navBusy = false
                                 res.onSuccess { session ->
                                     activeNav = session
                                     screen = AppScreen.Map
                                 }.onFailure { err ->
-                                    navError = err.message ?: "서버 연결 확인 필요"
+                                    navError = err.message ?: "연결 확인 필요"
                                     screen = AppScreen.Map
                                 }
                             }
@@ -134,6 +146,14 @@ class MainActivity : ComponentActivity() {
                     )
                     AppScreen.Setup -> ProfileSetupScreen(
                         initial = null,
+                        hasItsKey = itsKey.isNotBlank(),
+                        hasGoogleMapsKey = googleKey.isNotBlank(),
+                        initialServerUrl = serverUrl,
+                        onSaveOutdoorConfig = { newIts, newGoogle, newUrl ->
+                            scope.launch {
+                                prefs.saveOutdoorConfig(newIts, newGoogle, newUrl)
+                            }
+                        },
                         onSave = { profile ->
                             askNotificationPermission()
                             scope.launch {
@@ -168,5 +188,18 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             requestNotificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun readLastKnownGps(): Pair<Double, Double>? {
+        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!fine && !coarse) return null
+        val manager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        val loc = runCatching {
+            manager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                ?: manager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+        }.getOrNull() ?: return null
+        return loc.latitude to loc.longitude
     }
 }

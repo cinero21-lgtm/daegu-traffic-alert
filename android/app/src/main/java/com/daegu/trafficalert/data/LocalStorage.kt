@@ -15,10 +15,15 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import com.daegu.trafficalert.BuildConfig
+import com.daegu.trafficalert.domain.CommuteProfile
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.trafficDataStore by preferencesDataStore(name = "daegu_traffic_prefs")
 
@@ -91,6 +96,14 @@ class TrafficPreferencesStore(private val context: Context) {
         val UPDATED_AT_LABEL = stringPreferencesKey("updated_at_label")
         val QUIET_MODE = booleanPreferencesKey("quiet_mode")
         val DRIVING_MODE = booleanPreferencesKey("driving_mode")
+        val WATCH_MODE = stringPreferencesKey("watch_mode")
+        val ACTIVE_NAVIGATION = booleanPreferencesKey("active_navigation")
+        val ITS_API_KEY = stringPreferencesKey("its_api_key")
+        val GOOGLE_MAPS_API_KEY = stringPreferencesKey("google_maps_api_key")
+        val CUSTOM_SERVER_URL = stringPreferencesKey("custom_server_url")
+        val SAVED_PROFILE_JSON = stringPreferencesKey("saved_profile_json")
+        val LAST_ALERT_SENT_AT_MS = stringPreferencesKey("last_alert_sent_at_ms")
+        val LAST_ALERT_GRADE = stringPreferencesKey("last_alert_grade")
     }
 
     val snapshotFlow: Flow<RouteDashboardSnapshot?> = context.trafficDataStore.data.map { prefs ->
@@ -107,11 +120,22 @@ class TrafficPreferencesStore(private val context: Context) {
             apiStatus = prefs[Keys.API_STATUS] ?: "OK",
             freshnessMin = prefs[Keys.FRESHNESS_MIN] ?: 0,
             updatedAtLabel = prefs[Keys.UPDATED_AT_LABEL] ?: "--:--",
+            watchMode = prefs[Keys.WATCH_MODE] ?: "SCHEDULED",
+            activeNavigation = prefs[Keys.ACTIVE_NAVIGATION] ?: false,
         )
     }
 
     val quietModeFlow: Flow<Boolean> = context.trafficDataStore.data.map { it[Keys.QUIET_MODE] ?: false }
     val drivingModeFlow: Flow<Boolean> = context.trafficDataStore.data.map { it[Keys.DRIVING_MODE] ?: false }
+    val itsApiKeyFlow: Flow<String> = context.trafficDataStore.data.map {
+        it[Keys.ITS_API_KEY]?.ifBlank { null } ?: BuildConfig.DEFAULT_ITS_API_KEY
+    }
+    val googleMapsKeyFlow: Flow<String> = context.trafficDataStore.data.map {
+        it[Keys.GOOGLE_MAPS_API_KEY]?.ifBlank { null } ?: BuildConfig.DEFAULT_GOOGLE_MAPS_API_KEY
+    }
+    val customServerUrlFlow: Flow<String> = context.trafficDataStore.data.map {
+        it[Keys.CUSTOM_SERVER_URL]?.ifBlank { null } ?: BuildConfig.BACKEND_BASE_URL
+    }
 
     suspend fun saveSnapshot(snapshot: RouteDashboardSnapshot) {
         context.trafficDataStore.edit { prefs ->
@@ -131,6 +155,76 @@ class TrafficPreferencesStore(private val context: Context) {
             prefs[Keys.API_STATUS] = snapshot.apiStatus
             prefs[Keys.FRESHNESS_MIN] = snapshot.freshnessMin
             prefs[Keys.UPDATED_AT_LABEL] = snapshot.updatedAtLabel
+            prefs[Keys.WATCH_MODE] = snapshot.watchMode
+            prefs[Keys.ACTIVE_NAVIGATION] = snapshot.activeNavigation
+        }
+    }
+
+    suspend fun saveOutdoorConfig(itsKey: String?, googleMapsKey: String?, serverUrl: String?) {
+        context.trafficDataStore.edit { prefs ->
+            if (!itsKey.isNullOrBlank()) prefs[Keys.ITS_API_KEY] = itsKey.trim()
+            if (!googleMapsKey.isNullOrBlank()) prefs[Keys.GOOGLE_MAPS_API_KEY] = googleMapsKey.trim()
+            if (serverUrl != null) prefs[Keys.CUSTOM_SERVER_URL] = serverUrl.trim().trimEnd('/')
+        }
+    }
+
+    suspend fun saveProfile(profile: CommuteProfile) {
+        val obj = JSONObject().apply {
+            put("profileId", profile.profileId)
+            put("label", profile.label)
+            put("displayArea", profile.displayArea)
+            put("activeDays", JSONArray(profile.activeDays))
+            put("departureTime", profile.departureTime)
+            put("targetArrivalTime", profile.targetArrivalTime)
+            put("baselineDurationMin", profile.baselineDurationMin)
+            put("alertThresholdMin", profile.alertThresholdMin)
+            put("bufferMin", profile.bufferMin)
+            put("quietModeEnabled", profile.quietModeEnabled)
+            put("holidayPause", profile.holidayPause)
+            put("watchMode", profile.watchMode)
+            put("activeNavigation", profile.activeNavigation)
+        }
+        context.trafficDataStore.edit { it[Keys.SAVED_PROFILE_JSON] = obj.toString() }
+    }
+
+    suspend fun getSavedProfile(): CommuteProfile? {
+        val raw = context.trafficDataStore.data.first()[Keys.SAVED_PROFILE_JSON] ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            val daysArr = obj.optJSONArray("activeDays") ?: JSONArray()
+            val days = buildList {
+                for (i in 0 until daysArr.length()) add(daysArr.optInt(i))
+            }.ifEmpty { listOf(1, 2, 3, 4, 5, 6, 7) }
+            CommuteProfile(
+                profileId = obj.optString("profileId", "p_default"),
+                label = obj.optString("label", "대구 경로"),
+                displayArea = obj.optString("displayArea", "수성구(범어동) → 대구 북구"),
+                activeDays = days,
+                departureTime = obj.optString("departureTime", "07:40"),
+                targetArrivalTime = obj.optString("targetArrivalTime", "08:25"),
+                baselineDurationMin = obj.optInt("baselineDurationMin", 35),
+                alertThresholdMin = obj.optInt("alertThresholdMin", 5),
+                bufferMin = obj.optInt("bufferMin", 5),
+                quietModeEnabled = obj.optBoolean("quietModeEnabled", false),
+                holidayPause = obj.optBoolean("holidayPause", false),
+                watchMode = obj.optString("watchMode", "SCHEDULED"),
+                activeNavigation = obj.optBoolean("activeNavigation", false),
+            )
+        }.getOrNull()
+    }
+
+    suspend fun shouldTriggerAlert(grade: TrafficGrade, cooldownMin: Int = 15): Boolean {
+        val prefs = context.trafficDataStore.data.first()
+        val lastMs = prefs[Keys.LAST_ALERT_SENT_AT_MS]?.toLongOrNull() ?: 0L
+        val lastRank = TrafficGrade.fromRaw(prefs[Keys.LAST_ALERT_GRADE]).rank
+        val elapsedMin = (System.currentTimeMillis() - lastMs) / 60000L
+        return grade.rank >= TrafficGrade.CAUTION.rank && (grade.rank > lastRank || elapsedMin >= cooldownMin)
+    }
+
+    suspend fun recordAlertSent(grade: TrafficGrade) {
+        context.trafficDataStore.edit {
+            it[Keys.LAST_ALERT_SENT_AT_MS] = System.currentTimeMillis().toString()
+            it[Keys.LAST_ALERT_GRADE] = grade.name
         }
     }
 

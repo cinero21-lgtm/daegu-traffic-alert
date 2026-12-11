@@ -231,7 +231,7 @@ private fun QuickNavMiniBar(
     onStartImmediateDrive: (String, String) -> Unit,
     onOpenScheduleSetup: () -> Unit,
 ) {
-    var originText by remember { mutableStateOf("범어동") }
+    var originText by remember { mutableStateOf("내 위치") }
     var destText by remember { mutableStateOf("") }
     val quickChips = listOf("엑스코", "동대구역", "성서공단", "칠곡", "수성못")
 
@@ -291,7 +291,7 @@ private fun QuickNavMiniBar(
                             .border(1.dp, T800Colors.BorderMetal, RectangleShape)
                             .clickable {
                                 destText = chip
-                                if (!busy) onStartImmediateDrive(originText.ifBlank { "범어동" }, chip)
+                                if (!busy) onStartImmediateDrive(originText.ifBlank { "내 위치" }, chip)
                             }
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                     )
@@ -301,7 +301,7 @@ private fun QuickNavMiniBar(
             Button(
                 onClick = {
                     val target = destText.ifBlank { "북구" }
-                    onStartImmediateDrive(originText.ifBlank { "범어동" }, target)
+                    onStartImmediateDrive(originText.ifBlank { "내 위치" }, target)
                 },
                 enabled = !busy,
                 modifier = Modifier.fillMaxWidth(),

@@ -123,7 +123,7 @@ class TrafficFcmService : FirebaseMessagingService() {
             TrafficGlanceWidget().updateAll(applicationContext)
         }
 
-        showNotification(grade, deltaMin, recommendedLeaveAt, messageOneLine)
+        TrafficNotifier.show(this, grade, deltaMin, recommendedLeaveAt, messageOneLine)
     }
 
     override fun onNewToken(token: String) {
@@ -135,38 +135,43 @@ class TrafficFcmService : FirebaseMessagingService() {
             ProfileSyncRepository(applicationContext).syncNewToken(profileId, token)
         }
     }
+}
 
-    private fun showNotification(
+object TrafficNotifier {
+    fun show(
+        context: Context,
         grade: TrafficGrade,
         deltaMin: Int,
         recommendedLeaveAt: String,
         messageOneLine: String,
     ) {
+        TrafficNotificationChannels.ensureCreated(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             return
         }
 
-        val tapIntent = Intent(this, MainActivity::class.java).apply {
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val pendingIntent = PendingIntent.getActivity(
-            this,
+            context,
             0,
             tapIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val whenTag = if (recommendedLeaveAt == "지금 출발") "실시간 주행" else "${recommendedLeaveAt} 출발"
         val title = when (grade) {
-            TrafficGrade.NORMAL -> "[정상] 정시 출발 ($recommendedLeaveAt)"
-            TrafficGrade.CAUTION -> "[주의] +${deltaMin}분 지연 · ${recommendedLeaveAt} 출발"
-            TrafficGrade.WARNING -> "[경고] +${deltaMin}분 지연 · ${recommendedLeaveAt} 출발"
-            TrafficGrade.DANGER -> "[위험] +${deltaMin}분 지연/통제 · ${recommendedLeaveAt} 출발"
+            TrafficGrade.NORMAL -> "[정상] 정시 출발 ($whenTag)"
+            TrafficGrade.CAUTION -> "[주의] +${deltaMin}분 지연 · $whenTag"
+            TrafficGrade.WARNING -> "[경고] +${deltaMin}분 지연 · $whenTag"
+            TrafficGrade.DANGER -> "[위험] +${deltaMin}분 지연/통제 · $whenTag"
         }
 
-        val notification = NotificationCompat.Builder(this, grade.channelId)
+        val notification = NotificationCompat.Builder(context, grade.channelId)
             .setSmallIcon(R.drawable.widget_skull_mini)
             .setContentTitle(title)
             .setContentText(messageOneLine)
@@ -179,6 +184,6 @@ class TrafficFcmService : FirebaseMessagingService() {
             .setAutoCancel(true)
             .build()
 
-        NotificationManagerCompat.from(this).notify(grade.rank * 100 + 1, notification)
+        NotificationManagerCompat.from(context).notify(grade.rank * 100 + 1, notification)
     }
 }

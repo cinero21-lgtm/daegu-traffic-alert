@@ -1,0 +1,87 @@
+package com.daegu.trafficalert.data
+
+import android.content.Context
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.daegu.trafficalert.domain.CommuteProfile
+import com.daegu.trafficalert.domain.DepartureCalculator
+import kotlinx.coroutines.flow.first
+import java.util.Calendar
+import java.util.concurrent.TimeUnit
+
+/**
+ * 집 밖(LTE/5G)에서도 백그라운드에서 주기적으로 대구 실시간 교통을 조회하고
+ * 정체/돌발 시 삼성폰 상태바 알림을 띄워주는 WorkManager 워커.
+ */
+class CommuteMonitorWorker(
+    appContext: Context,
+    params: WorkerParameters,
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        val prefs = TrafficPreferencesStore(applicationContext)
+        val profile = prefs.getSavedProfile() ?: return Result.success()
+
+        if (!isWithinWatchWindow(profile)) {
+            return Result.success()
+        }
+
+        val itsKey = prefs.itsApiKeyFlow.first()
+        val googleKey = prefs.googleMapsKeyFlow.first()
+        val serverUrl = prefs.customServerUrlFlow.first()
+
+        // 원격 서버 주소가 설정돼 있으면 먼저 시도, 아니면 독립 ITS/Google 수집 실행
+        if (serverUrl.isNotBlank()) {
+            val remoteOk = TrafficApiClient(serverUrl).fetchDashboard(profile.profileId).getOrNull()
+            if (remoteOk != null) {
+                prefs.saveSnapshot(remoteOk)
+                return Result.success()
+            }
+        }
+
+        StandaloneTrafficEngine.evaluateProfileLive(
+            context = applicationContext,
+            profile = profile,
+            itsApiKey = itsKey,
+            googleMapsKey = googleKey,
+            fireAlertIfNeeded = true,
+        )
+        return Result.success()
+    }
+
+    private fun isWithinWatchWindow(profile: CommuteProfile): Boolean {
+        if (profile.watchMode == "IMMEDIATE" || profile.activeNavigation) return true
+        val cal = Calendar.getInstance()
+        val javaDay = cal.get(Calendar.DAY_OF_WEEK) // Sun=1..Sat=7
+        val isoDay = if (javaDay == Calendar.SUNDAY) 7 else javaDay - 1
+        if (!profile.activeDays.contains(isoDay)) return false
+
+        val depMin = DepartureCalculator.parseHmToMinutes(profile.departureTime)
+        val curMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val diff = depMin - curMin
+        return diff <= 90 && diff >= -15
+    }
+
+    companion object {
+        private const val WORK_NAME = "daegu_outdoor_commute_monitor"
+
+        fun schedule(context: Context) {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val req = PeriodicWorkRequestBuilder<CommuteMonitorWorker>(15, TimeUnit.MINUTES)
+                .setConstraints(constraints)
+                .build()
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                WORK_NAME,
+                ExistingPeriodicWorkPolicy.UPDATE,
+                req,
+            )
+        }
+    }
+}

@@ -40,6 +40,10 @@ import java.util.Calendar
 @Composable
 fun ProfileSetupScreen(
     initial: CommuteProfile?,
+    hasItsKey: Boolean = false,
+    hasGoogleMapsKey: Boolean = false,
+    initialServerUrl: String = "",
+    onSaveOutdoorConfig: (String, String, String) -> Unit = { _, _, _ -> },
     onSave: (CommuteProfile) -> Unit,
     onDeleteAllData: () -> Unit,
     onBack: () -> Unit,
@@ -51,6 +55,10 @@ fun ProfileSetupScreen(
     var thresholdMin by remember { mutableStateOf((initial?.alertThresholdMin ?: 5).toString()) }
     var activeDays by remember { mutableStateOf(initial?.activeDays ?: listOf(1, 2, 3, 4, 5, 6, 7)) }
     var quietMode by remember { mutableStateOf(initial?.quietModeEnabled ?: false) }
+    var itsKeyInput by remember { mutableStateOf("") }
+    var googleKeyInput by remember { mutableStateOf("") }
+    var serverUrlInput by remember { mutableStateOf(initialServerUrl) }
+    var configSavedNote by remember { mutableStateOf(false) }
 
     val baseDur = baselineMin.toIntOrNull() ?: 35
     val computedArrival = remember(departureTime, baseDur) {
@@ -272,6 +280,60 @@ fun ProfileSetupScreen(
                 color = T800Colors.BgPrimary,
                 fontWeight = FontWeight.Bold,
             )
+        }
+
+        T800HudPanel(modifier = Modifier.fillMaxWidth(), accentColor = T800Colors.BorderMetal) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "실외 단독 데이터 · API 연결 설정",
+                    color = T800Colors.HudCyan,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "현재 상태: ITS 키 ${if (hasItsKey) "[연결됨]" else "[미입력]"} · Google Maps 키 ${if (hasGoogleMapsKey) "[연결됨]" else "[선택]"}",
+                    color = if (hasItsKey) T800Colors.HudCyan else T800Colors.HudAmber,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                OutlinedTextField(
+                    value = itsKeyInput,
+                    onValueChange = { itsKeyInput = it },
+                    label = { Text("ITS 국가교통정보센터 API 키 (변경 시에만 입력)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = googleKeyInput,
+                    onValueChange = { googleKeyInput = it },
+                    label = { Text("Google Maps API 키 (선택 · 실시간 정체 직접 반영)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = serverUrlInput,
+                    onValueChange = { serverUrlInput = it },
+                    label = { Text("원격 서버 주소 (비우면 폰 단독 실외 모드 동작)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = {
+                        onSaveOutdoorConfig(itsKeyInput, googleKeyInput, serverUrlInput)
+                        configSavedNote = true
+                        itsKeyInput = ""
+                        googleKeyInput = ""
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RectangleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = T800Colors.BgPanel),
+                ) {
+                    Text(
+                        text = if (configSavedNote) "실외 API/서버 설정 저장 완료" else "실외 API/서버 설정 저장",
+                        color = T800Colors.HudCyan,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
         }
 
         Button(
