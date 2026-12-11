@@ -382,6 +382,12 @@ export function createRequestHandler({
         });
       }
 
+      if (req.method === "GET" && pathname === "/config/maps-client") {
+        return sendJson(res, 200, {
+          googleMapsApiKey: env.GOOGLE_MAPS_API_KEY || "",
+        });
+      }
+
       if (req.method === "POST" && pathname === "/config/test-live") {
         const snapshot = await runLiveCollection(env, null);
         return sendJson(res, snapshot.status === "OUTAGE" ? 400 : 200, {
@@ -400,9 +406,13 @@ export function createRequestHandler({
 
         let snap = (await store.getLastHealthySnapshot()) || (await store.getLatestSnapshot());
         const hasGraphNodes = Boolean(snap?.links?.some((l) => l.startNodeId && l.endNodeId));
-        if (!hasGraphNodes && (env.ITS_API_KEY || env.DAEGU_TRAFFIC_API_KEY)) {
-          snap = await runLiveCollection(env, snap);
-          if (snap?.links?.length) await store.saveSnapshot(snap);
+        const ageMs = snap?.fetchedAt ? Date.now() - Date.parse(snap.fetchedAt) : Infinity;
+        if ((!hasGraphNodes || ageMs > 60_000) && (env.ITS_API_KEY || env.DAEGU_TRAFFIC_API_KEY)) {
+          const freshSnap = await runLiveCollection(env, snap);
+          if (freshSnap?.links?.length || freshSnap?.incidents?.length) {
+            snap = freshSnap;
+            await store.saveSnapshot(snap);
+          }
         }
 
         const result = await findFastestCarRoute({
@@ -504,9 +514,13 @@ export function createRequestHandler({
 
         let snap = (await store.getLastHealthySnapshot()) || (await store.getLatestSnapshot());
         const hasGraphNodes = Boolean(snap?.links?.some((l) => l.startNodeId && l.endNodeId));
-        if (!hasGraphNodes && (env.ITS_API_KEY || env.DAEGU_TRAFFIC_API_KEY)) {
-          snap = await runLiveCollection(env, snap);
-          if (snap?.links?.length) await store.saveSnapshot(snap);
+        const ageMs = snap?.fetchedAt ? Date.now() - Date.parse(snap.fetchedAt) : Infinity;
+        if ((!hasGraphNodes || ageMs > 60_000) && (env.ITS_API_KEY || env.DAEGU_TRAFFIC_API_KEY)) {
+          const freshSnap = await runLiveCollection(env, snap);
+          if (freshSnap?.links?.length || freshSnap?.incidents?.length) {
+            snap = freshSnap;
+            await store.saveSnapshot(snap);
+          }
         }
 
         const originText =

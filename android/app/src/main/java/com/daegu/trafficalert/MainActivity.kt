@@ -119,6 +119,7 @@ class MainActivity : ComponentActivity() {
                         snapshot = snapshot,
                         activeNav = activeNav,
                         recentAlerts = alerts,
+                        googleMapsKey = googleKey,
                         onRefreshLive = {
                             scope.launch {
                                 val id = activeNav?.profileId ?: snapshot?.profileId ?: "p_default"

@@ -304,6 +304,7 @@ object StandaloneTrafficEngine {
             activeNavigation = profile.activeNavigation,
         )
         persistAndNotify(context, profile, snap, primaryInc, fireAlertIfNeeded)
+        val orderedIncidents = (corridorIncidents + incidents.filterNot { corridorIncidents.contains(it) }).take(15)
         return ActiveNavigationSession(
             profileId = profile.profileId,
             destinationLabel = destHub.label,
@@ -313,6 +314,7 @@ object StandaloneTrafficEngine {
             routeBWaypoints = wpsB,
             estimatedMin = estMin,
             dashboard = snap,
+            incidents = orderedIncidents,
         )
     }
 

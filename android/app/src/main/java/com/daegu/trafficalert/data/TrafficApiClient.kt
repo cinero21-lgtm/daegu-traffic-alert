@@ -32,6 +32,7 @@ data class ActiveNavigationSession(
     val routeBWaypoints: List<WaypointLatLng>,
     val estimatedMin: Int,
     val dashboard: RouteDashboardSnapshot,
+    val incidents: List<LiveItsIncident> = emptyList(),
 )
 
 class TrafficApiClient(
@@ -162,6 +163,22 @@ class TrafficApiClient(
                 val fastest = search.optJSONObject("fastest") ?: JSONObject()
                 val alt = search.optJSONObject("alternative")
                 val dashObj = json.optJSONObject("dashboard") ?: JSONObject()
+                val incArr = dashObj.optJSONArray("incidents") ?: JSONArray()
+                val parsedIncs = buildList {
+                    for (i in 0 until incArr.length()) {
+                        val inc = incArr.optJSONObject(i) ?: continue
+                        add(
+                            LiveItsIncident(
+                                title = inc.optString("title", "도로 이벤트"),
+                                category = inc.optString("category", "EVENT"),
+                                locationText = inc.optString("locationText", ""),
+                                lat = if (!inc.isNull("lat")) inc.optDouble("lat") else null,
+                                lng = if (!inc.isNull("lng")) inc.optDouble("lng") else null,
+                                isFullControl = inc.optBoolean("isFullControl", false),
+                            )
+                        )
+                    }
+                }
 
                 ActiveNavigationSession(
                     profileId = profileId,
@@ -172,6 +189,7 @@ class TrafficApiClient(
                     routeBWaypoints = parseWaypoints(alt?.optJSONArray("waypoints")),
                     estimatedMin = fastest.optInt("estimatedMin", 25),
                     dashboard = parseDashboardJson(dashObj, profileId),
+                    incidents = parsedIncs,
                 )
             }
         }

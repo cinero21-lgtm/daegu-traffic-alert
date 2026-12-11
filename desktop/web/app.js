@@ -8,6 +8,16 @@ const state = {
   selectedDays: [1, 2, 3, 4, 5, 6, 7],
   userLocation: null, // { lat, lng, speedKmh, accuracy, updatedAt }
   geoWatchId: null,
+  drivingPollTimer: null,
+  mapAnimId: null,
+  dismissedAlertIds: new Set(),
+  osmTiles: new Map(),
+  googleMapsKey: "",
+  googleMapsLoaded: false,
+  googleMapObj: null,
+  googleUserMarker: null,
+  googleRoutePoly: null,
+  googleIncidentMarkers: [],
   latestDriveAlert: null,
   presets: [],
   dashboard: null,
@@ -146,7 +156,13 @@ function switchView(viewName) {
   document.querySelectorAll(".view").forEach((el) => {
     el.classList.toggle("active", el.id === `view-${viewName}`);
   });
-  if (viewName === "map") renderMapCanvas();
+  if (viewName === "map") {
+    renderMapCanvas();
+    ensureMapBeaconAnimation();
+  } else if (state.mapAnimId != null) {
+    cancelAnimationFrame(state.mapAnimId);
+    state.mapAnimId = null;
+  }
 }
 
 function updateTelemetryBar() {
@@ -375,14 +391,222 @@ function renderLiveDriveHud() {
   }
 }
 
+function renderMapFloatingAlerts() {
+  const host = document.getElementById("map-floating-alerts");
+  if (!host) return;
+  const d = state.dashboard;
+  const cards = [];
+
+  if (state.latestDriveAlert && !state.dismissedAlertIds.has("latest_drive")) {
+    cards.push({
+      id: "latest_drive",
+      grade: state.latestDriveAlert.grade || "CAUTION",
+      tag: `실시간 경보 ${state.latestDriveAlert.time || ""}`.trim(),
+      title: state.latestDriveAlert.title || "교통 경보",
+      body: state.latestDriveAlert.message,
+    });
+  }
+
+  const matchedSet = new Set(d?.matchedIncidentIds ?? []);
+  const incidents = (d?.incidents ?? []).filter((inc) => inc.lat != null && inc.lng != null);
+  const prioritized = [
+    ...incidents.filter((inc) => matchedSet.has(inc.incidentId)),
+    ...incidents.filter((inc) => !matchedSet.has(inc.incidentId)),
+  ].slice(0, 3);
+
+  for (const inc of prioritized) {
+    const cid = `inc_${inc.incidentId || inc.title}`;
+    if (state.dismissedAlertIds.has(cid)) continue;
+    const isHit = matchedSet.has(inc.incidentId);
+    cards.push({
+      id: cid,
+      grade: inc.isFullControl ? "DANGER" : isHit ? "WARNING" : "CAUTION",
+      tag: isHit ? "내 경로 돌발 이벤트" : "대구 도로 이벤트",
+      title: inc.locationText || inc.category || "도로 이벤트",
+      body: inc.title || `${inc.category || "돌발"} 발생`,
+    });
+  }
+
+  if (cards.length === 0 && d?.summaryOneLine && d.grade !== "NORMAL" && !state.dismissedAlertIds.has("summary_warn")) {
+    cards.push({
+      id: "summary_warn",
+      grade: d.grade,
+      tag: `소통 ${gradeMeta(d.grade).label}`,
+      title: d.displayArea,
+      body: d.summaryOneLine,
+    });
+  }
+
+  host.innerHTML = cards
+    .slice(0, 3)
+    .map((c) => {
+      const cls = c.grade === "DANGER" ? "danger" : c.grade === "WARNING" ? "warning" : c.grade === "CAUTION" ? "caution" : "";
+      const meta = gradeMeta(c.grade);
+      return `
+        <div class="map-alert-card ${cls}">
+          <div class="map-alert-head">
+            <span class="mono-label ${meta.cls}">${meta.symbol} ${esc(c.tag)}</span>
+            <button class="map-alert-close" data-alert-id="${esc(c.id)}">닫기</button>
+          </div>
+          <div style="font-weight:700;font-size:13px;">${esc(c.title)}</div>
+          <div style="font-size:12.5px;color:#d6dee9;margin-top:2px;line-height:1.4;">${esc(c.body)}</div>
+        </div>
+      `;
+    })
+    .join("");
+
+  host.querySelectorAll(".map-alert-close").forEach((btn) => {
+    btn.onclick = () => {
+      state.dismissedAlertIds.add(btn.dataset.alertId);
+      renderMapFloatingAlerts();
+    };
+  });
+}
+
+function getOsmTile(z, x, y) {
+  const key = `${z}/${x}/${y}`;
+  const existing = state.osmTiles.get(key);
+  if (existing) return existing;
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  const record = { img, loaded: false };
+  img.onload = () => {
+    record.loaded = true;
+    if (state.view === "map") renderMapCanvas();
+  };
+  img.onerror = () => {
+    record.loaded = false;
+  };
+  img.src = `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+  state.osmTiles.set(key, record);
+  return record;
+}
+
+function latLngToWorld(lat, lng, zoom) {
+  const siny = Math.min(Math.max(Math.sin((lat * Math.PI) / 180), -0.9999), 0.9999);
+  const scale = 256 * (1 << zoom);
+  return {
+    wx: ((lng + 180) / 360) * scale,
+    wy: (0.5 - Math.log((1 + siny) / (1 - siny)) / (4 * Math.PI)) * scale,
+  };
+}
+
+function renderGoogleMapsIfAvailable(routeA, incidents, loc) {
+  const stage = document.getElementById("gmap-live-stage");
+  const canvas = document.getElementById("daegu-map-canvas");
+  if (!stage || !canvas) return false;
+  if (!state.googleMapsKey) {
+    stage.classList.add("hidden");
+    canvas.classList.remove("hidden");
+    return false;
+  }
+
+  stage.classList.remove("hidden");
+  canvas.classList.add("hidden");
+
+  if (!window.google?.maps) {
+    if (!state.googleMapsLoaded) {
+      state.googleMapsLoaded = true;
+      window.__daeguInitGmap = () => renderGoogleMapsIfAvailable(routeA, incidents, loc);
+      const s = document.createElement("script");
+      s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(state.googleMapsKey)}&language=ko&callback=__daeguInitGmap`;
+      s.async = true;
+      document.head.appendChild(s);
+    }
+    return true;
+  }
+
+  const centerPt = loc || routeA?.waypoints?.[0] || { lat: 35.8714, lng: 128.6014 };
+  if (!state.googleMapObj) {
+    state.googleMapObj = new google.maps.Map(stage, {
+      center: { lat: centerPt.lat, lng: centerPt.lng },
+      zoom: 13,
+      mapTypeControl: false,
+      streetViewControl: false,
+    });
+    const trafficLayer = new google.maps.TrafficLayer();
+    trafficLayer.setMap(state.googleMapObj);
+  } else {
+    state.googleMapObj.panTo({ lat: centerPt.lat, lng: centerPt.lng });
+  }
+
+  if (state.googleRoutePoly) state.googleRoutePoly.setMap(null);
+  const path = (routeA?.waypoints ?? []).map((p) => ({ lat: p.lat, lng: p.lng }));
+  if (path.length >= 2) {
+    state.googleRoutePoly = new google.maps.Polyline({
+      path,
+      strokeColor: "#00c2d1",
+      strokeWeight: 5,
+      map: state.googleMapObj,
+    });
+  }
+
+  state.googleIncidentMarkers.forEach((m) => m.setMap(null));
+  state.googleIncidentMarkers = (incidents ?? [])
+    .filter((inc) => inc.lat != null && inc.lng != null)
+    .slice(0, 12)
+    .map((inc) => new google.maps.Marker({
+      position: { lat: inc.lat, lng: inc.lng },
+      title: inc.locationText || inc.title,
+      map: state.googleMapObj,
+    }));
+
+  if (!state.googleUserMarker) {
+    state.googleUserMarker = new google.maps.Marker({
+      position: { lat: centerPt.lat, lng: centerPt.lng },
+      map: state.googleMapObj,
+      icon: {
+        path: google.maps.SymbolPath.CIRCLE,
+        scale: 10,
+        fillColor: "#00f0ff",
+        fillOpacity: 1,
+        strokeColor: "#ffffff",
+        strokeWeight: 3,
+      },
+      title: "내 실시간 위치",
+    });
+  } else {
+    state.googleUserMarker.setPosition({ lat: centerPt.lat, lng: centerPt.lng });
+  }
+  return true;
+}
+
+function ensureMapBeaconAnimation() {
+  if (state.mapAnimId != null || state.view !== "map") return;
+  const tick = () => {
+    if (state.view !== "map") {
+      state.mapAnimId = null;
+      return;
+    }
+    if (!state.googleMapsKey) {
+      renderMapCanvas();
+    }
+    state.mapAnimId = requestAnimationFrame(tick);
+  };
+  state.mapAnimId = requestAnimationFrame(tick);
+}
+
 function renderMapCanvas() {
   renderLiveDriveHud();
+  renderMapFloatingAlerts();
+
+  const d = state.dashboard;
+  const preset = currentPreset();
+  const useNavPolyline = state.direction === "NAV" && state.navResult?.fastest?.waypoints?.length >= 2;
+  const routeA = useNavPolyline ? state.navResult.fastest : (d?.routeA ?? preset.routeA);
+  const routeB = useNavPolyline ? (state.navResult.alternative ?? null) : (d?.routeB ?? preset.routeB);
+  const loc = state.userLocation || routeA?.waypoints?.[0] || { lat: 35.859, lng: 128.626, simulated: true };
+
+  if (renderGoogleMapsIfAvailable(routeA, d?.incidents ?? [], loc)) {
+    return;
+  }
+
   const canvas = document.getElementById("daegu-map-canvas");
   if (!canvas) return;
   const dpr = window.devicePixelRatio || 1;
   const rect = canvas.getBoundingClientRect();
   const w = Math.max(320, rect.width || 720);
-  const h = 440;
+  const h = 460;
   canvas.width = w * dpr;
   canvas.height = h * dpr;
 
@@ -391,42 +615,31 @@ function renderMapCanvas() {
   ctx.fillStyle = "#080b0f";
   ctx.fillRect(0, 0, w, h);
 
-  ctx.strokeStyle = "rgba(0, 194, 209, 0.10)";
-  ctx.lineWidth = 1;
-  for (let x = 0; x < w; x += 48) {
-    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
-  }
-  for (let y = 0; y < h; y += 48) {
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-  }
+  // OpenStreetMap 도로 지도 타일 렌더링 (실시간 중심 추적)
+  const zoom = 13;
+  const centerWorld = latLngToWorld(loc.lat, loc.lng, zoom);
+  const topLeftX = centerWorld.wx - w / 2;
+  const topLeftY = centerWorld.wy - h / 2;
+  const minTx = Math.floor(topLeftX / 256);
+  const maxTx = Math.floor((topLeftX + w) / 256);
+  const minTy = Math.floor(topLeftY / 256);
+  const maxTy = Math.floor((topLeftY + h) / 256);
 
-  const d = state.dashboard;
-  const preset = currentPreset();
-  const useNavPolyline = state.direction === "NAV" && state.navResult?.fastest?.waypoints?.length >= 2;
-  const routeA = useNavPolyline ? state.navResult.fastest : (d?.routeA ?? preset.routeA);
-  const routeB = useNavPolyline ? (state.navResult.alternative ?? null) : (d?.routeB ?? preset.routeB);
-
-  const allPts = [
-    ...(routeA?.waypoints ?? []),
-    ...(routeB?.waypoints ?? []),
-    ...(state.userLocation ? [state.userLocation] : []),
-  ].filter((p) => Number.isFinite(p?.lat) && Number.isFinite(p?.lng));
-
-  let minLat = 35.845, maxLat = 35.920, minLng = 128.560, maxLng = 128.650;
-  if (allPts.length >= 2) {
-    minLat = Math.min(...allPts.map((p) => p.lat));
-    maxLat = Math.max(...allPts.map((p) => p.lat));
-    minLng = Math.min(...allPts.map((p) => p.lng));
-    maxLng = Math.max(...allPts.map((p) => p.lng));
-    const latPad = Math.max(0.012, (maxLat - minLat) * 0.22);
-    const lngPad = Math.max(0.015, (maxLng - minLng) * 0.22);
-    minLat -= latPad; maxLat += latPad; minLng -= lngPad; maxLng += lngPad;
+  ctx.save();
+  ctx.filter = "brightness(0.76) contrast(1.12) saturate(0.85)";
+  for (let tx = minTx; tx <= maxTx; tx++) {
+    for (let ty = minTy; ty <= maxTy; ty++) {
+      const tile = getOsmTile(zoom, tx, ty);
+      if (tile.loaded) {
+        ctx.drawImage(tile.img, tx * 256 - topLeftX, ty * 256 - topLeftY, 256, 256);
+      }
+    }
   }
+  ctx.restore();
 
   const project = (lat, lng) => {
-    const x = ((lng - minLng) / Math.max(0.001, maxLng - minLng)) * (w - 120) + 60;
-    const y = h - (((lat - minLat) / Math.max(0.001, maxLat - minLat)) * (h - 80) + 40);
-    return { x, y };
+    const pt = latLngToWorld(lat, lng, zoom);
+    return { x: pt.wx - topLeftX, y: pt.wy - topLeftY };
   };
 
   const drawRoute = (route, color, active) => {
@@ -434,8 +647,8 @@ function renderMapCanvas() {
     if (pts.length < 2) return;
     ctx.save();
     ctx.strokeStyle = color;
-    ctx.lineWidth = active ? 5 : 2;
-    ctx.setLineDash(active ? [] : [6, 6]);
+    ctx.lineWidth = active ? 6 : 3;
+    ctx.setLineDash(active ? [] : [8, 6]);
     ctx.beginPath();
     pts.forEach((pt, idx) => {
       const p = project(pt.lat, pt.lng);
@@ -450,8 +663,8 @@ function renderMapCanvas() {
       ctx.fillStyle = color;
       ctx.fillRect(p.x - 4, p.y - 4, 8, 8);
       if (pt.name) {
-        ctx.font = "12px monospace";
-        ctx.fillStyle = "#f2f5f8";
+        ctx.font = "bold 12px sans-serif";
+        ctx.fillStyle = "#ffffff";
         ctx.fillText(pt.name, p.x + 8, p.y - 6);
       }
     });
@@ -459,52 +672,54 @@ function renderMapCanvas() {
   };
 
   const meta = gradeMeta(d?.grade ?? "NORMAL");
-  drawRoute(routeA, state.mapRoute === "PRIMARY_A" ? meta.colorVar : "#3a4352", state.mapRoute === "PRIMARY_A");
   drawRoute(routeB, state.mapRoute === "ALT_B" ? "#00c2d1" : "#2d5a63", state.mapRoute === "ALT_B");
+  drawRoute(routeA, state.mapRoute === "PRIMARY_A" ? meta.colorVar : "#3a4352", state.mapRoute === "PRIMARY_A");
 
   const matchedSet = new Set(d?.matchedIncidentIds ?? []);
   for (const inc of d?.incidents ?? []) {
     if (inc.lat == null || inc.lng == null) continue;
     const p = project(inc.lat, inc.lng);
     const isHit = matchedSet.has(inc.incidentId);
-    ctx.strokeStyle = isHit ? "#e10600" : "#8b95a5";
+    ctx.strokeStyle = isHit ? "#e10600" : "#ff9800";
     ctx.lineWidth = 2;
     ctx.strokeRect(p.x - 10, p.y - 10, 20, 20);
-    ctx.fillStyle = isHit ? "#e10600" : "#8b95a5";
-    ctx.fillRect(p.x - 3, p.y - 3, 6, 6);
+    ctx.fillStyle = isHit ? "#e10600" : "#ff9800";
+    ctx.fillRect(p.x - 4, p.y - 4, 8, 8);
     ctx.font = "bold 12px sans-serif";
     ctx.fillText(inc.locationText || inc.title, p.x + 14, p.y + 4);
   }
 
-  // 실시간 이동 중 내 위치 마커
-  if (state.userLocation) {
-    const me = project(state.userLocation.lat, state.userLocation.lng);
-    ctx.save();
-    ctx.strokeStyle = "rgba(0, 194, 209, 0.55)";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(me.x, me.y, 16, 0, Math.PI * 2);
-    ctx.stroke();
+  // 밝게 빛나는 점멸 내 위치 표시 (smooth pulse halo)
+  const me = project(loc.lat, loc.lng);
+  const pulse = (Math.sin(Date.now() / 280) + 1) / 2; // 0..1
+  const outerR = 14 + pulse * 18;
+  ctx.save();
+  const grad = ctx.createRadialGradient(me.x, me.y, 4, me.x, me.y, outerR + 10);
+  grad.addColorStop(0, "rgba(0, 245, 255, 0.95)");
+  grad.addColorStop(0.5, `rgba(0, 220, 255, ${(0.45 + pulse * 0.35).toFixed(2)})`);
+  grad.addColorStop(1, "rgba(0, 194, 209, 0)");
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(me.x, me.y, outerR + 10, 0, Math.PI * 2);
+  ctx.fill();
 
-    ctx.fillStyle = "#00c2d1";
-    ctx.beginPath();
-    ctx.arc(me.x, me.y, 7, 0, Math.PI * 2);
-    ctx.fill();
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.arc(me.x, me.y, 8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#00f0ff";
+  ctx.lineWidth = 3;
+  ctx.stroke();
 
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    ctx.font = "bold 12px sans-serif";
-    ctx.fillStyle = "#00f0ff";
-    const spdLabel = state.userLocation.speedKmh != null ? ` (${state.userLocation.speedKmh}km/h)` : "";
-    ctx.fillText(`내 위치${spdLabel}`, me.x + 14, me.y - 10);
-    ctx.restore();
-  }
+  ctx.font = "bold 13px sans-serif";
+  ctx.fillStyle = "#00f5ff";
+  const spdLabel = state.userLocation?.speedKmh != null ? ` (${state.userLocation.speedKmh}km/h)` : "";
+  ctx.fillText(`${state.userLocation ? "내 위치" : "출발 위치"}${spdLabel}`, me.x + 16, me.y - 10);
+  ctx.restore();
 
   document.getElementById("map-legend").innerHTML = `
-    <span>표시 중: <strong>${esc(routeA?.displayArea || (state.mapRoute === "PRIMARY_A" ? "주 경로(A)" : "우회(B)"))}</strong></span>
-    <span>시안 원: 내 실시간 위치 / 적색 사각: 경로 돌발 / 회색: 타 지역</span>
+    <span>운행 경로: <strong>${esc(routeA?.displayArea || (state.mapRoute === "PRIMARY_A" ? "주 경로(A)" : "우회(B)"))}</strong></span>
+    <span>점멸 발광 원: 내 위치 · 적색 사각: 도로 돌발 이벤트 · 우측 상단 카드: 실시간 알람</span>
   `;
 }
 
@@ -906,18 +1121,41 @@ function stopLocationWatch() {
   renderLiveDriveHud();
 }
 
+function stopDrivingPoll() {
+  if (state.drivingPollTimer) {
+    clearInterval(state.drivingPollTimer);
+    state.drivingPollTimer = null;
+  }
+}
+
+function startDrivingPoll() {
+  stopDrivingPoll();
+  state.drivingPollTimer = setInterval(async () => {
+    try {
+      await apiJson("/collect/live", { method: "POST" });
+    } catch {}
+    await refreshAll();
+    await drainDesktopNotifications();
+  }, 30_000);
+}
+
 async function startImmediateDrive(destOverride = null) {
   const originInput = document.getElementById("nav-origin");
   const destInput = document.getElementById("nav-dest");
+  const startBtn = document.getElementById("btn-nav-start");
   if (destOverride && destInput) destInput.value = destOverride;
   const originText = originInput?.value.trim() || "범어동";
-  const destinationText = destInput?.value.trim() || "";
-  if (!destinationText) {
-    showToast("[!] 목적지 입력", "예: 엑스코, 동대구역, 성서공단, 칠곡 등을 입력하세요.", "WARNING");
-    return;
-  }
+  const destinationText = destInput?.value.trim() || "북구";
 
+  if (startBtn) {
+    startBtn.disabled = true;
+    startBtn.textContent = "도로·이벤트 로딩 중...";
+  }
   try {
+    state.dismissedAlertIds.clear();
+    const mapsCfg = await apiJson("/config/maps-client").catch(() => ({ googleMapsApiKey: "" }));
+    state.googleMapsKey = mapsCfg.googleMapsApiKey || "";
+
     const started = await apiJson("/navigation/start", {
       method: "POST",
       body: JSON.stringify({
@@ -933,12 +1171,18 @@ async function startImmediateDrive(destOverride = null) {
     state.direction = "NAV";
     state.activeProfileId = started.profileId;
     startLocationWatch(true);
+    startDrivingPoll();
     await refreshAll();
     await drainDesktopNotifications();
     switchView("map");
-    showToast("[OK] 바로 운행 시작", `${started.search.destination.label} · 예상 ${started.search.fastest.estimatedMin}분 (지도 + 실시간 알림 활성)`);
+    showToast("[OK] 운행 모드 전환 완료", `${started.search.destination.label} · 예상 ${started.search.fastest.estimatedMin}분 (지도·위치·우측 상단 이벤트 알람 활성)`);
   } catch (err) {
     showToast("[!] 바로 운행 실패", err.message, "WARNING");
+  } finally {
+    if (startBtn) {
+      startBtn.disabled = false;
+      startBtn.textContent = state.navMode === "SCHEDULED" ? "경로 미리보기" : "바로 운행 시작";
+    }
   }
 }
 
@@ -971,6 +1215,7 @@ async function registerScheduledNav() {
 }
 
 async function stopImmediateDrive() {
+  stopDrivingPoll();
   await apiJson("/navigation/stop", { method: "POST", body: JSON.stringify({ profileId: state.activeProfileId }) });
   stopLocationWatch();
   await refreshAll();
