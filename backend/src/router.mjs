@@ -1,5 +1,6 @@
 import { DAEGU_ZONES } from "./calendarSync.mjs";
 import { formatMinToHm, parseHmToMin } from "./engine.mjs";
+import { isIncidentOnRoute } from "./geo.mjs";
 import { queryGoogleDirectionsRoute } from "./googleMapsRouter.mjs";
 
 /**
@@ -388,6 +389,7 @@ export async function findFastestCarRoute({
   incidents = [],
   googleMapsApiKey = null,
   kakaoRestKey = null,
+  useLiveOsrm = false,
   fetchFn = fetch,
 }) {
   const originResolved = resolveDaeguPlace(originText || "범어동", links);
@@ -491,6 +493,109 @@ export async function findFastestCarRoute({
   const adjFastest = buildTrafficGraph(links, incidents);
   const fastest = runMultiSourceDijkstra(adjFastest, startNodes, targetSet);
   if (!fastest) {
+    // 2.5순위: OSRM 실제 대구 도로망 경로 + 실시간 정체·돌발 보정 (Google/Kakao/ITS 키 없을 때도 실도로 경로 제공)
+    if (useLiveOsrm) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 2400);
+        const osrmUrl =
+          `https://router.project-osrm.org/route/v1/driving/` +
+          `${originPlace.lng},${originPlace.lat};${destPlace.lng},${destPlace.lat}` +
+          `?overview=full&geometries=geojson&alternatives=true&steps=true`;
+        const oRes = await fetchFn(osrmUrl, { signal: ctrl.signal });
+        clearTimeout(timer);
+        if (oRes.ok) {
+          const oData = await oRes.json();
+          if (oData?.code === "Ok" && Array.isArray(oData.routes) && oData.routes.length > 0) {
+            const sampleCoords = (coords, maxPts = 42) => {
+              if (!Array.isArray(coords) || coords.length === 0) return [];
+              if (coords.length <= maxPts) return coords.map(([lng, lat]) => ({ lat: Number(lat.toFixed(5)), lng: Number(lng.toFixed(5)) }));
+              const out = [];
+              const step = (coords.length - 1) / (maxPts - 1);
+              for (let i = 0; i < maxPts; i += 1) {
+                const [lng, lat] = coords[Math.round(i * step)];
+                out.push({ lat: Number(lat.toFixed(5)), lng: Number(lng.toFixed(5)) });
+              }
+              return out;
+            };
+            const toWaypoints = (r, label) => {
+              const wps = sampleCoords(r.geometry?.coordinates);
+              if (wps.length > 0) {
+                wps[0].name = originPlace.label;
+                wps[wps.length - 1].name = destPlace.label;
+              }
+              return wps.length >= 2 ? wps : [
+                { name: originPlace.label, lat: originPlace.lat, lng: originPlace.lng },
+                { name: destPlace.label, lat: destPlace.lat, lng: destPlace.lng },
+              ];
+            };
+            const extractRoads = (r) =>
+              Array.from(
+                new Set((r.legs ?? []).flatMap((leg) => (leg.steps ?? []).map((s) => s.name).filter(Boolean)))
+              ).slice(0, 10);
+
+            const routeA = oData.routes[0];
+            const routeB = oData.routes[1] ?? null;
+            const wpsA = toWaypoints(routeA);
+            const roadsA = extractRoads(routeA);
+            const baseMin = Math.max(5, Math.round((routeA.duration ?? 1200) / 60));
+            const incOnPath = (incidents ?? []).filter((inc) => inc.lat != null && inc.lng != null && isIncidentOnRoute(inc, { waypoints: wpsA }, 1500));
+            const delayLinks = (links ?? []).filter((l) => l.congestionLevel === "CONGESTED" || (l.speedKmh != null && l.speedKmh <= 22));
+            const roadMatchedDelays = delayLinks.filter((l) =>
+              roadsA.some((rn) => l.roadName?.includes(rn)) ||
+              (destPlace.roadHints ?? []).some((h) => l.roadName?.includes(h))
+            );
+            const extraDelayMin =
+              (incOnPath.some((i) => i.isFullControl) ? 18 : incOnPath.length * 4) +
+              Math.min(12, roadMatchedDelays.length * 3);
+            const estMin = baseMin + extraDelayMin;
+            const distanceKm = Number(((routeA.distance ?? 0) / 1000).toFixed(1));
+            const altMin = routeB ? Math.max(5, Math.round((routeB.duration ?? 1200) / 60)) : null;
+
+            return {
+              ok: true,
+              engine: "OSRM_LIVE_DAEGU_TRAFFIC",
+              googleMapsStatus: googleFallbackReason,
+              origin: originPlace,
+              destination: destPlace,
+              departureTime: depHm,
+              etaHm: formatMinToHm(depMin + estMin),
+              fastest: {
+                routeId: `nav_${originPlace.id}_${destPlace.id}_a`,
+                displayArea: `${originPlace.label} → ${destPlace.label} (실도로 최단)`,
+                estimatedMin: estMin,
+                baselineMin: baseMin,
+                deltaMin: extraDelayMin,
+                distanceKm,
+                avgSpeedKmh: Math.max(10, Math.round((distanceKm / Math.max(1, estMin)) * 60)),
+                roadSequence: roadsA.length ? roadsA : Array.from(new Set([...(originPlace.roadHints ?? []), ...(destPlace.roadHints ?? [])])).slice(0, 8),
+                linkIds: [],
+                waypoints: wpsA,
+                incidentsOnPath: incOnPath,
+              },
+              alternative: routeB
+                ? {
+                    routeId: `nav_${originPlace.id}_${destPlace.id}_b`,
+                    displayArea: `${originPlace.label} → ${destPlace.label} (우회 대안)`,
+                    estimatedMin: altMin,
+                    baselineMin: altMin,
+                    deltaMin: 0,
+                    distanceKm: Number(((routeB.distance ?? 0) / 1000).toFixed(1)),
+                    roadSequence: extractRoads(routeB),
+                    linkIds: [],
+                    waypoints: toWaypoints(routeB),
+                    incidentsOnPath: [],
+                  }
+                : null,
+              savedMinutesVsAlt: altMin != null ? Math.max(0, altMin - estMin) : 0,
+            };
+          }
+        }
+      } catch {
+        // OSRM 실패 시 기본 축 폴백으로 즉시 내려감
+      }
+    }
+
     const toRad = (deg) => (deg * Math.PI) / 180;
     const dLat = toRad(destPlace.lat - originPlace.lat);
     const dLng = toRad(destPlace.lng - originPlace.lng);

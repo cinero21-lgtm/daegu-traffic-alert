@@ -393,7 +393,11 @@ export function createRequestHandler({
       if (req.method === "GET" && pathname === "/traffic/feed") {
         const forceRefresh = url.searchParams.get("refresh") === "1";
         let snap = await store.getLatestSnapshot();
-        if (forceRefresh && (env.ITS_API_KEY || env.DAEGU_TRAFFIC_API_KEY || env.DAEGU_INCIDENT_API_KEY)) {
+        const ageMs = snap?.fetchedAt ? Date.now() - Date.parse(snap.fetchedAt) : Infinity;
+        const canCollect = Boolean(
+          env.ENABLE_DAEGU_PORTAL === "1" || env.ITS_API_KEY || env.DAEGU_TRAFFIC_API_KEY || env.DAEGU_INCIDENT_API_KEY
+        );
+        if (forceRefresh && canCollect && ageMs > 15_000) {
           const prevHealthy = await store.getLastHealthySnapshot();
           const fresh = await runLiveCollection(env, prevHealthy);
           if (fresh?.links?.length || fresh?.incidents?.length) {
@@ -434,9 +438,11 @@ export function createRequestHandler({
         }
 
         let snap = (await store.getLastHealthySnapshot()) || (await store.getLatestSnapshot());
-        const hasGraphNodes = Boolean(snap?.links?.some((l) => l.startNodeId && l.endNodeId));
         const ageMs = snap?.fetchedAt ? Date.now() - Date.parse(snap.fetchedAt) : Infinity;
-        if ((!hasGraphNodes || ageMs > 60_000) && (env.ITS_API_KEY || env.DAEGU_TRAFFIC_API_KEY)) {
+        const canCollect = Boolean(
+          env.ENABLE_DAEGU_PORTAL === "1" || env.ITS_API_KEY || env.DAEGU_TRAFFIC_API_KEY
+        );
+        if (ageMs > 60_000 && canCollect) {
           const livePromise = runLiveCollection(env, snap)
             .then(async (freshSnap) => {
               if (freshSnap?.links?.length || freshSnap?.incidents?.length) {
@@ -462,6 +468,7 @@ export function createRequestHandler({
           incidents: snap?.incidents ?? [],
           googleMapsApiKey: env.GOOGLE_MAPS_API_KEY || null,
           kakaoRestKey: env.KAKAO_REST_API_KEY || null,
+          useLiveOsrm: canCollect,
         });
         return sendJson(res, result.ok ? 200 : 400, result);
       }
@@ -552,9 +559,11 @@ export function createRequestHandler({
         }
 
         let snap = (await store.getLastHealthySnapshot()) || (await store.getLatestSnapshot());
-        const hasGraphNodes = Boolean(snap?.links?.some((l) => l.startNodeId && l.endNodeId));
         const ageMs = snap?.fetchedAt ? Date.now() - Date.parse(snap.fetchedAt) : Infinity;
-        if ((!hasGraphNodes || ageMs > 60_000) && (env.ITS_API_KEY || env.DAEGU_TRAFFIC_API_KEY)) {
+        const canCollect = Boolean(
+          env.ENABLE_DAEGU_PORTAL === "1" || env.ITS_API_KEY || env.DAEGU_TRAFFIC_API_KEY
+        );
+        if (ageMs > 60_000 && canCollect) {
           const livePromise = runLiveCollection(env, snap)
             .then(async (freshSnap) => {
               if (freshSnap?.links?.length || freshSnap?.incidents?.length) {
@@ -585,6 +594,7 @@ export function createRequestHandler({
           incidents: snap?.incidents ?? [],
           googleMapsApiKey: env.GOOGLE_MAPS_API_KEY || null,
           kakaoRestKey: env.KAKAO_REST_API_KEY || null,
+          useLiveOsrm: canCollect,
         });
         if (!searchRes.ok || !searchRes.fastest) {
           return sendJson(res, 400, searchRes);
@@ -970,16 +980,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const envFile = process.env.DAEGU_ENV_FILE || path.resolve(PROJECT_ROOT, "backend/.env");
   const calendarCachePath = path.join(dataDir, "calendar-cache.json");
   loadEnvFile(envFile, process.env);
+  process.env.ENABLE_DAEGU_PORTAL ??= "1";
 
   const store = new JsonStateStore(path.join(dataDir, "server-state.json"));
   const server = createTrafficServer({ store, env: process.env, envFilePath: envFile, calendarCachePath });
-  server.listen(port, "127.0.0.1", () => {
-    console.log(`Daegu Traffic Backend listening on http://127.0.0.1:${port}`);
-  });
 
-  // 2분 간격 자동 실시간 수집·판정·삼성폰/데스크톱 알림 감시 워커
-  setInterval(async () => {
-    if (!process.env.ITS_API_KEY && !process.env.DAEGU_TRAFFIC_API_KEY) return;
+  const runWorkerTick = async () => {
     try {
       const prevHealthy = await store.getLastHealthySnapshot();
       const snapshot = await runLiveCollection(process.env, prevHealthy);
@@ -1006,7 +1012,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         },
       });
     } catch {
-      // 일시 네트워크 장애는 다음 2분 주기에 재시도
+      // 일시 네트워크 장애는 다음 주기에 재시도
     }
-  }, 2 * 60 * 1000);
+  };
+
+  server.listen(port, "127.0.0.1", () => {
+    console.log(`Daegu Traffic Backend listening on http://127.0.0.1:${port}`);
+    // 앱 기동 직후 즉시 1회 비동기 실데이터 워밍업 (대구시 교통포털)
+    runWorkerTick();
+  });
+
+  // 2분 간격 자동 실시간 수집·판정·삼성폰/데스크톱 알림 감시 워커
+  setInterval(runWorkerTick, 2 * 60 * 1000);
 }

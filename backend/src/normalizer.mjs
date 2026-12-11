@@ -10,6 +10,7 @@ export function extractItems(payload) {
     payload?.response?.body?.items?.item ??
     payload?.response?.body?.items ??
     payload?.body?.items ??
+    payload?.result ??
     payload?.items ??
     payload?.data ??
     payload;
@@ -127,10 +128,10 @@ export function normalizeIncidents(payload, { source = "daegu_incident", fetched
 
   for (const raw of items) {
     const rawId = String(
-      pickFirst(raw, ["inciId", "incidentId", "eventId", "id", "INCI_ID", "돌발ID"])
+      pickFirst(raw, ["inciId", "incidentId", "incidentid", "eventId", "id", "INCI_ID", "돌발ID"])
     ).trim();
-    const detailType = String(pickFirst(raw, ["eventDetailType", "inciTitle", "incidentTitle", "title", "돌발제목"], "")).trim();
-    const msgText = String(pickFirst(raw, ["message", "inciDesc"], "")).trim();
+    const detailType = String(pickFirst(raw, ["eventDetailType", "inciTitle", "incidentTitle", "incidenttitle", "title", "돌발제목"], "")).trim();
+    const msgText = String(pickFirst(raw, ["message", "inciDesc", "incidentinfo"], "")).trim();
     const title = detailType && msgText && msgText !== detailType
       ? `${detailType} — ${msgText}`
       : (detailType || msgText);
@@ -140,11 +141,11 @@ export function normalizeIncidents(payload, { source = "daegu_incident", fetched
 
     if (!rawId && !title && !locationText) continue;
 
-    const lat = toFiniteNumber(pickFirst(raw, ["coordY", "lat", "y", "latitude", "위도"], null));
-    const lng = toFiniteNumber(pickFirst(raw, ["coordX", "lng", "x", "longitude", "경도"], null));
-    const rawSeverity = toFiniteNumber(pickFirst(raw, ["inciGrade", "grade", "severity", "돌발등급"], 2), 2);
+    const lat = toFiniteNumber(pickFirst(raw, ["coordY", "coordy", "lat", "y", "latitude", "위도"], null));
+    const lng = toFiniteNumber(pickFirst(raw, ["coordX", "coordx", "lng", "x", "longitude", "경도"], null));
+    const rawSeverity = toFiniteNumber(pickFirst(raw, ["inciGrade", "grade", "troublegrade", "severity", "돌발등급"], 2), 2);
     const category = mapIncidentCategory(
-      pickFirst(raw, ["inciType", "eventType", "type", "category", "돌발유형"], ""),
+      pickFirst(raw, ["inciType", "eventType", "incidentcodeInfoKo", "incidentcodeInfo", "type", "category", "돌발유형"], ""),
       `${title} ${locationText}`
     );
 
@@ -153,7 +154,7 @@ export function normalizeIncidents(payload, { source = "daegu_incident", fetched
       ? rawLinkField.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean)
       : [];
 
-    const startedAt = String(pickFirst(raw, ["startDate", "inciStartTime", "시작일", "createdAt"], fetchedAt));
+    const startedAt = String(pickFirst(raw, ["startDate", "startdateFull", "inciStartTime", "시작일", "createdAt"], fetchedAt));
     const drc = String(pickFirst(raw, ["roadDrcType"], "")).trim();
     const fallbackId = `${locationText}_${drc}_${startedAt}_${lng ?? ""}_${lat ?? ""}`
       .replace(/\s+/g, "_")
@@ -177,12 +178,46 @@ export function normalizeIncidents(payload, { source = "daegu_incident", fetched
         title.includes("전면통제") ||
         lanesBlockType.includes("전면"),
       startedAt,
-      expectedEndAt: pickFirst(raw, ["endDate", "inciEndTime", "종료일"], null) || null,
+      expectedEndAt: pickFirst(raw, ["endDate", "enddateFull", "inciEndTime", "종료일"], null) || null,
       isActive: true,
       fetchedAt,
     });
   }
 
+  return Array.from(byId.values());
+}
+
+/**
+ * 대구광역시 교통종합정보 포털(car.daegu.go.kr) 정체구간 리스트를 normalized_links로 변환한다.
+ */
+export function normalizeDaeguPortalDelayLinks(payload, { source = "daegu_portal_delay", fetchedAt = new Date().toISOString() } = {}) {
+  const items = extractItems(payload);
+  const byId = new Map();
+  items.forEach((raw, idx) => {
+    const roadName = String(pickFirst(raw, ["sectionNm", "roadName", "roadNm"], "")).trim();
+    if (!roadName) return;
+    const distKm = toFiniteNumber(raw.dist, null);
+    const pasngMin = toFiniteNumber(raw.linkPasngHr, null);
+    let speedKmh = null;
+    if (distKm != null && pasngMin != null && pasngMin > 0) {
+      speedKmh = Math.max(ALERT_RULES.MIN_SPEED_KMH, Math.min(80, Math.round((distKm / pasngMin) * 60)));
+    }
+    const slug = roadName.replace(/[^가-힣a-zA-Z0-9]/g, "").slice(0, 24) || String(idx);
+    const linkId = `dgp_${slug}_${idx}`;
+    byId.set(linkId, {
+      linkId,
+      startNodeId: null,
+      endNodeId: null,
+      roadName,
+      speedKmh,
+      distanceM: distKm != null && distKm > 0 ? Math.round(distKm * 1000) : null,
+      travelTimeSec: pasngMin != null && pasngMin > 0 ? Math.round(pasngMin * 60) : null,
+      congestionLevel: mapCongestion(pickFirst(raw, ["sectionInfoCd", "sectionInfo"], "03"), speedKmh),
+      sourceUpdatedAt: fetchedAt,
+      fetchedAt,
+      source,
+    });
+  });
   return Array.from(byId.values());
 }
 

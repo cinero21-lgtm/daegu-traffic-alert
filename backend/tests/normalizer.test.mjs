@@ -4,6 +4,7 @@ import {
   extractItems,
   normalizeTrafficLinks,
   normalizeIncidents,
+  normalizeDaeguPortalDelayLinks,
   collectWithFallback,
 } from "../src/normalizer.mjs";
 
@@ -118,4 +119,36 @@ test("normalizeIncidents maps ITS eventType cor/acc codes and roadName", () => {
   assert.equal(incidents.length, 1);
   assert.equal(incidents[0].category, "CONSTRUCTION");
   assert.equal(incidents[0].locationText, "경부선 북대구IC 부근");
+});
+
+test("normalizeDaeguPortalDelayLinks and normalizeIncidents handle car.daegu.go.kr schema", () => {
+  const delayPayload = {
+    result: [
+      { sectionNm: "경대교교차로-동침산네거리", sectionInfoCd: "03", sectionInfo: "정체", dist: 0.4, linkPasngHr: 2 },
+    ],
+  };
+  const links = normalizeDaeguPortalDelayLinks(delayPayload, { fetchedAt: "2026-12-11T13:00:00Z" });
+  assert.equal(links.length, 1);
+  assert.equal(links[0].speedKmh, 12);
+  assert.equal(links[0].congestionLevel, "CONGESTED");
+
+  const outbreakPayload = {
+    result: [
+      {
+        incidentid: "L93177183276",
+        incidenttitle: "<사고> 달구벌대로 반월당네거리 2차로 교통사고",
+        incidentinfo: "주의운전",
+        incidentcodeInfoKo: "사고",
+        location: "대구광역시 중구 달구벌대로 지하 2100",
+        coordx: 128.5937531,
+        coordy: 35.8656899,
+        startdateFull: "2026-12-11 22:02:00",
+      },
+    ],
+  };
+  const incs = normalizeIncidents(outbreakPayload, { source: "daegu_portal_outbreak" });
+  assert.equal(incs.length, 1);
+  assert.equal(incs[0].category, "ACCIDENT");
+  assert.equal(incs[0].lat, 35.8656899);
+  assert.equal(incs[0].lng, 128.5937531);
 });

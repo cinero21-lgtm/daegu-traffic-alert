@@ -111,6 +111,41 @@ export function evaluateRoute(route, linksById, incidents, baselineMin) {
     }
   }
 
+  // ITS 링크 ID가 비어있거나 키 만료 시에도 대구시 교통포털 정체구간(도로명 키워드)과 매칭
+  if (measuredCount === 0 && linksById.size > 0) {
+    const hints = new Set(
+      `${route?.displayArea ?? ""} ${(route?.waypoints ?? []).map((w) => w.name || "").join(" ")}`
+        .replace(/[()→⇄·\-_,]/g, " ")
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2 && !["북구", "수성구", "동구", "서구", "남구", "중구", "대구", "경로", "방면", "우회", "신천대로"].includes(s))
+    );
+    for (const link of linksById.values()) {
+      if (!link?.roadName) continue;
+      const hit = Array.from(hints).some((h) => link.roadName.includes(h));
+      if (!hit) continue;
+      measuredCount += 1;
+      if (link.speedKmh != null) {
+        speedSum += link.speedKmh;
+        speedCount += 1;
+      }
+      if (link.congestionLevel === "CONGESTED" || link.congestionLevel === "SLOW" || (link.speedKmh != null && link.speedKmh < 25)) {
+        congestedSegments.push({
+          linkId: link.linkId,
+          roadName: link.roadName,
+          speedKmh: link.speedKmh,
+          congestionLevel: link.congestionLevel,
+        });
+      }
+      if (!slowestLink || (link.speedKmh ?? 999) < (slowestLink.speedKmh ?? 999)) {
+        slowestLink = link;
+      }
+    }
+    if (congestedSegments.length > 0) {
+      totalSec = Math.round(totalSec * (1 + Math.min(0.45, congestedSegments.length * 0.12)));
+    }
+  }
+
   const avgSpeedKmh = speedCount > 0 ? Math.round(speedSum / speedCount) : null;
 
   const matchedIncidents = (incidents ?? [])

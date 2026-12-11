@@ -102,13 +102,21 @@ function causeLabel(causeTag) {
 }
 
 async function apiJson(url, options = {}) {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(options.headers ?? {}) },
-    ...options,
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || `HTTP_${res.status}`);
-  return data;
+  const timeoutMs = Number(options.timeoutMs ?? 4500);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      headers: { "Content-Type": "application/json", ...(options.headers ?? {}) },
+      ...options,
+      signal: ctrl.signal,
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP_${res.status}`);
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function showToast(title, body, grade = "NORMAL") {
@@ -598,11 +606,11 @@ function renderSetup() {
         </li>
       </ol>
       <div class="mono-label muted-text">
-        현재 키 상태 → 소통키: <strong class="${k.hasTrafficKey ? "cyan-text" : "danger-text"}">${k.hasTrafficKey ? "연결됨" : "미설정"}</strong> |
-        돌발키: <strong class="${k.hasIncidentKey ? "cyan-text" : "danger-text"}">${k.hasIncidentKey ? "연결됨" : "미설정"}</strong> |
+        기본 실시간 소스 → 대구시 교통포털(무인증): <strong class="cyan-text">자동 활성</strong> |
+        소통키: <strong class="${k.hasTrafficKey ? "cyan-text" : "muted-text"}">${k.hasTrafficKey ? "연결됨" : "미설정"}</strong> |
+        돌발키: <strong class="${k.hasIncidentKey ? "cyan-text" : "muted-text"}">${k.hasIncidentKey ? "연결됨" : "미설정"}</strong> |
         ITS키: <strong class="${k.hasItsKey ? "cyan-text" : "muted-text"}">${k.hasItsKey ? "연결됨" : "미설정"}</strong> |
-        구글지도: <strong class="${k.hasGoogleMapsKey ? "cyan-text" : "amber-text"}">${k.hasGoogleMapsKey ? "연결됨" : "미설정(ITS폴백)"}</strong> |
-        카카오모빌리티: <strong class="${k.hasKakaoRestKey ? "cyan-text" : "muted-text"}">${k.hasKakaoRestKey ? "연결됨" : "미설정"}</strong>
+        구글지도: <strong class="${k.hasGoogleMapsKey ? "cyan-text" : "amber-text"}">${k.hasGoogleMapsKey ? "연결됨" : "OSRM/포털폴백"}</strong>
       </div>
       <div class="form-grid">
         <div class="field"><label>① 대구 교통소통정보(신) Decoding 키</label><input id="inp-key-traffic" type="password" placeholder="여기에 붙여넣기" /></div>
@@ -1446,10 +1454,16 @@ async function boot() {
   }, 300);
 
   try {
-    const presetRes = await apiJson("/presets");
+    const presetRes = await apiJson("/presets", { timeoutMs: 3000 });
     state.presets = presetRes.presets ?? [];
-    try { await apiJson("/calendar/sync", { method: "POST", body: "{}" }); } catch {}
     await refreshAll();
+    // 캘린더 동기화 및 실데이터 1회 수집은 UI 렌더를 절대 막지 않고 백그라운드 실행
+    apiJson("/calendar/sync", { method: "POST", body: "{}", timeoutMs: 5000 }).then(() => refreshAll()).catch(() => {});
+    if (!state.dashboard || state.dashboard.apiStatus === "OUTAGE" || !(state.dashboard.congestedSegments?.length || state.dashboard.incidents?.length)) {
+      apiJson("/collect/live", { method: "POST", body: "{}", timeoutMs: 6000 })
+        .then(() => refreshAll())
+        .catch(() => {});
+    }
   } catch (err) {
     showToast("[!] 초기화 확인", err?.message || "서버 응답 지연", "WARNING");
   }

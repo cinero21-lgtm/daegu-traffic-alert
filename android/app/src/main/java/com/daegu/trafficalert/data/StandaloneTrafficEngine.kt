@@ -227,12 +227,16 @@ object StandaloneTrafficEngine {
             }
         }
 
-        // 2순위: ITS 국가교통정보센터 실API 직접 조회 (집 밖 LTE/5G 단독 동작)
-        val (links, incidents, apiOk) = if (itsApiKey.isNotBlank()) {
+        // 2순위: 대구광역시 교통종합정보 포털(car.daegu.go.kr 무인증 실데이터) + ITS 백업 수집
+        val (portalLinks, portalIncidents, portalOk) = fetchDaeguPortalLive()
+        val (itsLinks, itsIncidents, itsOk) = if (itsApiKey.isNotBlank()) {
             fetchItsLive(itsApiKey)
         } else {
             Triple(emptyList(), emptyList(), false)
         }
+        val links = if (itsLinks.isNotEmpty()) itsLinks + portalLinks else portalLinks
+        val incidents = (portalIncidents + itsIncidents).distinctBy { "${it.locationText}_${it.title}" }
+        val apiOk = portalOk || itsOk
 
         val hints = (originHub.roadHints + destHub.roadHints).toSet()
         val matchedLinks = links.filter { l -> hints.any { h -> l.roadName.contains(h) } }
@@ -266,7 +270,8 @@ object StandaloneTrafficEngine {
         val primaryInc = corridorIncidents.firstOrNull()
 
         val preset = DaeguRoutePresets.findByArea(profile.displayArea)
-        val wpsA = listOf(
+        val osrmWaypoints = queryOsrmWaypoints(originHub, destHub)
+        val wpsA = osrmWaypoints ?: listOf(
             WaypointLatLng(originHub.lat, originHub.lng),
             WaypointLatLng((originHub.lat + destHub.lat) / 2.0, (originHub.lng + destHub.lng) / 2.0),
             WaypointLatLng(destHub.lat, destHub.lng),
@@ -277,11 +282,10 @@ object StandaloneTrafficEngine {
 
         val slowRoad = matchedLinks.minByOrNull { it.speedKmh }?.roadName ?: destHub.roadHints.firstOrNull() ?: destHub.label
         val summary = when {
-            !apiOk && itsApiKey.isBlank() -> "ITS API 키 미설정 — 설정에서 키 입력 후 실시간 소통·알림을 받으세요."
-            !apiOk -> "${destHub.label} 기본 경로 안내 중 (ITS 일시 지연 · 예상 ${estMin}분)"
+            !apiOk -> "${destHub.label} 기본 경로 안내 중 (일시 네트워크 지연 · 예상 ${estMin}분)"
             primaryInc != null -> "${primaryInc.locationText.ifBlank { slowRoad }} ${primaryInc.category} — 예상 ${estMin}분 (+${deltaMin}분)"
             deltaMin >= 5 -> "$slowRoad(${avgSpeed.roundToInt()}km/h) 혼잡으로 +${deltaMin}분 지연 (예상 ${estMin}분)"
-            else -> "${originHub.label} → ${destHub.label} 소통 원활 (${avgSpeed.roundToInt()}km/h · 예상 ${estMin}분)"
+            else -> "${originHub.label} → ${destHub.label} 실측 소통 (${avgSpeed.roundToInt()}km/h · 돌발 ${incidents.size}건 · 예상 ${estMin}분)"
         }
 
         val snap = RouteDashboardSnapshot(
@@ -349,6 +353,92 @@ object StandaloneTrafficEngine {
             TrafficDatabase.get(context).alertDao().upsert(alertEntity)
             prefs.recordAlertSent(snap.grade)
             TrafficNotifier.show(context, snap.grade, snap.deltaMin, snap.recommendedLeaveAt, snap.summaryOneLine)
+        }
+    }
+
+    private fun fetchDaeguPortalLive(): Triple<List<LiveItsLink>, List<LiveItsIncident>, Boolean> {
+        val links = mutableListOf<LiveItsLink>()
+        val incidents = mutableListOf<LiveItsIncident>()
+        var ok = false
+
+        runCatching {
+            val json = httpPostPortalJson("https://car.daegu.go.kr/ajax/getDelayTrafficInfo/")
+            val arr = json.optJSONArray("result") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val it = arr.optJSONObject(i) ?: continue
+                val road = it.optString("sectionNm", "")
+                val distKm = it.optDouble("dist", 0.5)
+                val pasngMin = max(0.3, it.optDouble("linkPasngHr", 2.0))
+                val spd = ((distKm / pasngMin) * 60.0).coerceIn(5.0, 70.0)
+                if (road.isNotBlank()) links.add(LiveItsLink(road, spd, pasngMin * 60.0))
+            }
+            if (arr.length() > 0) ok = true
+        }
+
+        runCatching {
+            val json = httpPostPortalJson("https://car.daegu.go.kr/map/ajax/getOutbreakList/")
+            val arr = json.optJSONArray("result") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val it = arr.optJSONObject(i) ?: continue
+                val title = it.optString("incidenttitle", "").ifBlank { it.optString("incidentinfo", "돌발") }
+                val cat = it.optString("incidentcodeInfoKo", "돌발")
+                val loc = it.optString("location", "").ifBlank { title.take(24) }
+                val lng = it.optDouble("coordx", Double.NaN).takeIf { !it.isNaN() }
+                val lat = it.optDouble("coordy", Double.NaN).takeIf { !it.isNaN() }
+                val full = title.contains("통제") || cat.contains("통제")
+                incidents.add(LiveItsIncident(title, cat, loc, lat, lng, full))
+            }
+            ok = true
+        }
+
+        return Triple(links, incidents, ok)
+    }
+
+    private fun queryOsrmWaypoints(origin: DaeguHub, dest: DaeguHub): List<WaypointLatLng>? {
+        return runCatching {
+            val url = "https://router.project-osrm.org/route/v1/driving/${origin.lng},${origin.lat};${dest.lng},${dest.lat}?overview=full&geometries=geojson"
+            val json = httpGetJson(url)
+            if (json.optString("code") != "Ok") return null
+            val coords = json.optJSONArray("routes")?.optJSONObject(0)
+                ?.optJSONObject("geometry")?.optJSONArray("coordinates") ?: return null
+            if (coords.length() < 2) return null
+            val step = max(1, coords.length() / 36)
+            val list = mutableListOf<WaypointLatLng>()
+            var idx = 0
+            while (idx < coords.length()) {
+                val pt = coords.optJSONArray(idx)
+                if (pt != null && pt.length() >= 2) {
+                    list.add(WaypointLatLng(pt.getDouble(1), pt.getDouble(0)))
+                }
+                idx += step
+            }
+            val last = coords.optJSONArray(coords.length() - 1)
+            if (last != null && last.length() >= 2) {
+                list.add(WaypointLatLng(last.getDouble(1), last.getDouble(0)))
+            }
+            list.takeIf { it.size >= 2 }
+        }.getOrNull()
+    }
+
+    private fun httpPostPortalJson(urlStr: String): JSONObject {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 4000
+            readTimeout = 5000
+            doOutput = true
+            setRequestProperty("X-Requested-With", "XMLHttpRequest")
+            setRequestProperty("Referer", "https://car.daegu.go.kr/")
+            setRequestProperty("Accept", "application/json")
+        }
+        return try {
+            conn.outputStream.use { it.write(ByteArray(0)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: "{}"
+            if (code !in 200..299) throw IllegalStateException("HTTP_$code")
+            JSONObject(text)
+        } finally {
+            conn.disconnect()
         }
     }
 
