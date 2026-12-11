@@ -147,18 +147,19 @@ fun DaeguMapScreen(
     var pointerStyle by remember { mutableStateOf("ARROW") }
     var focusedLatLng by remember { mutableStateOf<WaypointLatLng?>(null) }
     var fitRouteSeq by remember { mutableIntStateOf(0) }
-    var useGoogleEmbed by remember { mutableStateOf(false) }
+    var showTrafficLayer by remember { mutableStateOf(true) }
+    var mapTheme by remember { mutableStateOf("DARK") }
     var cardPaused by remember { mutableStateOf(false) }
-    var mapDiagnostic by remember(googleMapsKey, useGoogleEmbed) {
+    var mapDiagnostic by remember(googleMapsKey, showTrafficLayer) {
         mutableStateOf(
             when {
                 googleMapsKey.isNotBlank() -> "Google Maps + TrafficLayer 로딩 중..."
-                useGoogleEmbed -> "구글 지도 웹 뷰 로딩 중 (턴바이턴은 하단 [구글맵 내비])"
-                else -> "T-800 실시간 HUD 도로 지도 · 하단 [구글맵 내비]로 바로 길안내"
+                showTrafficLayer -> "대구교통센터 실시간 도로 소통 레이어(60초 갱신) 활성"
+                else -> "인앱 기본 도로 지도 (하단 [교통]으로 소통 색상 켜기)"
             }
         )
     }
-    var activeMapEngine by remember { mutableStateOf(if (googleMapsKey.isBlank()) "HUD_TILE" else "LOADING") }
+    var activeMapEngine by remember { mutableStateOf(if (googleMapsKey.isBlank()) "DAEGU_WMS" else "LOADING") }
 
     var hasLocationPermission by remember {
         mutableStateOf(
@@ -342,8 +343,8 @@ fun DaeguMapScreen(
         dismissedCardIds = dismissedCardIds + headCardId
     }
 
-    // WebView 지도에 경로·위치·이벤트 실시간 동기화
-    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, userBearingDeg, selectedRoute, routeAPoints, routeBPoints, activeNav?.incidents, autoFollow, focusedLatLng, viewMode, pointerStyle, fitRouteSeq, useGoogleEmbed) {
+    // WebView 지도에 경로·위치·이벤트·실시간 교통 레이어 상태 동기화
+    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, userBearingDeg, selectedRoute, routeAPoints, routeBPoints, activeNav?.incidents, autoFollow, focusedLatLng, viewMode, pointerStyle, fitRouteSeq, showTrafficLayer, mapTheme) {
         val wv = webViewRef ?: return@LaunchedEffect
         val activePts = if (selectedRoute == "ALT_B") routeBPoints else routeAPoints
         val u = userLatLng ?: activePts.firstOrNull() ?: DEFAULT_DAEGU
@@ -365,7 +366,8 @@ fun DaeguMapScreen(
             put("viewMode", viewMode)
             put("pointerStyle", pointerStyle)
             put("fitSeq", fitRouteSeq)
-            put("useGoogleEmbed", useGoogleEmbed)
+            put("showTraffic", showTrafficLayer)
+            put("mapTheme", mapTheme)
             if (focusedLatLng != null) {
                 put("focusLat", focusedLatLng?.lat)
                 put("focusLng", focusedLatLng?.lng)
@@ -419,135 +421,71 @@ fun DaeguMapScreen(
             .fillMaxSize()
             .background(T800Colors.BgPrimary),
     ) {
-        // 1) 전체 화면 실시간 이동 지도
-        // - 기본값(HUD지도): 실시간 도로 타일 + OSRM 실제 경로 + 회전 발광 GPS 포인터가 즉시 뜸
-        // - [구글웹] 전환 시: GPS 틱마다 리로드되지 않도록 경로 시작/도착점 고정 URL로 1회 로드
-        val activePtsNow = if (selectedRoute == "ALT_B") routeBPoints else routeAPoints
-        val startPtFixed = activePtsNow.firstOrNull() ?: DEFAULT_DAEGU
-        val endPtNow = activePtsNow.lastOrNull() ?: WaypointLatLng(35.9080, 128.5830)
-        val directGoogleMapsUrl = remember(startPtFixed, endPtNow) {
-            "https://www.google.com/maps/dir/?api=1" +
-                "&origin=${"%.5f".format(startPtFixed.lat)},${"%.5f".format(startPtFixed.lng)}" +
-                "&destination=${"%.5f".format(endPtNow.lat)},${"%.5f".format(endPtNow.lng)}" +
-                "&travelmode=driving&hl=ko"
-        }
-
-        if (googleMapsKey.isBlank() && useGoogleEmbed) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    WebView.setWebContentsDebuggingEnabled(true)
-                    WebView(ctx).apply {
-                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.setGeolocationEnabled(true)
-                        settings.loadsImagesAutomatically = true
-                        settings.setSupportZoom(true)
-                        settings.builtInZoomControls = false
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        settings.userAgentString =
-                            "Mozilla/5.0 (Linux; Android 14; SM-S918N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onGeolocationPermissionsShowPrompt(
-                                origin: String?,
-                                callback: GeolocationPermissions.Callback?,
-                            ) {
-                                callback?.invoke(origin, hasLocationPermission, false)
-                            }
-                        }
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                val u = request?.url?.toString().orEmpty()
-                                // intent://, geo:, market:// 외부 앱 강제 전환을 막아 앱 내부에서 구글 지도가 계속 열리게 유지
-                                return !(u.startsWith("http://") || u.startsWith("https://"))
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                activeMapEngine = "GOOGLE_WEB"
-                                mapDiagnostic = "구글 지도 활성화됨 (실시간 회전 포인터는 하단 [HUD지도] 전환)"
-                            }
-                        }
-                        tag = directGoogleMapsUrl
-                        loadUrl(directGoogleMapsUrl)
-                    }
-                },
-                update = { wv ->
-                    if ((wv.tag as? String) != directGoogleMapsUrl) {
-                        wv.tag = directGoogleMapsUrl
-                        wv.loadUrl(directGoogleMapsUrl)
-                    }
-                },
-            )
-        } else {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    WebView.setWebContentsDebuggingEnabled(true)
-                    WebView(ctx).apply {
-                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.setGeolocationEnabled(true)
-                        settings.loadsImagesAutomatically = true
-                        settings.setSupportZoom(true)
-                        settings.builtInZoomControls = false
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        addJavascriptInterface(
-                            AndroidMapJsBridge(
-                                onDrag = { autoFollow = false },
-                                onDiagnostic = { msg -> mapDiagnostic = msg },
-                                onEngineReady = { eng ->
-                                    activeMapEngine = eng
-                                    mapDiagnostic = when (eng) {
-                                        "GOOGLE" -> "Google Maps + TrafficLayer 정상 구동 중"
-                                        else -> "T-800 실시간 HUD 도로타일 지도 구동 중"
-                                    }
-                                },
-                            ),
-                            "AndroidMapBridge",
-                        )
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onGeolocationPermissionsShowPrompt(
-                                origin: String?,
-                                callback: GeolocationPermissions.Callback?,
-                            ) {
-                                callback?.invoke(origin, hasLocationPermission, false)
-                            }
-
-                            override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
-                                val msg = cm?.message().orEmpty()
-                                if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR && msg.isNotBlank()) {
-                                    if (msg.contains("RefererNotAllowedMapError")) {
-                                        mapDiagnostic = "Google Maps 도메인 제한(RefererNotAllowedMapError) — 콘솔 허용 또는 도로타일 사용 중"
-                                    } else if (msg.contains("InvalidKeyMapError")) {
-                                        mapDiagnostic = "Google Maps 키 오류(InvalidKeyMapError) — API 키 확인 필요"
-                                    } else if (msg.contains("BillingNotEnabledMapError")) {
-                                        mapDiagnostic = "Google Cloud 결제 미활성(BillingNotEnabledMapError) — 도로타일 폴백 중"
-                                    } else if (msg.contains("Google Maps", ignoreCase = true)) {
-                                        mapDiagnostic = "Google Maps 콘솔: ${msg.take(72)}"
-                                    }
+        // 1) 앱 내부 실시간 교통지도 (대구교통센터 공식 GeoServer WMS atms3:moct_link 5-레이어)
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                WebView.setWebContentsDebuggingEnabled(true)
+                WebView(ctx).apply {
+                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.setGeolocationEnabled(true)
+                    settings.loadsImagesAutomatically = true
+                    settings.setSupportZoom(true)
+                    settings.builtInZoomControls = false
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                    addJavascriptInterface(
+                        AndroidMapJsBridge(
+                            onDrag = { autoFollow = false },
+                            onDiagnostic = { msg -> mapDiagnostic = msg },
+                            onEngineReady = { eng ->
+                                activeMapEngine = eng
+                                mapDiagnostic = when (eng) {
+                                    "GOOGLE" -> "Google Maps + TrafficLayer 정상 구동 중"
+                                    "DAEGU_WMS" -> "대구교통센터 실시간 교통지도(원활·서행·정체) 구동 중"
+                                    else -> "인앱 실시간 교통지도 구동 중"
                                 }
-                                return super.onConsoleMessage(cm)
-                            }
+                            },
+                        ),
+                        "AndroidMapBridge",
+                    )
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onGeolocationPermissionsShowPrompt(
+                            origin: String?,
+                            callback: GeolocationPermissions.Callback?,
+                        ) {
+                            callback?.invoke(origin, hasLocationPermission, false)
                         }
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                webViewRef = view
+
+                        override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                            val msg = cm?.message().orEmpty()
+                            if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR && msg.isNotBlank()) {
+                                if (msg.contains("RefererNotAllowedMapError")) {
+                                    mapDiagnostic = "Google Maps 도메인 제한 — 대구 실시간 교통지도로 자동 전환"
+                                } else if (msg.contains("InvalidKeyMapError")) {
+                                    mapDiagnostic = "Google Maps 키 오류 — 대구 실시간 교통지도로 자동 전환"
+                                }
                             }
+                            return super.onConsoleMessage(cm)
                         }
-                        tag = googleMapsKey
-                        loadDataWithBaseURL("https://localhost/", mapHtml, "text/html", "UTF-8", null)
                     }
-                },
-                update = { wv ->
-                    if ((wv.tag as? String) != googleMapsKey) {
-                        wv.tag = googleMapsKey
-                        wv.loadDataWithBaseURL("https://localhost/", buildDrivingMapHtml(googleMapsKey), "text/html", "UTF-8", null)
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            webViewRef = view
+                        }
                     }
-                },
-            )
-        }
+                    tag = googleMapsKey
+                    loadDataWithBaseURL("https://car.daegu.go.kr/", mapHtml, "text/html", "UTF-8", null)
+                }
+            },
+            update = { wv ->
+                if ((wv.tag as? String) != googleMapsKey) {
+                    wv.tag = googleMapsKey
+                    wv.loadDataWithBaseURL("https://car.daegu.go.kr/", buildDrivingMapHtml(googleMapsKey), "text/html", "UTF-8", null)
+                }
+            },
+        )
 
         // 2) 좌측 상단: 운행 모드 미니 헤더
         Column(
@@ -583,9 +521,14 @@ fun DaeguMapScreen(
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 )
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("● 원활", color = Color(0xFF00E676), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                Text("● 서행", color = Color(0xFFFFD600), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                Text("● 정체", color = Color(0xFFFF1744), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            }
             val diagColor = when {
                 !hasLocationPermission -> T800Colors.HudDanger
-                activeMapEngine == "GOOGLE" -> T800Colors.HudCyan
+                activeMapEngine == "DAEGU_WMS" || activeMapEngine == "GOOGLE" -> T800Colors.HudCyan
                 else -> T800Colors.HudAmber
             }
             val diagText = if (!hasLocationPermission) {
@@ -709,12 +652,20 @@ fun DaeguMapScreen(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(
-                        text = if (useGoogleEmbed) "구글웹" else "HUD지도",
-                        color = if (useGoogleEmbed) T800Colors.BgPrimary else T800Colors.HudCyan,
+                        text = if (showTrafficLayer) "교통ON" else "교통OFF",
+                        color = if (showTrafficLayer) T800Colors.BgPrimary else T800Colors.TextMuted,
                         modifier = Modifier
-                            .background(if (useGoogleEmbed) T800Colors.HudCyan else T800Colors.BgPrimary)
+                            .background(if (showTrafficLayer) Color(0xFF00E676) else T800Colors.BgPrimary)
+                            .border(1.dp, if (showTrafficLayer) Color(0xFF00E676) else T800Colors.BorderMetal, RectangleShape)
+                            .clickable { showTrafficLayer = !showTrafficLayer }
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                    Text(
+                        text = if (mapTheme == "DARK") "다크" else "주간",
+                        color = T800Colors.HudCyan,
+                        modifier = Modifier
                             .border(1.dp, T800Colors.HudCyan, RectangleShape)
-                            .clickable { useGoogleEmbed = !useGoogleEmbed }
+                            .clickable { mapTheme = if (mapTheme == "DARK") "LIGHT" else "DARK" }
                             .padding(horizontal = 7.dp, vertical = 3.dp),
                     )
                     Text(
@@ -845,13 +796,15 @@ private fun buildDrivingMapHtml(googleMapsKey: String): String {
 <canvas id="tileCanvas"></canvas>
 <script>
 const GOOGLE_KEY = "$safeKey";
-let driveState = { route: [], incidents: [], userLat: 35.8589, userLng: 128.6306, destLat: 35.9080, destLng: 128.5830, hasGps: false, speedKmh: 0, autoFollow: true, viewMode: "NAVI", pointerStyle: "ARROW", fitSeq: 0, useGoogleEmbed: true };
-let lastEmbedUrl = "";
+let driveState = { route: [], incidents: [], userLat: 35.8589, userLng: 128.6306, destLat: 35.9080, destLng: 128.5830, hasGps: false, speedKmh: 0, autoFollow: true, viewMode: "NAVI", pointerStyle: "ARROW", fitSeq: 0, showTraffic: true, mapTheme: "DARK" };
 let viewCenter = { lat: 35.8589, lng: 128.6306 };
-let dragActive = false, dragPrev = null, pinchStartDist = null, pinchStartZoom = 16;
-let tileZoom = 16, lastFitSeq = 0, lastModeTile = "NAVI", canvasStarted = false, canvasAnimId = null;
+let dragActive = false, dragPrev = null, pinchStartDist = null, pinchStartZoom = 15;
+let tileZoom = 15, lastFitSeq = 0, lastModeTile = "NAVI", canvasStarted = false, canvasAnimId = null;
 const tileCache = new Map();
+const wmsCache = new Map();
+let wmsLoadedCount = 0;
 let gmap = null, gPoly = null, gIncMarkers = [], gUserOverlay = null, lastGMode = "NAVI";
+const MERC_ORIGIN = 20037508.342789244;
 
 function buildPointerSvg(style, deg) {
   const r = Math.round(deg || 0);
@@ -861,20 +814,56 @@ function buildPointerSvg(style, deg) {
   return '<svg width="52" height="52" viewBox="0 0 52 52"><circle class="beacon-halo" cx="26" cy="26" r="14"/>' + g + '</svg>';
 }
 
-function getOsmTile(z, x, y) {
-  const k = z + "/" + x + "/" + y;
+function getOsmTile(z, x, y, theme) {
+  const mode = theme === "LIGHT" ? "L" : "D";
+  const k = mode + "/" + z + "/" + x + "/" + y;
   if (tileCache.has(k)) return tileCache.get(k);
   const img = new Image();
-  const rec = { img, loaded: false, triedOsm: false };
+  const rec = { img, loaded: false, triedAlt: false };
   img.onload = () => { rec.loaded = true; };
   img.onerror = () => {
-    if (!rec.triedOsm) {
-      rec.triedOsm = true;
-      img.src = "https://tile.openstreetmap.org/" + z + "/" + x + "/" + y + ".png";
+    if (!rec.triedAlt) {
+      rec.triedAlt = true;
+      img.src = mode === "D"
+        ? "https://tile.openstreetmap.org/" + z + "/" + x + "/" + y + ".png"
+        : "https://a.basemaps.cartocdn.com/rastertiles/voyager/" + z + "/" + x + "/" + y + ".png";
     }
   };
-  img.src = "https://a.basemaps.cartocdn.com/dark_all/" + z + "/" + x + "/" + y + ".png";
+  img.src = mode === "D"
+    ? "https://a.basemaps.cartocdn.com/dark_all/" + z + "/" + x + "/" + y + ".png"
+    : "https://tile.openstreetmap.org/" + z + "/" + x + "/" + y + ".png";
   tileCache.set(k, rec);
+  return rec;
+}
+
+function getDaeguTrafficTile(z, x, y) {
+  if (z < 10) return null;
+  const tileSizeM = (2 * MERC_ORIGIN) / (1 << z);
+  const minX = -MERC_ORIGIN + x * tileSizeM;
+  const maxX = -MERC_ORIGIN + (x + 1) * tileSizeM;
+  const maxY = MERC_ORIGIN - y * tileSizeM;
+  const minY = MERC_ORIGIN - (y + 1) * tileSizeM;
+  // 대구 광역 EPSG:3857 영역 밖은 요청 생략
+  if (maxX < 14282000 || minX > 14350000 || maxY < 4252000 || minY > 4308000) return null;
+  const bucket = Math.floor(Date.now() / 60000);
+  const k = z + "/" + x + "/" + y + "/" + bucket;
+  if (wmsCache.has(k)) return wmsCache.get(k);
+  const img = new Image();
+  const rec = { img, loaded: false };
+  img.onload = () => {
+    rec.loaded = true;
+    wmsLoadedCount += 1;
+    if (wmsLoadedCount === 1) {
+      window.AndroidMapBridge?.onMapEngineReady?.("DAEGU_WMS");
+    }
+  };
+  img.src = "https://car.daegu.go.kr:8443/geoserver/atms3/wms"
+    + "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&FORMAT=image/png&TRANSPARENT=true"
+    + "&LAYERS=atms3:moct_link&SRS=EPSG:3857&WIDTH=256&HEIGHT=256"
+    + "&BBOX=" + minX.toFixed(2) + "," + minY.toFixed(2) + "," + maxX.toFixed(2) + "," + maxY.toFixed(2)
+    + "&_t=" + bucket;
+  if (wmsCache.size > 160) wmsCache.clear();
+  wmsCache.set(k, rec);
   return rec;
 }
 
@@ -933,30 +922,52 @@ function drawOsmCanvas() {
   const minTx = Math.floor(topLeftX / 256), maxTx = Math.floor((topLeftX + w) / 256);
   const minTy = Math.floor(topLeftY / 256), maxTy = Math.floor((topLeftY + h) / 256);
 
+  const theme = driveState.mapTheme || "DARK";
   ctx.save();
-  ctx.filter = "brightness(1.05) contrast(1.06)";
+  ctx.filter = theme === "DARK" ? "brightness(0.95) contrast(1.08)" : "none";
   for (let tx = minTx; tx <= maxTx; tx++) {
     for (let ty = minTy; ty <= maxTy; ty++) {
-      const t = getOsmTile(z, tx, ty);
+      const t = getOsmTile(z, tx, ty, theme);
       if (t.loaded) ctx.drawImage(t.img, tx * 256 - topLeftX, ty * 256 - topLeftY, 256, 256);
     }
   }
   ctx.restore();
+
+  // Layer 2: 대구교통센터 공식 실시간 교통소통 WMS (원활=초록 / 서행=노랑 / 정체=빨강)
+  if (driveState.showTraffic !== false) {
+    ctx.save();
+    ctx.globalAlpha = theme === "DARK" ? 0.92 : 0.88;
+    for (let tx = minTx; tx <= maxTx; tx++) {
+      for (let ty = minTy; ty <= maxTy; ty++) {
+        const wt = getDaeguTrafficTile(z, tx, ty);
+        if (wt && wt.loaded) {
+          ctx.drawImage(wt.img, tx * 256 - topLeftX, ty * 256 - topLeftY, 256, 256);
+        }
+      }
+    }
+    ctx.restore();
+  }
 
   const proj = (lat, lng) => {
     const p = latLngToWorld(lat, lng, z);
     return { x: p.wx - topLeftX, y: p.wy - topLeftY };
   };
 
+  // Layer 3: OSRM 주행 경로선 (어두운 외곽선 + 시안 발광 코어)
   if (driveState.route && driveState.route.length >= 2) {
     ctx.save();
-    ctx.strokeStyle = "#00c2d1";
-    ctx.lineWidth = 7;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
     ctx.beginPath();
     driveState.route.forEach((pt, idx) => {
       const p = proj(pt.lat, pt.lng);
       if (idx === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
     });
+    ctx.strokeStyle = "rgba(5, 12, 20, 0.88)";
+    ctx.lineWidth = 10;
+    ctx.stroke();
+    ctx.strokeStyle = "#00f5ff";
+    ctx.lineWidth = 4.5;
     ctx.stroke();
     ctx.restore();
   }
@@ -1171,28 +1182,11 @@ function syncGoogleMap() {
   if (gUserOverlay) gUserOverlay.updatePos(c, driveState.pointerStyle || "ARROW", driveState.bearingDeg || 0);
 }
 
-function syncGoogleEmbed() {
+function syncInAppMap() {
   const frame = document.getElementById("gmapEmbed");
-  const cv = document.getElementById("tileCanvas");
-  const gm = document.getElementById("gmap");
-  if (!frame || !cv) return;
-  if (!GOOGLE_KEY && driveState.useGoogleEmbed !== false) {
-    const sLat = (driveState.userLat || 35.8589).toFixed(5);
-    const sLng = (driveState.userLng || 128.6306).toFixed(5);
-    const dLat = (driveState.destLat || 35.9080).toFixed(5);
-    const dLng = (driveState.destLng || 128.5830).toFixed(5);
-    const url = "https://maps.google.com/maps?saddr=" + sLat + "," + sLng + "&daddr=" + dLat + "," + dLng + "&dirflg=d&hl=ko&output=embed";
-    if (url !== lastEmbedUrl) {
-      lastEmbedUrl = url;
-      frame.src = url;
-    }
-    gm.style.display = "none";
-    cv.style.display = "none";
-    frame.style.display = "block";
-    window.AndroidMapBridge?.onMapEngineReady?.("GOOGLE_EMBED");
-  } else if (!GOOGLE_KEY) {
-    frame.style.display = "none";
-    startFallbackCanvas("T-800 실시간 HUD 도로타일 지도 활성");
+  if (frame) frame.style.display = "none";
+  if (!GOOGLE_KEY) {
+    startFallbackCanvas("대구교통센터 실시간 교통지도(원활·서행·정체) 활성");
   }
 }
 
@@ -1201,7 +1195,7 @@ window.updateDriveState = function(next) {
   if (GOOGLE_KEY && window.google?.maps && gmap) {
     syncGoogleMap();
   } else if (!GOOGLE_KEY) {
-    syncGoogleEmbed();
+    syncInAppMap();
   }
 };
 
