@@ -42,6 +42,7 @@ data class LiveItsLink(
     val roadName: String,
     val speedKmh: Double,
     val travelTimeSec: Double,
+    val distKm: Double = 1.0,
 )
 
 data class LiveItsIncident(
@@ -51,6 +52,9 @@ data class LiveItsIncident(
     val lat: Double?,
     val lng: Double?,
     val isFullControl: Boolean,
+    val sourceName: String = "대구교통센터",
+    val timeRange: String = "",
+    val severity: String = "",
 )
 
 /**
@@ -244,12 +248,22 @@ object StandaloneTrafficEngine {
         val realBaseMin = osrmRes?.durationMin ?: max(8, ((distKm / 32.0) * 60.0).roundToInt())
 
         val hints = (originHub.roadHints + destHub.roadHints).toSet()
-        // ITS 전체 소통 링크(원활 포함)에서만 전체 평균 속도를 산출한다.
-        // portalLinks(getDelayTrafficInfo)는 느린 구간만 담고 있으므로 절대 전체 평균 속도로 사용하지 않는다.
-        val itsMatched = itsLinks.filter { l -> hints.any { h -> l.roadName.contains(h) } }
-        val portalMatched = portalLinks.filter { l -> hints.any { h -> l.roadName.contains(h) } && l.speedKmh <= 22.0 }
+        val currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val isLateNight = currentHour >= 23 || currentHour < 6
 
-        val measuredAvgSpeed: Double? = if (itsMatched.size >= 3) {
+        // ITS 전체 소통 링크(원활 포함)에서만 전체 평균 속도를 산출한다.
+        // portalLinks(getDelayTrafficInfo)는 0.4km 단거리 신호대기 구간도 '정체'로 표시되므로
+        // 1km 미만 단거리 및 심야(23~06시)에는 정체 근거로 절대 사용하지 않는다.
+        val itsMatched = itsLinks.filter { l -> hints.any { h -> l.roadName.contains(h) } }
+        val portalMatched = if (isLateNight) {
+            emptyList()
+        } else {
+            portalLinks.filter { l ->
+                l.distKm >= 1.0 && l.speedKmh <= 15.0 && hints.any { h -> l.roadName.contains(h) }
+            }
+        }
+
+        val measuredAvgSpeed: Double? = if (itsMatched.size >= 5) {
             itsMatched.map { it.speedKmh }.average()
         } else {
             null
@@ -264,20 +278,24 @@ object StandaloneTrafficEngine {
         }
 
         val speedDelayMin = when {
-            measuredAvgSpeed != null && measuredAvgSpeed <= 14.0 -> (realBaseMin * 0.65).roundToInt()
-            measuredAvgSpeed != null && measuredAvgSpeed <= 20.0 -> (realBaseMin * 0.35).roundToInt()
-            measuredAvgSpeed != null && measuredAvgSpeed <= 26.0 -> (realBaseMin * 0.15).roundToInt()
-            else -> min(6, portalMatched.size * 2)
+            measuredAvgSpeed != null && measuredAvgSpeed <= 14.0 -> (realBaseMin * 0.55).roundToInt()
+            measuredAvgSpeed != null && measuredAvgSpeed <= 18.0 -> (realBaseMin * 0.30).roundToInt()
+            !isLateNight && measuredAvgSpeed != null && measuredAvgSpeed <= 24.0 -> (realBaseMin * 0.15).roundToInt()
+            !isLateNight && portalMatched.size >= 3 -> min(5, portalMatched.size)
+            else -> 0
         }
         val hasFullControl = corridorIncidents.any { it.isFullControl }
+        val hasMajorIncident = corridorIncidents.any {
+            it.isFullControl || it.category.contains("사고") || it.severity.contains("심각")
+        }
         val incDelay = when {
             hasFullControl -> 10
-            corridorIncidents.isNotEmpty() -> min(4, corridorIncidents.size * 2)
+            hasMajorIncident -> 4
             else -> 0
         }
         val estMin = max(6, realBaseMin + speedDelayMin + incDelay)
         val deltaMin = max(0, estMin - realBaseMin)
-        val isTrueSurge = itsMatched.count { it.speedKmh <= 18.0 } >= 5 || portalMatched.size >= 4
+        val isTrueSurge = !isLateNight && itsMatched.count { it.speedKmh <= 16.0 } >= 6
         val grade = DepartureCalculator.classifyGrade(deltaMin, hasFullControl)
         val primaryInc = corridorIncidents.firstOrNull()
 
@@ -291,16 +309,24 @@ object StandaloneTrafficEngine {
         val leaveAt = if (profile.watchMode == "IMMEDIATE") "지금 출발"
         else DepartureCalculator.computeRecommendedDeparture(profile.targetArrivalTime, estMin, profile.bufferMin)
 
-        val slowRoad = portalMatched.minByOrNull { it.speedKmh }?.roadName
-            ?: itsMatched.minByOrNull { it.speedKmh }?.roadName
+        val slowRoad = itsMatched.minByOrNull { it.speedKmh }?.roadName
+            ?: portalMatched.minByOrNull { it.speedKmh }?.roadName
             ?: destHub.roadHints.firstOrNull()
             ?: destHub.label
         val summary = when {
-            !apiOk -> "${destHub.label} 기본 경로 안내 중 (일시 네트워크 지연 · 예상 ${estMin}분)"
-            primaryInc != null -> "${primaryInc.locationText.ifBlank { slowRoad }} ${primaryInc.category} — 예상 ${estMin}분${if (deltaMin > 0) " (+${deltaMin}분)" else ""}"
-            isTrueSurge -> "$slowRoad 등 다수 구간 교통량 급증 (+${deltaMin}분 · 예상 ${estMin}분)"
-            deltaMin >= 5 -> "$slowRoad 구간 지체로 +${deltaMin}분 지연 (예상 ${estMin}분)"
-            else -> "${originHub.label} → ${destHub.label} 소통 원활 (예상 ${estMin}분)"
+            !apiOk -> "${destHub.label} 기본 경로 안내 중 (공공데이터 응답 대기 · 예상 ${estMin}분)"
+            primaryInc != null -> {
+                val meta = buildString {
+                    append("[${primaryInc.sourceName}")
+                    if (primaryInc.timeRange.isNotBlank()) append(" ${primaryInc.timeRange}")
+                    append("] ")
+                }
+                val sev = if (primaryInc.severity.isNotBlank()) " (${primaryInc.severity})" else ""
+                "$meta${primaryInc.title}$sev · 예상 ${estMin}분"
+            }
+            isTrueSurge -> "[ITS 실측] $slowRoad 평균 ${measuredAvgSpeed?.roundToInt() ?: 15}km/h 교통량 급증 (+${deltaMin}분 · 예상 ${estMin}분)"
+            deltaMin >= 5 -> "[실측 지체] $slowRoad 구간 +${deltaMin}분 지연 (예상 ${estMin}분)"
+            else -> "${originHub.label} → ${destHub.label} 소통 원활 (실측 정상 · 예상 ${estMin}분)"
         }
 
         val snap = RouteDashboardSnapshot(
@@ -358,7 +384,9 @@ object StandaloneTrafficEngine {
             else -> AlertEventKind.CONGESTION
         }
         val policyAllows = NotificationPolicyEvaluator.shouldAllow(policy, detectedKind, nowHm)
-        val hasNotableEvent = primaryInc != null || snap.deltaMin >= 5 || snap.grade != TrafficGrade.NORMAL
+        // 경미(1차로 야간공사 등)이며 지연이 0분이면 상태바 알림을 울리지 않고 대시보드/지도 카드에만 출처와 함께 표시
+        val isMinorNoDelay = primaryInc != null && primaryInc.severity.contains("경미") && snap.deltaMin == 0 && !primaryInc.isFullControl
+        val hasNotableEvent = (!isMinorNoDelay && primaryInc != null) || snap.deltaMin >= 5 || snap.grade != TrafficGrade.NORMAL
         if (!quietBlock && policyAllows && hasNotableEvent && prefs.shouldTriggerAlert(snap.grade, 15)) {
             val alertTypeTag = when (detectedKind) {
                 AlertEventKind.EVENT -> "EVENT"
@@ -402,7 +430,7 @@ object StandaloneTrafficEngine {
                 val distKm = it.optDouble("dist", 0.5)
                 val pasngMin = max(0.3, it.optDouble("linkPasngHr", 2.0))
                 val spd = ((distKm / pasngMin) * 60.0).coerceIn(5.0, 70.0)
-                if (road.isNotBlank()) links.add(LiveItsLink(road, spd, pasngMin * 60.0))
+                if (road.isNotBlank()) links.add(LiveItsLink(road, spd, pasngMin * 60.0, distKm))
             }
             if (arr.length() > 0) ok = true
         }
@@ -412,14 +440,32 @@ object StandaloneTrafficEngine {
             val arr = json.optJSONArray("result") ?: JSONArray()
             for (i in 0 until arr.length()) {
                 val it = arr.optJSONObject(i) ?: continue
+                val endYn = it.optString("endYn", "ING")
+                if (endYn.isNotBlank() && !endYn.equals("ING", ignoreCase = true)) continue
                 val title = it.optString("incidenttitle", "").ifBlank { it.optString("incidentinfo", "돌발") }
                 val cat = it.optString("incidentcodeInfoKo", "돌발")
                 val loc = it.optString("location", "").ifBlank { title.take(24) }
                 val lng = it.optDouble("coordx", Double.NaN).takeIf { !it.isNaN() }
                 val lat = it.optDouble("coordy", Double.NaN).takeIf { !it.isNaN() }
+                val startHm = it.optString("startdateFull", "").takeLast(8).take(5)
+                val endHm = it.optString("enddateFull", "").takeLast(8).take(5)
+                val range = if (startHm.length == 5 && endHm.length == 5) "$startHm~$endHm" else startHm
+                val severity = it.optString("troublegradeInfo", "")
                 val full = title.contains("전면통제") || title.contains("전면 통제") ||
                     title.contains("양방향 통제") || title.contains("전차로 통제")
-                incidents.add(LiveItsIncident(title, cat, loc, lat, lng, full))
+                incidents.add(
+                    LiveItsIncident(
+                        title = title,
+                        category = cat,
+                        locationText = loc,
+                        lat = lat,
+                        lng = lng,
+                        isFullControl = full,
+                        sourceName = "대구교통센터",
+                        timeRange = range,
+                        severity = severity,
+                    )
+                )
             }
             ok = true
         }

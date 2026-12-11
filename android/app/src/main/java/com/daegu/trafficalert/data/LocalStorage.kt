@@ -114,6 +114,7 @@ class TrafficPreferencesStore(private val context: Context) {
         val NOTIF_ALLOW_CONSTRUCTION = booleanPreferencesKey("notif_allow_construction")
         val NOTIF_ALLOW_ANOMALY = booleanPreferencesKey("notif_allow_anomaly")
         val NOTIF_ALLOW_EVENT = booleanPreferencesKey("notif_allow_event")
+        val ALERT_CACHE_SCHEMA_VER = intPreferencesKey("alert_cache_schema_ver")
     }
 
     val snapshotFlow: Flow<RouteDashboardSnapshot?> = context.trafficDataStore.data.map { prefs ->
@@ -282,5 +283,16 @@ class TrafficPreferencesStore(private val context: Context) {
 
     suspend fun clearAll() {
         context.trafficDataStore.edit { it.clear() }
+    }
+
+    /**
+     * b27 업그레이드 시 이전 빌드(b25/b26)의 오래된 미검증 캐시 알림을 1회 자동 정리한다.
+     */
+    suspend fun purgeLegacyAlertCacheIfNeeded(alertDao: CachedAlertDao) {
+        val currentVer = context.trafficDataStore.data.first()[Keys.ALERT_CACHE_SCHEMA_VER] ?: 0
+        if (currentVer < 27) {
+            alertDao.clearAll()
+            context.trafficDataStore.edit { it[Keys.ALERT_CACHE_SCHEMA_VER] = 27 }
+        }
     }
 }

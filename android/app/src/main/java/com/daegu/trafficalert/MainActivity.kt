@@ -89,6 +89,7 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(Unit) {
                     runCatching {
+                        prefs.purgeLegacyAlertCacheIfNeeded(alertDao)
                         syncRepo.refreshDashboard("p_am_beomeo_buk")
                     }
                 }

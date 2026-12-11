@@ -147,18 +147,18 @@ fun DaeguMapScreen(
     var pointerStyle by remember { mutableStateOf("ARROW") }
     var focusedLatLng by remember { mutableStateOf<WaypointLatLng?>(null) }
     var fitRouteSeq by remember { mutableIntStateOf(0) }
-    var useGoogleEmbed by remember { mutableStateOf(true) }
+    var useGoogleEmbed by remember { mutableStateOf(false) }
     var cardPaused by remember { mutableStateOf(false) }
     var mapDiagnostic by remember(googleMapsKey, useGoogleEmbed) {
         mutableStateOf(
             when {
                 googleMapsKey.isNotBlank() -> "Google Maps + TrafficLayer 로딩 중..."
-                useGoogleEmbed -> "구글 지도(내장 뷰) 활성화됨 — 실시간 GPS 포인터는 [HUD지도] 전환"
-                else -> "T-800 실시간 HUD 도로타일 지도 구동 중"
+                useGoogleEmbed -> "구글 지도 웹 뷰 로딩 중 (턴바이턴은 하단 [구글맵 내비])"
+                else -> "T-800 실시간 HUD 도로 지도 · 하단 [구글맵 내비]로 바로 길안내"
             }
         )
     }
-    var activeMapEngine by remember { mutableStateOf(if (googleMapsKey.isBlank()) "GOOGLE_EMBED" else "LOADING") }
+    var activeMapEngine by remember { mutableStateOf(if (googleMapsKey.isBlank()) "HUD_TILE" else "LOADING") }
 
     var hasLocationPermission by remember {
         mutableStateOf(
@@ -246,11 +246,19 @@ fun DaeguMapScreen(
         else preset.routeBWaypoints
     }
 
-    // 우측 상단 플로팅 알람 카드용 이벤트 목록 조합 (최대 3개, 사고=빨강 / 급정체=주황 / 공사·통제=노랑)
+    // 우측 상단 플로팅 알람 카드용 이벤트 목록 조합 (최근 30분 이내 실측 이벤트만 표시, 최대 3개)
     val refPos = userLatLng ?: DEFAULT_DAEGU
-    val eventCards = remember(activeNav?.incidents, recentAlerts, snapshot?.summaryOneLine, snapshot?.grade, dismissedCardIds, refPos) {
+    val freshAlerts = remember(recentAlerts) {
+        val nowMs = System.currentTimeMillis()
+        val isoFmt = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
+        recentAlerts.filter { al ->
+            val ts = runCatching { isoFmt.parse(al.evaluatedAt)?.time }.getOrNull() ?: 0L
+            (nowMs - ts) in 0L..(30L * 60L * 1000L)
+        }
+    }
+    val eventCards = remember(activeNav?.incidents, freshAlerts, snapshot?.summaryOneLine, snapshot?.grade, dismissedCardIds, refPos) {
         val list = mutableListOf<MapEventCardItem>()
-        recentAlerts.take(3).forEach { al ->
+        freshAlerts.take(3).forEach { al ->
             val g = TrafficGrade.fromRaw(al.grade)
             val color = when {
                 al.alertType.contains("CONGESTION") || g == TrafficGrade.WARNING -> Color(0xFFFF8C00)
@@ -290,17 +298,21 @@ fun DaeguMapScreen(
                 isSurge -> "급정체"
                 else -> "공사·통제"
             }
+            val sourceTag = buildString {
+                append(inc.sourceName.ifBlank { "대구교통센터" })
+                if (inc.timeRange.isNotBlank()) append(" ${inc.timeRange}")
+            }
             list.add(
                 MapEventCardItem(
                     id = "inc_${idx}_${inc.locationText}",
-                    badge = badge,
+                    badge = "$badge · ${inc.severity.ifBlank { "실측" }}",
                     title = inc.locationText.ifBlank { "대구 구간 이벤트" },
-                    message = inc.title,
+                    message = "[$sourceTag] ${inc.title}",
                     accentColor = color,
                     distanceKm = mapDistanceKm(refPos, inc.lat, inc.lng),
                     lat = inc.lat,
                     lng = inc.lng,
-                    occurredLabel = snapshot?.updatedAtLabel ?: "방금",
+                    occurredLabel = inc.timeRange.ifBlank { snapshot?.updatedAtLabel ?: "방금" },
                 )
             )
         }
@@ -398,16 +410,17 @@ fun DaeguMapScreen(
             .background(T800Colors.BgPrimary),
     ) {
         // 1) 전체 화면 실시간 이동 지도
-        // - 구글지도 모드(API 키 미설정 시): X-Frame-Options 차단을 피하기 위해 WebView 최상위 URL로 Google Maps 웹 경로를 직접 로드!
-        // - HUD지도 모드(또는 Google Maps API 키 설정 시): JS SDK / 도로타일 캔버스 + 회전 GPS 포인터
+        // - 기본값(HUD지도): 실시간 도로 타일 + OSRM 실제 경로 + 회전 발광 GPS 포인터가 즉시 뜸
+        // - [구글웹] 전환 시: GPS 틱마다 리로드되지 않도록 경로 시작/도착점 고정 URL로 1회 로드
         val activePtsNow = if (selectedRoute == "ALT_B") routeBPoints else routeAPoints
-        val startPtNow = userLatLng ?: activePtsNow.firstOrNull() ?: DEFAULT_DAEGU
+        val startPtFixed = activePtsNow.firstOrNull() ?: DEFAULT_DAEGU
         val endPtNow = activePtsNow.lastOrNull() ?: WaypointLatLng(35.9080, 128.5830)
-        val directGoogleMapsUrl =
+        val directGoogleMapsUrl = remember(startPtFixed, endPtNow) {
             "https://www.google.com/maps/dir/?api=1" +
-                "&origin=${"%.5f".format(startPtNow.lat)},${"%.5f".format(startPtNow.lng)}" +
+                "&origin=${"%.5f".format(startPtFixed.lat)},${"%.5f".format(startPtFixed.lng)}" +
                 "&destination=${"%.5f".format(endPtNow.lat)},${"%.5f".format(endPtNow.lng)}" +
                 "&travelmode=driving&hl=ko"
+        }
 
         if (googleMapsKey.isBlank() && useGoogleEmbed) {
             AndroidView(
@@ -686,7 +699,7 @@ fun DaeguMapScreen(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(
-                        text = if (useGoogleEmbed) "구글지도" else "HUD지도",
+                        text = if (useGoogleEmbed) "구글웹" else "HUD지도",
                         color = if (useGoogleEmbed) T800Colors.BgPrimary else T800Colors.HudCyan,
                         modifier = Modifier
                             .background(if (useGoogleEmbed) T800Colors.HudCyan else T800Colors.BgPrimary)
@@ -766,9 +779,7 @@ fun DaeguMapScreen(
                 } else {
                     HudActionButton("새로고침", Modifier.weight(1f), onRefreshLive)
                 }
-                HudActionButton(
-                    label = "구글맵 내비",
-                    modifier = Modifier.weight(1f),
+                Button(
                     onClick = {
                         val dest = activeNav?.destinationLabel ?: preset.label
                         val endPt = routeAPoints.lastOrNull()
@@ -779,7 +790,12 @@ fun DaeguMapScreen(
                             lng = activeNav?.destinationLng ?: endPt?.lng,
                         )
                     },
-                )
+                    modifier = Modifier.weight(1.2f),
+                    shape = RectangleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = T800Colors.HudCyan),
+                ) {
+                    Text("구글맵 내비", color = T800Colors.BgPrimary, fontWeight = FontWeight.Bold)
+                }
                 Button(
                     onClick = onStopNavigation,
                     modifier = Modifier.weight(1f),
