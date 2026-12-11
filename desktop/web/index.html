@@ -46,29 +46,45 @@
       </div>
 
       <!-- 주 이용 경로 AM/PM 1-탭 스위처 -->
-      <div class="hud-panel direction-box" style="--accent: var(--hud-cyan);">
-        <div class="mono-label cyan-text">PRIMARY CORRIDOR</div>
+      <div class="hud-panel direction-box" style="--accent: var(--hud-danger);">
+        <div class="mono-label danger-text">CORRIDOR // TARGET LOCK</div>
         <button id="btn-dir-am" class="dir-btn active" data-dir="AM">
-          <span>오전 출근</span>
+          <div class="dir-head"><span>오전 출근</span><span class="mono-badge">AM // LOCK</span></div>
           <small>수성구(범어동) → 대구 북구</small>
         </button>
         <button id="btn-dir-pm" class="dir-btn" data-dir="PM">
-          <span>오후 퇴근</span>
+          <div class="dir-head"><span>오후 퇴근</span><span class="mono-badge">PM // LOCK</span></div>
           <small>대구 북구 → 수성구(범어동)</small>
         </button>
         <div id="calendar-sidebar-routes" class="cal-sidebar-list"></div>
       </div>
 
       <nav class="nav-list">
-        <button class="nav-btn active" data-view="dashboard">01. T-800 대시보드</button>
-        <button class="nav-btn" data-view="map">02. 대구 A/B 레이더 지도</button>
-        <button class="nav-btn" data-view="incidents">03. 돌발·혼잡 상세</button>
-        <button class="nav-btn" data-view="setup">04. API 연결·프로필 설정</button>
+        <button class="nav-btn active" data-view="dashboard">
+          <span class="nav-code">SYS-01</span>
+          <span class="nav-label">01. T-800 대시보드</span>
+          <span class="nav-led"></span>
+        </button>
+        <button class="nav-btn" data-view="map">
+          <span class="nav-code">RDR-02</span>
+          <span class="nav-label">02. 대구 A/B 레이더 지도</span>
+          <span class="nav-led"></span>
+        </button>
+        <button class="nav-btn" data-view="incidents">
+          <span class="nav-code">INC-03</span>
+          <span class="nav-label">03. 돌발·혼잡 상세</span>
+          <span class="nav-led"></span>
+        </button>
+        <button class="nav-btn" data-view="setup">
+          <span class="nav-code">API-04</span>
+          <span class="nav-label">04. API 연결·프로필 설정</span>
+          <span class="nav-led"></span>
+        </button>
       </nav>
 
       <!-- PC 테스트 시뮬레이터 -->
-      <section class="sim-box hud-panel">
-        <div class="mono-label cyan-text">T-800 SCENARIO INJECTOR</div>
+      <section class="sim-box hud-panel" style="--accent: var(--hud-danger);">
+        <div class="mono-label danger-text">CYBERDYNE // OVERRIDE INJECTOR</div>
         <p class="sim-desc">API 키 연결 전에도 범어동⇄북구 경로상 혼잡·교통량 급증·도로 공사 알림을 즉시 검증합니다.</p>
         <div class="sim-grid">
           <button class="sim-btn caution" data-sim="congestion">도로 혼잡 (+7분)</button>
@@ -78,7 +94,7 @@
           <button class="sim-btn cyan" data-sim="resolved">정체 해소</button>
           <button class="sim-btn danger" data-sim="outage">API 장애 / 복구</button>
         </div>
-        <button id="btn-live-collect" class="action-btn full">실API 1회 수집 실행</button>
+        <button id="btn-live-collect" class="action-btn full t800-scan-btn">실API 1회 수집 실행</button>
         <label class="toggle-row">
           <input type="checkbox" id="chk-driving-mode" />
           <span>운전 중 HUD(큰 글자 모드)</span>

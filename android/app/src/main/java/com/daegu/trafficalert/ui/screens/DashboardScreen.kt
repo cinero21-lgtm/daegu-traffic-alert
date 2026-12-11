@@ -235,7 +235,7 @@ private fun QuickNavMiniBar(
     var destText by remember { mutableStateOf("") }
     val quickChips = listOf("엑스코", "동대구역", "성서공단", "칠곡", "수성못")
 
-    T800HudPanel(modifier = Modifier.fillMaxWidth(), accentColor = T800Colors.HudCyan) {
+    T800HudPanel(modifier = Modifier.fillMaxWidth(), accentColor = T800Colors.HudDanger) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -243,8 +243,8 @@ private fun QuickNavMiniBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "작은 네비 메뉴 · 시간 설정 없이 바로 운행",
-                    color = T800Colors.HudCyan,
+                    text = "CYBERDYNE T-800 // 바로 운행 타겟 지정",
+                    color = T800Colors.HudDanger,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                 )

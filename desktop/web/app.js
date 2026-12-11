@@ -236,7 +236,14 @@ function renderDashboard() {
           <div class="t800-optic-frame">
             <img src="/assets/card_normal_hud.png" alt="T-800 대기 광학 HUD" />
             <div class="optic-reticle"></div>
-            <span class="mono-label cyan-text optic-tag">OPTIC // STANDBY MODE</span>
+            <svg class="t800-reticle-svg" viewBox="0 0 320 180" preserveAspectRatio="none" aria-hidden="true">
+              <circle cx="205" cy="72" r="24" fill="none" stroke="rgba(255,34,34,0.62)" stroke-width="1.2" stroke-dasharray="4 3" />
+              <circle class="t800-iris-dot" cx="205" cy="72" r="3.5" fill="#ff2222" />
+              <line x1="170" y1="72" x2="195" y2="72" stroke="rgba(255,34,34,0.65)" stroke-width="1" />
+              <line x1="215" y1="72" x2="240" y2="72" stroke="rgba(255,34,34,0.65)" stroke-width="1" />
+              <text x="12" y="20" fill="#ff4d47" font-family="monospace" font-size="10">CYBERDYNE MODEL 101 // STANDBY</text>
+            </svg>
+            <span class="mono-label danger-text optic-tag">OPTIC // TARGET STANDBY</span>
           </div>
         </div>
       </div>
@@ -312,6 +319,14 @@ function renderDashboard() {
         <div class="t800-optic-frame">
           <img src="${opticImg}" alt="T-800 광학 센서 상태" />
           <div class="optic-reticle"></div>
+          <svg class="t800-reticle-svg" viewBox="0 0 320 180" preserveAspectRatio="none" aria-hidden="true">
+            <circle cx="205" cy="72" r="26" fill="none" stroke="rgba(255,34,34,0.72)" stroke-width="1.3" stroke-dasharray="5 3" />
+            <circle class="t800-iris-dot" cx="205" cy="72" r="3.8" fill="#ff2222" />
+            <line x1="166" y1="72" x2="193" y2="72" stroke="rgba(255,34,34,0.72)" stroke-width="1.1" />
+            <line x1="217" y1="72" x2="244" y2="72" stroke="rgba(255,34,34,0.72)" stroke-width="1.1" />
+            <line x1="205" y1="38" x2="205" y2="60" stroke="rgba(255,34,34,0.6)" stroke-width="1" />
+            <text x="12" y="20" fill="#ff4d47" font-family="monospace" font-size="10">CPU 6502 // OPTIC SCAN 085</text>
+          </svg>
           <span class="mono-label ${meta.cls} optic-tag">${esc(opticTag)}</span>
         </div>
       </div>
