@@ -804,15 +804,42 @@ function stopDrivingPoll() {
   }
 }
 
+function raceWithin(promise, ms, fallbackValue, label) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const t = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      console.warn(`[DRIVE-DIAG] ${label} ${ms}ms 타임아웃 -> 비동기 백그라운드 전환`);
+      resolve({ timedOut: true, value: fallbackValue });
+    }, ms);
+    Promise.resolve(promise)
+      .then((value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(t);
+        resolve({ timedOut: false, value });
+      })
+      .catch((err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(t);
+        console.warn(`[DRIVE-DIAG] ${label} 실패:`, err?.message || err);
+        resolve({ timedOut: false, error: err, value: fallbackValue });
+      });
+  });
+}
+
 async function pollPublicRoadEvents() {
   try {
     const feed = await apiJson("/traffic/feed?refresh=1");
-    const newCards = roadEventDetector.processFeed(feed, state.userLocation || { lat: 35.8714, lng: 128.6014 });
+    const newCards = roadEventDetector.processFeed(feed, state.userLocation || { lat: 35.8589, lng: 128.6306 });
     alertCardStack.pushMany(newCards);
     await refreshAll();
     await drainDesktopNotifications();
-  } catch {
-    await refreshAll();
+  } catch (err) {
+    console.warn("[DRIVE-DIAG] 도로 이벤트 폴링 지연:", err?.message || err);
+    await refreshAll().catch(() => {});
   }
 }
 
@@ -822,6 +849,7 @@ function startDrivingPoll() {
 }
 
 async function startImmediateDrive(destOverride = null) {
+  const startedAt = Date.now();
   const originInput = document.getElementById("nav-origin");
   const destInput = document.getElementById("nav-dest");
   const startBtn = document.getElementById("btn-nav-start");
@@ -831,12 +859,15 @@ async function startImmediateDrive(destOverride = null) {
   state.driveState = "LOADING";
   if (startBtn) {
     startBtn.disabled = true;
-    startBtn.textContent = "로딩 중...";
+    startBtn.textContent = "운행 준비...";
   }
   overlay?.classList.remove("hidden");
-  setLoadingStep("step-gps", "[진행] 초기 GPS 위치 확인 중...");
-  setLoadingStep("step-map", "[진행] Google Maps / TrafficLayer 준비 중...");
-  setLoadingStep("step-api", "[진행] 기존 공공데이터 API 교통·돌발 로딩 중...");
+  setLoadingStep("step-gps", "[진행] GPS 위치 확인 중 (최대 1초 후 범어동 기본좌표로 즉시 진입)...");
+  setLoadingStep("step-map", "[진행] Google Maps / 주행 지도 준비 중...");
+  setLoadingStep("step-api", "[진행] 공공데이터 API 연결 (비동기 백그라운드 수신)...");
+
+  const BEOMEO_DEFAULT = { lat: 35.8589, lng: 128.6306, isFallback: true };
+  let enteredDriving = false;
 
   try {
     roadEventDetector.reset();
@@ -845,62 +876,101 @@ async function startImmediateDrive(destOverride = null) {
     const originText = originInput?.value.trim() || "범어동";
     const destinationText = destInput?.value.trim() || "북구";
 
-    const [initPosRes, mapsCfgRes, navStartRes] = await Promise.allSettled([
-      locationTracker.acquireInitialPosition(5000).then((pos) => {
-        setLoadingStep("step-gps", pos.isFallback ? "[폴백] 대구 중심(35.8714, 128.6014) 준비 완료" : `[완료] GPS (${pos.lat.toFixed(4)}, ${pos.lng.toFixed(4)})`);
-        return pos;
+    const gpsPromise = locationTracker.acquireInitialPosition(950);
+    const mapsCfgPromise = apiJson("/config/maps-client").catch(() => ({ googleMapsApiKey: "" }));
+    const navStartPromise = apiJson("/navigation/start", {
+      method: "POST",
+      body: JSON.stringify({
+        originText,
+        destinationText,
+        originLat: state.userLocation?.lat ?? null,
+        originLng: state.userLocation?.lng ?? null,
+        watchMode: "IMMEDIATE",
       }),
-      apiJson("/config/maps-client").catch(() => ({ googleMapsApiKey: "" })),
-      apiJson("/navigation/start", {
-        method: "POST",
-        body: JSON.stringify({
-          originText,
-          destinationText,
-          originLat: state.userLocation?.lat ?? null,
-          originLng: state.userLocation?.lng ?? null,
-          watchMode: "IMMEDIATE",
-        }),
-      }).then(async (started) => {
-        const feed = await apiJson("/traffic/feed").catch(() => ({ links: [], incidents: started?.dashboard?.incidents ?? [] }));
-        setLoadingStep("step-api", `[완료] 공공데이터 링크 ${feed.linkCount ?? 0}개 · 돌발 ${feed.incidents?.length ?? 0}건 로드`);
-        return { started, feed };
-      }),
+    });
+
+    // 최대 1.1초 내 반드시 맵 화면으로 진입시키는 non-blocking 레이스
+    const [gpsRace, mapsRace, navRace] = await Promise.all([
+      raceWithin(gpsPromise, 950, BEOMEO_DEFAULT, "initialGPS"),
+      raceWithin(mapsCfgPromise, 850, { googleMapsApiKey: "" }, "mapsConfig"),
+      raceWithin(navStartPromise, 950, null, "navigationStart"),
     ]);
 
-    const initPos = initPosRes.status === "fulfilled" ? initPosRes.value : { lat: 35.8714, lng: 128.6014, isFallback: true };
-    const mapsCfg = mapsCfgRes.status === "fulfilled" ? mapsCfgRes.value : { googleMapsApiKey: "" };
+    const initPos = gpsRace.value || BEOMEO_DEFAULT;
+    const mapsCfg = mapsRace.value || { googleMapsApiKey: "" };
     state.googleMapsKey = mapsCfg.googleMapsApiKey || "";
 
-    if (navStartRes.status === "fulfilled") {
-      const { started, feed } = navStartRes.value;
-      state.navResult = started.search;
-      state.dashboard = started.dashboard;
+    if (navRace.value?.search) {
+      state.navResult = navRace.value.search;
+      state.dashboard = navRace.value.dashboard;
       state.direction = "NAV";
-      state.activeProfileId = started.profileId;
+      state.activeProfileId = navRace.value.profileId;
+    }
 
-      const mapRes = await drivingMap.init({
+    const mapRace = await raceWithin(
+      drivingMap.init({
         googleMapsKey: state.googleMapsKey,
         initialCenter: initPos,
-      });
-      setLoadingStep("step-map", `[완료] 지도 엔진 (${mapRes.engine}) 초기화 완료`);
+        mode: "NAVI",
+      }),
+      450,
+      { engine: "OSM_CANVAS_FALLBACK" },
+      "drivingMapInit"
+    );
+    const mapRes = mapRace.value || { engine: "OSM_CANVAS_FALLBACK" };
+    setLoadingStep("step-map", `[완료] 지도 엔진 (${mapRes.engine}) 활성화`);
 
+    // 1.5초 이내 즉시 운행 모드 전환 완료
+    state.driveState = "DRIVING";
+    enteredDriving = true;
+    switchView("map");
+    drivingMap.setViewMode("NAVI");
+    document.getElementById("btn-view-navi")?.classList.add("active");
+    document.getElementById("btn-view-map")?.classList.remove("active");
+    renderMapCanvas();
+    locationTracker.resumeFollow();
+    locationTracker.startWatch();
+    startDrivingPoll();
+
+    console.info(`[DRIVE-DIAG] 바로 운행 모드 전환 완료 (${Date.now() - startedAt}ms, engine=${mapRes.engine})`);
+
+    // 백그라운드에서 늦은 응답(/navigation/start, /traffic/feed) 마저 반영 (UI 블로킹 없음)
+    navStartPromise
+      .then(async (started) => {
+        if (!started?.search || state.driveState !== "DRIVING") return;
+        state.navResult = started.search;
+        state.dashboard = started.dashboard;
+        state.direction = "NAV";
+        state.activeProfileId = started.profileId;
+        renderMapCanvas();
+        const feed = await apiJson("/traffic/feed?refresh=1").catch(() => ({
+          links: [],
+          incidents: started?.dashboard?.incidents ?? [],
+        }));
+        const curPos = locationTracker.getPosition() || initPos;
+        const initialCards = roadEventDetector.processFeed(feed, curPos);
+        alertCardStack.pushMany(initialCards);
+        await drainDesktopNotifications().catch(() => {});
+        console.info(`[DRIVE-DIAG] 백그라운드 경로·공공데이터 반영 완료 (links=${feed.linkCount ?? 0}, incidents=${feed.incidents?.length ?? 0})`);
+      })
+      .catch((bgErr) => {
+        console.warn("[DRIVE-DIAG] 백그라운드 /navigation/start 실패 (지도 운행 계속):", bgErr?.message || bgErr);
+      });
+
+    showToast("[OK] 실시간 운행 모드 가동", `${destinationText} 방향 · GPS 수신 및 공공데이터 백그라운드 갱신 중`);
+  } catch (err) {
+    console.error("[DRIVE-DIAG] startImmediateDrive 예외:", err);
+    if (!enteredDriving) {
+      // 예외가 나도 절대 스캔 화면에 갇히지 않고 범어동 기준 지도로 강제 진입
+      await drivingMap.init({ googleMapsKey: state.googleMapsKey || "", initialCenter: BEOMEO_DEFAULT, mode: "NAVI" }).catch(() => {});
       state.driveState = "DRIVING";
       switchView("map");
       renderMapCanvas();
       locationTracker.resumeFollow();
       locationTracker.startWatch();
       startDrivingPoll();
-
-      const initialCards = roadEventDetector.processFeed(feed, initPos);
-      alertCardStack.pushMany(initialCards);
-      await drainDesktopNotifications();
-      showToast("[OK] 실시간 운행 모드 시작", `${started.search.destination.label} · 발광 내 위치 및 이벤트 감지 활성`);
-    } else {
-      throw navStartRes.reason;
+      showToast("[폴백 진입] 기본 좌표 운행 시작", err?.message || "초기화 지연 — 지도 모드로 즉시 전환됨", "WARNING");
     }
-  } catch (err) {
-    state.driveState = "IDLE";
-    showToast("[!] 바로 운행 실패", err?.message || "초기화 오류", "WARNING");
   } finally {
     overlay?.classList.add("hidden");
     if (startBtn) {
@@ -1267,13 +1337,39 @@ async function boot() {
   });
 
   document.getElementById("btn-sched-register").onclick = () => registerScheduledNav();
-  document.getElementById("btn-use-gps").onclick = () => locationTracker.acquireInitialPosition(5000);
+  document.getElementById("btn-use-gps").onclick = () => locationTracker.acquireInitialPosition(1200);
   document.getElementById("btn-gps-toggle").onclick = () => {
     if (locationTracker.isWatching()) locationTracker.cleanup();
     else locationTracker.startWatch();
     renderLiveDriveHud();
   };
-  document.getElementById("btn-recenter-gps").onclick = () => locationTracker.resumeFollow();
+  document.getElementById("btn-view-navi").onclick = () => {
+    drivingMap.setViewMode("NAVI");
+    locationTracker.resumeFollow();
+    document.getElementById("btn-view-navi").classList.add("active");
+    document.getElementById("btn-view-map").classList.remove("active");
+    renderLiveDriveHud();
+  };
+  document.getElementById("btn-view-map").onclick = () => {
+    locationTracker.pauseFollow();
+    drivingMap.setViewMode("MAP");
+    document.getElementById("btn-view-map").classList.add("active");
+    document.getElementById("btn-view-navi").classList.remove("active");
+    renderLiveDriveHud();
+  };
+  document.getElementById("btn-pointer-style").onclick = () => {
+    const cur = drivingMap.getState().pointerStyle;
+    const next = drivingMap.setPointerStyle(cur === "ARROW" ? "CAR" : "ARROW");
+    document.getElementById("btn-pointer-style").textContent = next === "CAR" ? "포인터: 자동차" : "포인터: 화살표";
+  };
+  document.getElementById("btn-map-zoom-in").onclick = () => drivingMap.adjustZoom(1);
+  document.getElementById("btn-map-zoom-out").onclick = () => drivingMap.adjustZoom(-1);
+  document.getElementById("btn-recenter-gps").onclick = () => {
+    drivingMap.setViewMode("NAVI");
+    document.getElementById("btn-view-navi")?.classList.add("active");
+    document.getElementById("btn-view-map")?.classList.remove("active");
+    locationTracker.resumeFollow();
+  };
   document.getElementById("btn-dev-toggle").onclick = () => {
     document.getElementById("dev-test-panel")?.classList.toggle("hidden");
   };
@@ -1339,10 +1435,6 @@ async function boot() {
     const el = document.getElementById("tel-clock");
     if (el) el.textContent = new Date().toTimeString().slice(0, 8);
   }, 1000);
-
-  if ("Notification" in window && Notification.permission === "default") {
-    Notification.requestPermission().catch(() => {});
-  }
 
   // 스플래시는 백엔드 응답을 기다리지 않고 300ms 후 즉시 해제 (스캔 무한 대기 차단)
   setTimeout(() => {

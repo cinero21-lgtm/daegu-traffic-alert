@@ -84,23 +84,23 @@ class MainActivity : ComponentActivity() {
                         navBusy = navBusy,
                         navError = navError,
                         onStartImmediateDrive = { origin, dest ->
-                            navBusy = true
+                            navBusy = false
                             navError = null
+                            screen = AppScreen.Map
                             val gpsCoords = readLastKnownGps()
                             scope.launch {
-                                val res = syncRepo.startImmediateNavigation(
-                                    originText = origin,
-                                    destinationText = dest,
-                                    originLat = gpsCoords?.first,
-                                    originLng = gpsCoords?.second,
-                                )
-                                navBusy = false
-                                res.onSuccess { session ->
+                                val res = runCatching {
+                                    syncRepo.startImmediateNavigation(
+                                        originText = origin,
+                                        destinationText = dest,
+                                        originLat = gpsCoords?.first,
+                                        originLng = gpsCoords?.second,
+                                    )
+                                }.getOrNull()
+                                res?.onSuccess { session ->
                                     activeNav = session
-                                    screen = AppScreen.Map
-                                }.onFailure { err ->
+                                }?.onFailure { err ->
                                     navError = err.message ?: "연결 확인 필요"
-                                    screen = AppScreen.Map
                                 }
                             }
                         },

@@ -168,7 +168,10 @@
         <div class="view-header">
           <h2>실시간 주행 지도 · 내 위치 &amp; 도로 이벤트 알람</h2>
           <div class="btn-group">
-            <button id="btn-gps-toggle" class="action-btn">📍 내 위치 추적</button>
+            <button id="btn-view-navi" class="action-btn active">내비 모드</button>
+            <button id="btn-view-map" class="action-btn">지도 모드</button>
+            <button id="btn-pointer-style" class="action-btn">포인터: 화살표</button>
+            <button id="btn-gps-toggle" class="action-btn">📍 추적 중</button>
             <button id="btn-open-gmap-nav" class="action-btn">Google Maps 네비</button>
             <button id="btn-dev-toggle" class="action-btn">DEV 테스트</button>
             <button id="btn-map-a" class="action-btn active">[*] 주 경로(A)</button>
@@ -192,6 +195,10 @@
         </div>
         <div class="hud-panel map-panel">
           <div id="map-floating-alerts" class="map-floating-alerts"></div>
+          <div class="map-zoom-controls">
+            <button id="btn-map-zoom-in" class="action-btn" title="확대">+</button>
+            <button id="btn-map-zoom-out" class="action-btn" title="축소">-</button>
+          </div>
           <button id="btn-recenter-gps" class="action-btn primary recenter-btn hidden">내 위치로 복귀</button>
           <div id="gmap-live-stage" class="gmap-stage hidden"></div>
           <canvas id="daegu-map-canvas"></canvas>
@@ -218,6 +225,15 @@
     </main>
   </div>
 
+  <script>
+    setTimeout(function () {
+      var s = document.getElementById("splash-screen");
+      if (s && s.parentNode) {
+        s.classList.add("fade-out");
+        setTimeout(function () { if (s.parentNode) s.parentNode.removeChild(s); }, 250);
+      }
+    }, 1200);
+  </script>
   <script type="module" src="/web/app.js"></script>
 </body>
 </html>

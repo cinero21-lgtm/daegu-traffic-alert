@@ -69,7 +69,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-private val DEFAULT_DAEGU = WaypointLatLng(35.8714, 128.6014)
+private val DEFAULT_DAEGU = WaypointLatLng(35.8589, 128.6306)
 
 private data class MapEventCardItem(
     val id: String,
@@ -125,6 +125,8 @@ fun DaeguMapScreen(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var dismissedCardIds by remember { mutableStateOf(setOf<String>()) }
     var autoFollow by remember { mutableStateOf(true) }
+    var viewMode by remember { mutableStateOf("NAVI") }
+    var pointerStyle by remember { mutableStateOf("ARROW") }
     var focusedLatLng by remember { mutableStateOf<WaypointLatLng?>(null) }
     var cardPaused by remember { mutableStateOf(false) }
 
@@ -299,7 +301,7 @@ fun DaeguMapScreen(
     }
 
     // WebView 지도에 경로·위치·이벤트 실시간 동기화
-    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, userBearingDeg, selectedRoute, routeAPoints, routeBPoints, activeNav?.incidents, autoFollow, focusedLatLng) {
+    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, userBearingDeg, selectedRoute, routeAPoints, routeBPoints, activeNav?.incidents, autoFollow, focusedLatLng, viewMode, pointerStyle) {
         val wv = webViewRef ?: return@LaunchedEffect
         val activePts = if (selectedRoute == "ALT_B") routeBPoints else routeAPoints
         val u = userLatLng ?: activePts.firstOrNull() ?: DEFAULT_DAEGU
@@ -315,6 +317,8 @@ fun DaeguMapScreen(
             put("speedKmh", userSpeedKmh ?: 0)
             put("bearingDeg", userBearingDeg)
             put("autoFollow", autoFollow)
+            put("viewMode", viewMode)
+            put("pointerStyle", pointerStyle)
             if (focusedLatLng != null) {
                 put("focusLat", focusedLatLng?.lat)
                 put("focusLng", focusedLatLng?.lng)
@@ -521,6 +525,26 @@ fun DaeguMapScreen(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
+                        text = if (viewMode == "NAVI") "내비모드" else "지도모드",
+                        color = T800Colors.HudCyan,
+                        modifier = Modifier
+                            .border(1.dp, T800Colors.HudCyan, RectangleShape)
+                            .clickable {
+                                viewMode = if (viewMode == "NAVI") "MAP" else "NAVI"
+                                autoFollow = viewMode == "NAVI"
+                                if (autoFollow) focusedLatLng = null
+                            }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                    Text(
+                        text = if (pointerStyle == "CAR") "차량" else "화살표",
+                        color = T800Colors.TextPrimary,
+                        modifier = Modifier
+                            .border(1.dp, T800Colors.BorderMetal, RectangleShape)
+                            .clickable { pointerStyle = if (pointerStyle == "ARROW") "CAR" else "ARROW" }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                    Text(
                         text = if (selectedRoute == "PRIMARY_A") "[A]" else "A",
                         color = if (selectedRoute == "PRIMARY_A") T800Colors.HudCyan else T800Colors.TextMuted,
                         modifier = Modifier
@@ -619,11 +643,11 @@ private fun buildDrivingMapHtml(googleMapsKey: String): String {
 <canvas id="tileCanvas"></canvas>
 <script>
 const GOOGLE_KEY = "$safeKey";
-let driveState = { route: [], incidents: [], userLat: 35.8714, userLng: 128.6014, hasGps: false, speedKmh: 0, autoFollow: true };
-let viewCenter = { lat: 35.8714, lng: 128.6014 };
+let driveState = { route: [], incidents: [], userLat: 35.8589, userLng: 128.6306, hasGps: false, speedKmh: 0, autoFollow: true, viewMode: "NAVI", pointerStyle: "ARROW" };
+let viewCenter = { lat: 35.8589, lng: 128.6306 };
 let dragActive = false, dragPrev = null;
 const tileCache = new Map();
-let gmap = null, gPoly = null, gIncMarkers = [], gUserOverlay = null;
+let gmap = null, gPoly = null, gIncMarkers = [], gUserOverlay = null, lastGMode = "NAVI";
 
 function getOsmTile(z, x, y) {
   const k = z + "/" + x + "/" + y;
@@ -659,9 +683,9 @@ function drawOsmCanvas() {
   ctx.fillStyle = "#0b1118";
   ctx.fillRect(0, 0, w, h);
 
-  const z = 14;
-  const uLat = driveState.userLat || 35.8714;
-  const uLng = driveState.userLng || 128.6014;
+  const z = driveState.viewMode === "MAP" ? 13 : 16;
+  const uLat = driveState.userLat || 35.8589;
+  const uLng = driveState.userLng || 128.6306;
   if (driveState.focusLat != null && driveState.focusLng != null) {
     viewCenter = { lat: driveState.focusLat, lng: driveState.focusLng };
   } else if (driveState.autoFollow !== false) {
@@ -729,17 +753,27 @@ function drawOsmCanvas() {
   ctx.save();
   ctx.translate(me.x, me.y);
   ctx.rotate(rad);
-  ctx.beginPath();
-  ctx.moveTo(0, -17);
-  ctx.lineTo(13, 14);
-  ctx.lineTo(0, 8);
-  ctx.lineTo(-13, 14);
-  ctx.closePath();
-  ctx.fillStyle = "#00f5ff";
-  ctx.fill();
-  ctx.strokeStyle = "#ffffff";
-  ctx.lineWidth = 2.8;
-  ctx.stroke();
+  if (driveState.pointerStyle === "CAR") {
+    ctx.fillStyle = "#00f5ff";
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2;
+    ctx.fillRect(-9, -15, 18, 30);
+    ctx.strokeRect(-9, -15, 18, 30);
+    ctx.fillStyle = "#ffe66d";
+    ctx.beginPath(); ctx.moveTo(0, -21); ctx.lineTo(5, -15); ctx.lineTo(-5, -15); ctx.closePath(); ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(0, -17);
+    ctx.lineTo(13, 14);
+    ctx.lineTo(0, 8);
+    ctx.lineTo(-13, 14);
+    ctx.closePath();
+    ctx.fillStyle = "#00f5ff";
+    ctx.fill();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2.8;
+    ctx.stroke();
+  }
   ctx.restore();
 
   requestAnimationFrame(drawOsmCanvas);
@@ -747,7 +781,17 @@ function drawOsmCanvas() {
 
 function syncGoogleMap() {
   if (!gmap || !window.google?.maps) return;
-  const c = { lat: driveState.userLat || 35.8714, lng: driveState.userLng || 128.6014 };
+  const c = { lat: driveState.userLat || 35.8589, lng: driveState.userLng || 128.6306 };
+  if (driveState.viewMode !== lastGMode) {
+    lastGMode = driveState.viewMode || "NAVI";
+    if (lastGMode === "MAP") {
+      try { gmap.setTilt(0); gmap.setHeading(0); } catch {}
+      gmap.setZoom(13);
+    } else {
+      try { gmap.setTilt(45); gmap.setHeading(driveState.bearingDeg || 0); } catch {}
+      gmap.setZoom(17);
+    }
+  }
   if (driveState.focusLat != null && driveState.focusLng != null) {
     gmap.panTo({ lat: driveState.focusLat, lng: driveState.focusLng });
   } else if (driveState.autoFollow !== false) {
@@ -782,9 +826,11 @@ if (GOOGLE_KEY) {
     const el = document.getElementById("gmap");
     el.style.display = "block";
     gmap = new google.maps.Map(el, {
-      center: { lat: driveState.userLat || 35.8714, lng: driveState.userLng || 128.6014 },
-      zoom: 15,
-      disableDefaultUI: true
+      center: { lat: driveState.userLat || 35.8589, lng: driveState.userLng || 128.6306 },
+      zoom: 17,
+      tilt: 45,
+      gestureHandling: "greedy",
+      disableDefaultUI: false
     });
     new google.maps.TrafficLayer().setMap(gmap);
     gmap.addListener("dragstart", () => { window.AndroidMapBridge?.onUserDrag?.(); });

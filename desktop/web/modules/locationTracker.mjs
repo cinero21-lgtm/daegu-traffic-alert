@@ -1,12 +1,12 @@
 export const DEFAULT_DAEGU_CENTER = Object.freeze({
-  lat: 35.8714,
-  lng: 128.6014,
+  lat: 35.8589,
+  lng: 128.6306,
 });
 
 /**
  * 실시간 GPS 위치 추적 및 지도 자동 추적(Auto-Follow) 상태 관리자.
  * - enableHighAccuracy: true로 navigator.geolocation.watchPosition 구독
- * - 권한 거부/타임아웃 시 대구 중심(35.8714, 128.6014) 안전 폴백
+ * - 권한 거부/타임아웃 시 대구 수성구 범어동(35.8589, 128.6306) 안전 폴백
  * - cleanup() 호출 시 watchPosition 핸들을 완전히 해제
  */
 export function createLocationTracker({
@@ -57,9 +57,11 @@ export function createLocationTracker({
     return current;
   }
 
-  function acquireInitialPosition(timeoutMs = 5500) {
+  function acquireInitialPosition(timeoutMs = 1200) {
+    const t0 = Date.now();
     if (!geo || typeof geo.getCurrentPosition !== "function") {
-      onError({ code: "NO_GEOLOCATION", message: "위치 센서를 사용할 수 없어 대구 중심 좌표로 시작합니다." });
+      console.warn("[GPS] navigator.geolocation 불가 -> 범어동 기본 좌표 폴백");
+      onError({ code: "NO_GEOLOCATION", message: "위치 센서를 사용할 수 없어 대구 범어동 기본 좌표로 시작합니다." });
       return Promise.resolve(emitPosition(DEFAULT_DAEGU_CENTER, { isFallback: true }));
     }
     return new Promise((resolve) => {
@@ -67,66 +69,83 @@ export function createLocationTracker({
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
-        onError({ code: "TIMEOUT", message: "초기 GPS 응답 지연 — 대구 중심 좌표로 먼저 시작합니다." });
+        console.warn(`[GPS] 초기 GPS ${timeoutMs}ms 타임아웃 -> 범어동 기본 좌표로 즉시 진입 후 백그라운드 수신 대기`);
+        onError({ code: "TIMEOUT", message: "GPS 수신 지연 — 범어동 기준 지도를 먼저 열고 실시간 수신을 이어갑니다." });
         resolve(emitPosition(DEFAULT_DAEGU_CENTER, { isFallback: true }));
       }, timeoutMs);
 
-      geo.getCurrentPosition(
-        (pos) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          const sp = pos.coords.speed;
-          const hd = pos.coords.heading;
-          resolve(
-            emitPosition({
-              lat: pos.coords.latitude,
-              lng: pos.coords.longitude,
-              accuracy: Math.round(pos.coords.accuracy || 0),
-              speedKmh: sp != null && sp >= 0 ? Math.round(sp * 3.6) : null,
-              headingDeg: hd != null && Number.isFinite(hd) && hd >= 0 ? hd : null,
-            })
-          );
-        },
-        (err) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          onError({
-            code: err?.code ?? "PERMISSION_DENIED",
-            message: err?.message || "위치 권한 거부/오류 — 대구 중심 좌표로 운행을 시작합니다.",
-          });
-          resolve(emitPosition(DEFAULT_DAEGU_CENTER, { isFallback: true }));
-        },
-        { enableHighAccuracy: true, maximumAge: 4000, timeout: timeoutMs }
-      );
+      try {
+        geo.getCurrentPosition(
+          (pos) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            const sp = pos.coords.speed;
+            const hd = pos.coords.heading;
+            console.info(`[GPS] 초기 GPS 확보 완료 (${Date.now() - t0}ms)`);
+            resolve(
+              emitPosition({
+                lat: pos.coords.latitude,
+                lng: pos.coords.longitude,
+                accuracy: Math.round(pos.coords.accuracy || 0),
+                speedKmh: sp != null && sp >= 0 ? Math.round(sp * 3.6) : null,
+                headingDeg: hd != null && Number.isFinite(hd) && hd >= 0 ? hd : null,
+              })
+            );
+          },
+          (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            console.warn("[GPS] 초기 GPS 권한 거부/오류:", err?.code, err?.message);
+            onError({
+              code: err?.code ?? "PERMISSION_DENIED",
+              message: err?.message || "위치 권한 거부/오류 — 대구 범어동 기본 좌표로 운행을 시작합니다.",
+            });
+            resolve(emitPosition(DEFAULT_DAEGU_CENTER, { isFallback: true }));
+          },
+          { enableHighAccuracy: true, maximumAge: 1000, timeout: Math.min(5000, timeoutMs) }
+        );
+      } catch (err) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        console.warn("[GPS] getCurrentPosition 예외:", err);
+        resolve(emitPosition(DEFAULT_DAEGU_CENTER, { isFallback: true }));
+      }
     });
   }
 
   function startWatch() {
     if (!geo || typeof geo.watchPosition !== "function") return false;
     if (watchId !== null) return true;
-    watchId = geo.watchPosition(
-      (pos) => {
-        const sp = pos.coords.speed;
-        const hd = pos.coords.heading;
-        emitPosition({
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          accuracy: Math.round(pos.coords.accuracy || 0),
-          speedKmh: sp != null && sp >= 0 ? Math.round(sp * 3.6) : null,
-          headingDeg: hd != null && Number.isFinite(hd) && hd >= 0 ? hd : null,
-        });
-      },
-      (err) => {
-        onError({
-          code: err?.code ?? "WATCH_ERROR",
-          message: err?.message || "GPS 수신 일시 중단",
-        });
-      },
-      { enableHighAccuracy: true, maximumAge: 3000, timeout: 10000 }
-    );
-    return true;
+    try {
+      watchId = geo.watchPosition(
+        (pos) => {
+          const sp = pos.coords.speed;
+          const hd = pos.coords.heading;
+          emitPosition({
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            accuracy: Math.round(pos.coords.accuracy || 0),
+            speedKmh: sp != null && sp >= 0 ? Math.round(sp * 3.6) : null,
+            headingDeg: hd != null && Number.isFinite(hd) && hd >= 0 ? hd : null,
+          });
+        },
+        (err) => {
+          console.warn("[GPS] watchPosition 오류:", err?.code, err?.message);
+          onError({
+            code: err?.code ?? "WATCH_ERROR",
+            message: err?.message || "GPS 수신 일시 중단",
+          });
+        },
+        { enableHighAccuracy: true, timeout: 5000, maximumAge: 1000 }
+      );
+      return true;
+    } catch (err) {
+      console.warn("[GPS] watchPosition 시작 실패:", err);
+      return false;
+    }
   }
 
   function pauseFollow() {

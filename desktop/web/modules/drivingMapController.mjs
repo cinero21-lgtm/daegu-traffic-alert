@@ -8,9 +8,42 @@ function latLngToWorld(lat, lng, zoom) {
 }
 
 /**
- * 실시간 Google Maps + TrafficLayer 운행 지도 및 OSM 타일 폴백 렌더러.
- * - 사용자 드래그 감지 시 onUserDrag() 호출 → "내 위치로 복귀" 활성화
- * - 커스텀 발광+점멸(Glow+Pulse) HTML/SVG 내 위치 마커 제공
+ * 진행 방향 회전 + 발광 점멸 효과를 가진 내 위치 포인터 HTML/SVG 컴포넌트 생성기.
+ * @param {"ARROW"|"CAR"} style
+ * @param {number} headingDeg
+ */
+export function buildPointerSvgHtml(style = "ARROW", headingDeg = 0) {
+  const deg = Math.round(headingDeg || 0);
+  const glyph =
+    style === "CAR"
+      ? `
+        <g class="beacon-arrow" transform="rotate(${deg} 28 28)">
+          <rect x="19" y="13" width="18" height="30" rx="5" fill="#00f5ff" stroke="#ffffff" stroke-width="2" />
+          <rect x="21" y="18" width="14" height="8" rx="2" fill="#0a1622" />
+          <polygon points="28,7 33,13 23,13" fill="#ffe66d" />
+          <circle cx="22" cy="14" r="1.8" fill="#ffffff" />
+          <circle cx="34" cy="14" r="1.8" fill="#ffffff" />
+        </g>
+      `
+      : `
+        <g class="beacon-arrow" transform="rotate(${deg} 28 28)">
+          <polygon points="28,7 40,39 28,32 16,39" fill="#00f5ff" stroke="#ffffff" stroke-width="2.5" stroke-linejoin="round" />
+        </g>
+      `;
+
+  return `
+    <svg width="56" height="56" viewBox="0 0 56 56" aria-label="내 실시간 이동 포인터">
+      <circle class="beacon-halo" cx="28" cy="28" r="15" />
+      ${glyph}
+    </svg>
+  `;
+}
+
+/**
+ * 실시간 Google Maps + TrafficLayer 운행 지도 및 인터랙티브 OSM 타일 폴백 렌더러.
+ * - "NAVI" (내비 모드: zoom 17, 자동 추적, tilt 45/heading) <-> "MAP" (지도 모드: 2D 북쪽 고정 zoom 13)
+ * - 사용자 드래그 감지 시 onUserDrag() 호출 -> "내 위치로 복귀" 활성화
+ * - 발광 점멸(Glow+Pulse) 진행 방향 회전 화살표 / 자동차 포인터 지원
  * - cleanup() 시 모든 리스너와 애니메이션 프레임을 누수 없이 정리
  */
 export function createDrivingMapController({
@@ -18,7 +51,10 @@ export function createDrivingMapController({
   canvasElementId = "daegu-map-canvas",
   legendElementId = "map-legend",
   onUserDrag = () => {},
+  onModeChange = () => {},
 } = {}) {
+  const FALLBACK_BEOMEO = { lat: 35.8589, lng: 128.6306 };
+
   let googleKey = "";
   let gmap = null;
   let trafficLayer = null;
@@ -31,8 +67,8 @@ export function createDrivingMapController({
 
   let animId = null;
   const osmTiles = new Map();
-  let viewCenter = { lat: 35.8714, lng: 128.6014 };
-  let userPos = { lat: 35.8714, lng: 128.6014, speedKmh: null, isFallback: true };
+  let viewCenter = { ...FALLBACK_BEOMEO };
+  let userPos = { ...FALLBACK_BEOMEO, speedKmh: null, headingDeg: 0, isFallback: true };
   let routeA = null;
   let routeB = null;
   let incidents = [];
@@ -40,22 +76,40 @@ export function createDrivingMapController({
   let gradeColor = "#00c2d1";
   let showRouteType = "PRIMARY_A";
 
+  let viewMode = "NAVI"; // "NAVI" | "MAP"
+  let pointerStyle = "ARROW"; // "ARROW" | "CAR"
+  let zoom = 16;
+
   let canvasListenersAttached = false;
   let dragging = false;
   let lastPointer = null;
-  let zoom = 14;
 
-  function loadGoogleMapsSdk(key) {
+  function loadGoogleMapsSdk(key, timeoutMs = 1200) {
     if (window.google?.maps) return Promise.resolve(true);
     if (scriptPromise) return scriptPromise;
     scriptPromise = new Promise((resolve) => {
-      window.__daeguDriveMapReady = () => resolve(true);
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        resolve(ok);
+      };
+      const timer = setTimeout(() => {
+        console.warn(`[MAP] Google Maps SDK ${timeoutMs}ms 내 미응답 -> 인터랙티브 OSM 지도 폴백 즉시 활성화`);
+        finish(false);
+      }, timeoutMs);
+
+      window.__daeguDriveMapReady = () => {
+        clearTimeout(timer);
+        finish(true);
+      };
       const s = document.createElement("script");
       s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&language=ko&libraries=marker&callback=__daeguDriveMapReady`;
       s.async = true;
       s.onerror = () => {
+        clearTimeout(timer);
         scriptPromise = null;
-        resolve(false);
+        finish(false);
       };
       document.head.appendChild(s);
     });
@@ -65,20 +119,74 @@ export function createDrivingMapController({
   function createGlowBeaconNode() {
     const wrap = document.createElement("div");
     wrap.className = "gmap-pulse-beacon";
-    wrap.innerHTML = `
-      <svg width="52" height="52" viewBox="0 0 52 52" aria-label="내 실시간 이동 화살표">
-        <circle class="beacon-halo" cx="26" cy="26" r="14" />
-        <g class="beacon-arrow" transform="rotate(${Math.round(userPos.headingDeg || 0)} 26 26)">
-          <polygon points="26,8 37,37 26,31 15,37" fill="#00f5ff" stroke="#ffffff" stroke-width="2.5" stroke-linejoin="round" />
-        </g>
-      </svg>
-    `;
+    wrap.innerHTML = buildPointerSvgHtml(pointerStyle, userPos.headingDeg || 0);
     return wrap;
   }
 
-  async function init({ googleMapsKey = "", initialCenter = { lat: 35.8714, lng: 128.6014 } } = {}) {
+  function refreshMarkerDom() {
+    if (!userMarker) return;
+    const node = userMarker.content || userMarker.node;
+    if (node) {
+      node.innerHTML = buildPointerSvgHtml(pointerStyle, userPos.headingDeg || 0);
+    }
+  }
+
+  function applyViewModeToEngine(mode) {
+    if (mode === "NAVI") {
+      zoom = 17;
+      viewCenter = { lat: userPos.lat, lng: userPos.lng };
+      if (gmap) {
+        gmap.setZoom(17);
+        gmap.panTo({ lat: userPos.lat, lng: userPos.lng });
+        try {
+          gmap.setTilt(45);
+          gmap.setHeading(Math.round(userPos.headingDeg || 0));
+        } catch {}
+      }
+    } else {
+      zoom = 13;
+      const midLat = 35.882;
+      const midLng = 128.606;
+      viewCenter = { lat: midLat, lng: midLng };
+      if (gmap) {
+        try {
+          gmap.setTilt(0);
+          gmap.setHeading(0);
+        } catch {}
+        gmap.setZoom(13);
+        gmap.panTo({ lat: userPos.lat, lng: userPos.lng });
+      }
+    }
+  }
+
+  function setViewMode(mode) {
+    const next = mode === "MAP" ? "MAP" : "NAVI";
+    viewMode = next;
+    applyViewModeToEngine(next);
+    onModeChange(next);
+    return next;
+  }
+
+  function setPointerStyle(style) {
+    pointerStyle = style === "CAR" ? "CAR" : "ARROW";
+    refreshMarkerDom();
+    return pointerStyle;
+  }
+
+  function adjustZoom(delta) {
+    zoom = Math.max(11, Math.min(18, zoom + delta));
+    if (gmap) {
+      const z = gmap.getZoom?.() ?? 15;
+      gmap.setZoom(Math.max(10, Math.min(20, z + delta)));
+    }
+    return zoom;
+  }
+
+  async function init({ googleMapsKey = "", initialCenter = FALLBACK_BEOMEO, mode = "NAVI" } = {}) {
     cleanup();
     googleKey = googleMapsKey || "";
+    viewMode = mode === "MAP" ? "MAP" : "NAVI";
+    zoom = viewMode === "NAVI" ? 17 : 13;
     viewCenter = { lat: initialCenter.lat, lng: initialCenter.lng };
     userPos = { ...userPos, lat: initialCenter.lat, lng: initialCenter.lng };
 
@@ -87,15 +195,22 @@ export function createDrivingMapController({
     if (!stage || !canvas) return { engine: "NONE" };
 
     if (googleKey) {
-      const ok = await loadGoogleMapsSdk(googleKey);
+      const ok = await loadGoogleMapsSdk(googleKey, 1200);
       if (ok && window.google?.maps) {
         stage.classList.remove("hidden");
         canvas.classList.add("hidden");
         gmap = new google.maps.Map(stage, {
           center: { lat: viewCenter.lat, lng: viewCenter.lng },
-          zoom: 15,
-          disableDefaultUI: true,
+          zoom,
+          tilt: viewMode === "NAVI" ? 45 : 0,
+          heading: viewMode === "NAVI" ? Math.round(userPos.headingDeg || 0) : 0,
+          disableDefaultUI: false,
           zoomControl: true,
+          rotateControl: true,
+          fullscreenControl: false,
+          streetViewControl: false,
+          mapTypeControl: false,
+          gestureHandling: "greedy",
         });
         trafficLayer = new google.maps.TrafficLayer();
         trafficLayer.setMap(gmap);
@@ -116,7 +231,7 @@ export function createDrivingMapController({
             onAdd() {
               this.node = createGlowBeaconNode();
               this.node.style.position = "absolute";
-              this.node.style.transform = "translate(-22px, -22px)";
+              this.node.style.transform = "translate(-28px, -28px)";
               this.getPanes().overlayMouseTarget.appendChild(this.node);
             }
             draw() {
@@ -137,18 +252,19 @@ export function createDrivingMapController({
 
     stage.classList.add("hidden");
     canvas.classList.remove("hidden");
-    attachCanvasDrag(canvas);
+    attachCanvasControls(canvas);
     startCanvasLoop();
     return { engine: "OSM_CANVAS_FALLBACK" };
   }
 
-  function attachCanvasDrag(canvas) {
+  function attachCanvasControls(canvas) {
     if (canvasListenersAttached) return;
     canvasListenersAttached = true;
 
     canvas.onpointerdown = (e) => {
       dragging = true;
       lastPointer = { x: e.clientX, y: e.clientY };
+      canvas.style.cursor = "grabbing";
     };
     canvas.onpointermove = (e) => {
       if (!dragging || !lastPointer) return;
@@ -166,8 +282,17 @@ export function createDrivingMapController({
       const nextLat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
       viewCenter = { lat: nextLat, lng: nextLng };
     };
-    canvas.onpointerup = () => { dragging = false; lastPointer = null; };
-    canvas.onpointercancel = () => { dragging = false; lastPointer = null; };
+    const endDrag = () => {
+      dragging = false;
+      lastPointer = null;
+      canvas.style.cursor = "grab";
+    };
+    canvas.onpointerup = endDrag;
+    canvas.onpointercancel = endDrag;
+    canvas.onwheel = (e) => {
+      e.preventDefault();
+      adjustZoom(e.deltaY < 0 ? 1 : -1);
+    };
   }
 
   function getOsmTile(z, x, y) {
@@ -221,6 +346,56 @@ export function createDrivingMapController({
       );
   }
 
+  function drawCanvasPointer(ctx, me) {
+    const pulse = (Math.sin(Date.now() / 220) + 1) / 2;
+    const haloR = 20 + pulse * 24;
+    const grad = ctx.createRadialGradient(me.x, me.y, 4, me.x, me.y, haloR);
+    grad.addColorStop(0, "rgba(0, 245, 255, 0.98)");
+    grad.addColorStop(0.5, `rgba(0, 225, 255, ${(0.45 + pulse * 0.42).toFixed(2)})`);
+    grad.addColorStop(1, "rgba(0, 194, 209, 0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(me.x, me.y, haloR, 0, Math.PI * 2);
+    ctx.fill();
+
+    const headingRad = ((userPos.headingDeg || 0) * Math.PI) / 180;
+    ctx.save();
+    ctx.translate(me.x, me.y);
+    ctx.rotate(headingRad);
+
+    if (pointerStyle === "CAR") {
+      ctx.fillStyle = "#00f5ff";
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-9, -15, 18, 30, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#0a1622";
+      ctx.fillRect(-7, -9, 14, 8);
+      ctx.fillStyle = "#ffe66d";
+      ctx.beginPath();
+      ctx.moveTo(0, -21);
+      ctx.lineTo(5, -15);
+      ctx.lineTo(-5, -15);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(0, -17);
+      ctx.lineTo(13, 13);
+      ctx.lineTo(0, 7);
+      ctx.lineTo(-13, 13);
+      ctx.closePath();
+      ctx.fillStyle = "#00f5ff";
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   function drawCanvasFrame() {
     const canvas = document.getElementById(canvasElementId);
     if (!canvas) return;
@@ -247,7 +422,7 @@ export function createDrivingMapController({
     const maxTy = Math.floor((topLeftY + h) / 256);
 
     ctx.save();
-    ctx.filter = "brightness(0.80) contrast(1.10) saturate(0.88)";
+    ctx.filter = "brightness(0.84) contrast(1.12) saturate(0.92)";
     for (let tx = minTx; tx <= maxTx; tx++) {
       for (let ty = minTy; ty <= maxTy; ty++) {
         const t = getOsmTile(zoom, tx, ty);
@@ -308,46 +483,21 @@ export function createDrivingMapController({
       ctx.fillText(inc.locationText || inc.title, p.x + 14, p.y + 4);
     }
 
-    // 발광 점멸 내비게이션 추적 화살표 포인터 (heading 회전 + 발광 펄스)
     const me = project(userPos.lat, userPos.lng);
-    const pulse = (Math.sin(Date.now() / 220) + 1) / 2;
-    const haloR = 18 + pulse * 22;
-    const grad = ctx.createRadialGradient(me.x, me.y, 4, me.x, me.y, haloR);
-    grad.addColorStop(0, "rgba(0, 245, 255, 0.98)");
-    grad.addColorStop(0.5, `rgba(0, 225, 255, ${(0.45 + pulse * 0.4).toFixed(2)})`);
-    grad.addColorStop(1, "rgba(0, 194, 209, 0)");
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(me.x, me.y, haloR, 0, Math.PI * 2);
-    ctx.fill();
-
-    const headingRad = ((userPos.headingDeg || 0) * Math.PI) / 180;
-    ctx.save();
-    ctx.translate(me.x, me.y);
-    ctx.rotate(headingRad);
-    ctx.beginPath();
-    ctx.moveTo(0, -16);
-    ctx.lineTo(12, 13);
-    ctx.lineTo(0, 7);
-    ctx.lineTo(-12, 13);
-    ctx.closePath();
-    ctx.fillStyle = "#00f5ff";
-    ctx.fill();
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 2.5;
-    ctx.stroke();
-    ctx.restore();
+    drawCanvasPointer(ctx, me);
 
     ctx.font = "bold 12px sans-serif";
     ctx.fillStyle = "#00f5ff";
     const spdStr = userPos.speedKmh != null ? ` (${userPos.speedKmh}km/h)` : "";
-    ctx.fillText(`내 위치${spdStr}`, me.x + 18, me.y - 12);
+    ctx.fillText(`내 위치${spdStr}`, me.x + 20, me.y - 12);
 
     const legend = document.getElementById(legendElementId);
     if (legend) {
+      const modeTxt = viewMode === "NAVI" ? "내비 모드 (Z17·자동추적)" : "지도 모드 (Z13·2D북쪽)";
+      const ptrTxt = pointerStyle === "CAR" ? "자동차" : "화살표";
       legend.innerHTML = `
-        <span>운행 경로: <strong>${routeA?.displayArea || "대구 경로"}</strong></span>
-        <span>발광 점멸 원: 내 위치 · 드래그 시 자동 추적 일시 해제 · 우측 상단 카드: 신규/급정체 이벤트</span>
+        <span>${modeTxt} · 포인터: <strong>${ptrTxt}</strong> · 경로: <strong>${routeA?.displayArea || "수성구(범어동) ⇄ 북구"}</strong></span>
+        <span>드래그=자유이동 / 휠·버튼=확대축소 / 우측상단=실시간 알람 카드</span>
       `;
     }
   }
@@ -366,7 +516,12 @@ export function createDrivingMapController({
     userPos = pos;
     if (shouldFollow) {
       viewCenter = { lat: pos.lat, lng: pos.lng };
-      if (gmap) gmap.panTo({ lat: pos.lat, lng: pos.lng });
+      if (gmap) {
+        gmap.panTo({ lat: pos.lat, lng: pos.lng });
+        if (viewMode === "NAVI") {
+          try { gmap.setHeading(Math.round(pos.headingDeg || 0)); } catch {}
+        }
+      }
     }
     if (userMarker) {
       if (typeof userMarker.setPosition === "function") {
@@ -376,7 +531,7 @@ export function createDrivingMapController({
       }
       const arrowEl = (userMarker.content || userMarker.node)?.querySelector?.(".beacon-arrow");
       if (arrowEl) {
-        arrowEl.setAttribute("transform", `rotate(${Math.round(pos.headingDeg || 0)} 26 26)`);
+        arrowEl.setAttribute("transform", `rotate(${Math.round(pos.headingDeg || 0)} 28 28)`);
       }
     }
   }
@@ -428,6 +583,7 @@ export function createDrivingMapController({
       canvas.onpointermove = null;
       canvas.onpointerup = null;
       canvas.onpointercancel = null;
+      canvas.onwheel = null;
       canvasListenersAttached = false;
     }
   }
@@ -437,6 +593,10 @@ export function createDrivingMapController({
     updateUserPosition,
     focusLocation,
     updateScene,
+    setViewMode,
+    setPointerStyle,
+    adjustZoom,
+    getState: () => ({ viewMode, pointerStyle, zoom, viewCenter, hasGoogleMap: Boolean(gmap) }),
     cleanup,
   };
 }

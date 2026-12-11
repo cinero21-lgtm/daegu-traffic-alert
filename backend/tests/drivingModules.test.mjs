@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createRoadEventDetector, haversineKm } from "../../desktop/web/modules/roadEventDetector.mjs";
 import { createAlertCardStack } from "../../desktop/web/modules/alertCardStack.mjs";
+import fs from "node:fs";
+import path from "node:path";
 import { createLocationTracker, DEFAULT_DAEGU_CENTER } from "../../desktop/web/modules/locationTracker.mjs";
+import { buildPointerSvgHtml, createDrivingMapController } from "../../desktop/web/modules/drivingMapController.mjs";
 
 test("roadEventDetector detects new incidents, speed-drop sudden congestion, and enforces 15m cooldown", () => {
   let fakeNow = 1_700_000_000_000;
@@ -111,4 +114,48 @@ test("locationTracker falls back to Daegu center and clears watchPosition on cle
   tracker.cleanup();
   assert.equal(clearedId, 42);
   assert.equal(tracker.isWatching(), false);
+  assert.equal(DEFAULT_DAEGU_CENTER.lat, 35.8589);
+  assert.equal(DEFAULT_DAEGU_CENTER.lng, 128.6306);
+
+  const arrowSvg = buildPointerSvgHtml("ARROW", 90);
+  const carSvg = buildPointerSvgHtml("CAR", 180);
+  assert.match(arrowSvg, /rotate\(90 28 28\)/);
+  assert.match(carSvg, /rotate\(180 28 28\)/);
+});
+
+test("locationTracker resolves within 1.5s even when geolocation hangs", async () => {
+  const tracker = createLocationTracker({
+    geo: {
+      getCurrentPosition: () => {
+        // 의도적 무응답(무한 대기 시뮬레이션)
+      },
+    },
+  });
+  const t0 = Date.now();
+  const pos = await tracker.acquireInitialPosition(250);
+  const elapsed = Date.now() - t0;
+  assert.equal(pos.isFallback, true);
+  assert.equal(pos.lat, 35.8589);
+  assert.equal(pos.lng, 128.6306);
+  assert.ok(elapsed < 1000, `Expected fast fallback (<1000ms), got ${elapsed}ms`);
+});
+
+test("drivingMapController supports NAVI/MAP view modes, zoom, CAR/ARROW toggle, and CSS overlay pass-through", () => {
+  const ctrl = createDrivingMapController();
+  assert.equal(ctrl.getState().viewMode, "NAVI");
+  ctrl.setViewMode("MAP");
+  assert.equal(ctrl.getState().viewMode, "MAP");
+  assert.equal(ctrl.getState().zoom, 13);
+
+  ctrl.setViewMode("NAVI");
+  assert.equal(ctrl.getState().viewMode, "NAVI");
+  assert.equal(ctrl.getState().zoom, 17);
+
+  assert.equal(ctrl.adjustZoom(-1), 16);
+  assert.equal(ctrl.setPointerStyle("CAR"), "CAR");
+  assert.equal(ctrl.setPointerStyle("ARROW"), "ARROW");
+
+  const css = fs.readFileSync(path.resolve("desktop/web/styles.css"), "utf8");
+  assert.match(css, /\.map-floating-alerts\s*\{[^}]*pointer-events:\s*none;/s);
+  assert.match(css, /\.map-alert-card\s*\{[^}]*pointer-events:\s*auto;/s);
 });

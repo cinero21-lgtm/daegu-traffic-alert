@@ -437,10 +437,20 @@ export function createRequestHandler({
         const hasGraphNodes = Boolean(snap?.links?.some((l) => l.startNodeId && l.endNodeId));
         const ageMs = snap?.fetchedAt ? Date.now() - Date.parse(snap.fetchedAt) : Infinity;
         if ((!hasGraphNodes || ageMs > 60_000) && (env.ITS_API_KEY || env.DAEGU_TRAFFIC_API_KEY)) {
-          const freshSnap = await runLiveCollection(env, snap);
-          if (freshSnap?.links?.length || freshSnap?.incidents?.length) {
-            snap = freshSnap;
-            await store.saveSnapshot(snap);
+          const livePromise = runLiveCollection(env, snap)
+            .then(async (freshSnap) => {
+              if (freshSnap?.links?.length || freshSnap?.incidents?.length) {
+                await store.saveSnapshot(freshSnap);
+              }
+              return freshSnap;
+            })
+            .catch(() => null);
+          const timedSnap = await Promise.race([
+            livePromise,
+            new Promise((resolve) => setTimeout(() => resolve(null), 900)),
+          ]);
+          if (timedSnap?.links?.length || timedSnap?.incidents?.length) {
+            snap = timedSnap;
           }
         }
 
@@ -545,10 +555,20 @@ export function createRequestHandler({
         const hasGraphNodes = Boolean(snap?.links?.some((l) => l.startNodeId && l.endNodeId));
         const ageMs = snap?.fetchedAt ? Date.now() - Date.parse(snap.fetchedAt) : Infinity;
         if ((!hasGraphNodes || ageMs > 60_000) && (env.ITS_API_KEY || env.DAEGU_TRAFFIC_API_KEY)) {
-          const freshSnap = await runLiveCollection(env, snap);
-          if (freshSnap?.links?.length || freshSnap?.incidents?.length) {
-            snap = freshSnap;
-            await store.saveSnapshot(snap);
+          const livePromise = runLiveCollection(env, snap)
+            .then(async (freshSnap) => {
+              if (freshSnap?.links?.length || freshSnap?.incidents?.length) {
+                await store.saveSnapshot(freshSnap);
+              }
+              return freshSnap;
+            })
+            .catch(() => null);
+          const timedSnap = await Promise.race([
+            livePromise,
+            new Promise((resolve) => setTimeout(() => resolve(null), 900)),
+          ]);
+          if (timedSnap?.links?.length || timedSnap?.incidents?.length) {
+            snap = timedSnap;
           }
         }
 
