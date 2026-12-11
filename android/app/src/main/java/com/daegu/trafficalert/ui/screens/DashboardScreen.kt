@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.daegu.trafficalert.R
 import com.daegu.trafficalert.domain.FreshnessState
+import com.daegu.trafficalert.domain.NotificationPolicy
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
 import com.daegu.trafficalert.ui.theme.T800Colors
@@ -48,9 +49,11 @@ import com.daegu.trafficalert.ui.theme.T800HudPanel
 fun DashboardScreen(
     snapshot: RouteDashboardSnapshot?,
     notificationDenied: Boolean,
+    notificationPolicy: NotificationPolicy = NotificationPolicy(),
     drivingMode: Boolean,
     navBusy: Boolean = false,
     navError: String? = null,
+    onToggleNotifications: (Boolean) -> Unit = {},
     onStartImmediateDrive: (String, String) -> Unit = { _, _ -> },
     onRequestNotificationPermission: () -> Unit,
     onOpenSetup: () -> Unit,
@@ -66,11 +69,39 @@ fun DashboardScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = "T-800 HUD · B${com.daegu.trafficalert.BuildConfig.VERSION_CODE}",
-            color = T800Colors.TextMuted,
-            style = MaterialTheme.typography.labelMedium,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "T-800 HUD · B${com.daegu.trafficalert.BuildConfig.VERSION_CODE}",
+                color = T800Colors.TextMuted,
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (notificationPolicy.enabled) "알림 ON" else "알림 OFF",
+                    color = if (notificationPolicy.enabled) T800Colors.BgPrimary else T800Colors.HudDanger,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .background(if (notificationPolicy.enabled) T800Colors.HudCyan else T800Colors.BgPanel)
+                        .border(1.dp, if (notificationPolicy.enabled) T800Colors.HudCyan else T800Colors.HudDanger, RectangleShape)
+                        .clickable { onToggleNotifications(!notificationPolicy.enabled) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+                Text(
+                    text = notificationPolicy.summaryLabel(),
+                    color = T800Colors.HudAmber,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier
+                        .border(1.dp, T800Colors.BorderMetal, RectangleShape)
+                        .clickable { onOpenSetup() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
         QuickNavMiniBar(
             busy = navBusy,
             errorMsg = navError,
@@ -238,7 +269,15 @@ private fun QuickNavMiniBar(
 ) {
     var originText by remember { mutableStateOf("내 위치") }
     var destText by remember { mutableStateOf("") }
-    val quickChips = listOf("엑스코", "동대구역", "성서공단", "칠곡", "수성못")
+    val allPlaces = listOf(
+        "범어동", "북구청", "엑스코", "동대구역", "침산동", "경북대",
+        "칠곡", "성서공단", "반월당", "수성못", "혁신도시", "서대구역", "앞산", "수성구청",
+    )
+    val filteredChips = remember(destText) {
+        val q = destText.trim()
+        if (q.isEmpty()) listOf("북구청", "엑스코", "동대구역", "칠곡", "성서공단")
+        else allPlaces.filter { it.contains(q, ignoreCase = true) }.take(5).ifEmpty { listOf("북구청", "엑스코", "동대구역", "칠곡", "성서공단") }
+    }
 
     T800HudPanel(modifier = Modifier.fillMaxWidth(), accentColor = T800Colors.HudDanger) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -248,16 +287,55 @@ private fun QuickNavMiniBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "CYBERDYNE T-800 // 바로 운행 타겟 지정",
+                    text = "CYBERDYNE T-800 // 빠른 경로 입력",
                     color = T800Colors.HudDanger,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "예약 출발 ▶",
+                    text = "알림·시간 설정 ▶",
                     color = T800Colors.HudAmber,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.clickable { onOpenScheduleSetup() },
+                )
+            }
+
+            // 원탭 주 이용 출퇴근 경로
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "오전: 범어동 → 북구",
+                    color = T800Colors.HudCyan,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(T800Colors.BgPrimary)
+                        .border(1.dp, T800Colors.HudCyan, RectangleShape)
+                        .clickable {
+                            originText = "범어동"
+                            destText = "북구"
+                            if (!busy) onStartImmediateDrive("범어동", "북구")
+                        }
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                )
+                Text(
+                    text = "오후: 북구 → 범어동",
+                    color = T800Colors.HudAmber,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(T800Colors.BgPrimary)
+                        .border(1.dp, T800Colors.HudAmber, RectangleShape)
+                        .clickable {
+                            originText = "북구"
+                            destText = "범어동"
+                            if (!busy) onStartImmediateDrive("북구", "범어동")
+                        }
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
                 )
             }
 
@@ -269,16 +347,29 @@ private fun QuickNavMiniBar(
                 OutlinedTextField(
                     value = originText,
                     onValueChange = { originText = it },
-                    label = { Text("출발") },
+                    label = { Text("출발지") },
                     singleLine = true,
-                    modifier = Modifier.weight(0.38f),
+                    modifier = Modifier.weight(0.40f),
+                )
+                Text(
+                    text = "⇄",
+                    color = T800Colors.HudCyan,
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier
+                        .border(1.dp, T800Colors.BorderMetal, RectangleShape)
+                        .clickable {
+                            val tmp = originText
+                            originText = destText.ifBlank { "범어동" }
+                            destText = if (tmp == "내 위치") "북구" else tmp
+                        }
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
                 )
                 OutlinedTextField(
                     value = destText,
                     onValueChange = { destText = it },
-                    label = { Text("목적지 입력") },
+                    label = { Text("목적지 타이핑") },
                     singleLine = true,
-                    modifier = Modifier.weight(0.62f),
+                    modifier = Modifier.weight(0.50f),
                 )
             }
 
@@ -286,7 +377,16 @@ private fun QuickNavMiniBar(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                quickChips.forEach { chip ->
+                Text(
+                    text = "📍현위치",
+                    color = T800Colors.TextPrimary,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier
+                        .border(1.dp, T800Colors.BorderMetal, RectangleShape)
+                        .clickable { originText = "내 위치" }
+                        .padding(horizontal = 7.dp, vertical = 6.dp),
+                )
+                filteredChips.take(4).forEach { chip ->
                     Text(
                         text = chip,
                         color = if (destText == chip) T800Colors.BgPrimary else T800Colors.HudCyan,
@@ -298,7 +398,7 @@ private fun QuickNavMiniBar(
                                 destText = chip
                                 if (!busy) onStartImmediateDrive(originText.ifBlank { "내 위치" }, chip)
                             }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .padding(horizontal = 7.dp, vertical = 6.dp),
                     )
                 }
             }

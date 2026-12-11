@@ -32,6 +32,7 @@ import com.daegu.trafficalert.data.CachedAlertEntity
 import com.daegu.trafficalert.data.ProfileSyncRepository
 import com.daegu.trafficalert.data.TrafficDatabase
 import com.daegu.trafficalert.data.TrafficPreferencesStore
+import com.daegu.trafficalert.domain.NotificationPolicy
 import com.daegu.trafficalert.ui.screens.AlertDetailScreen
 import com.daegu.trafficalert.ui.screens.DaeguMapScreen
 import com.daegu.trafficalert.ui.screens.DashboardScreen
@@ -78,6 +79,7 @@ class MainActivity : ComponentActivity() {
                 val itsKey by prefs.itsApiKeyFlow.collectAsState(initial = "")
                 val googleKey by prefs.googleMapsKeyFlow.collectAsState(initial = "")
                 val serverUrl by prefs.customServerUrlFlow.collectAsState(initial = "")
+                val notificationPolicy by prefs.notificationPolicyFlow.collectAsState(initial = NotificationPolicy())
                 val alerts by alertDao.observeRecentAlerts().collectAsState(initial = emptyList())
                 var splashDone by rememberSaveable { mutableStateOf(false) }
                 var screen by remember { mutableStateOf<AppScreen>(AppScreen.Dashboard) }
@@ -106,9 +108,13 @@ class MainActivity : ComponentActivity() {
                     AppScreen.Dashboard -> DashboardScreen(
                         snapshot = snapshot,
                         notificationDenied = notificationDeniedState,
+                        notificationPolicy = notificationPolicy,
                         drivingMode = drivingMode,
                         navBusy = navBusy,
                         navError = navError,
+                        onToggleNotifications = { enabled ->
+                            scope.launch { prefs.setNotificationsEnabled(enabled) }
+                        },
                         onStartImmediateDrive = { origin, dest ->
                             navBusy = false
                             navError = null
@@ -176,6 +182,10 @@ class MainActivity : ComponentActivity() {
                         hasItsKey = itsKey.isNotBlank(),
                         hasGoogleMapsKey = googleKey.isNotBlank(),
                         initialServerUrl = serverUrl,
+                        initialNotificationPolicy = notificationPolicy,
+                        onSaveNotificationPolicy = { policy ->
+                            scope.launch { prefs.saveNotificationPolicy(policy) }
+                        },
                         onSaveOutdoorConfig = { newIts, newGoogle, newUrl ->
                             scope.launch {
                                 prefs.saveOutdoorConfig(newIts, newGoogle, newUrl)

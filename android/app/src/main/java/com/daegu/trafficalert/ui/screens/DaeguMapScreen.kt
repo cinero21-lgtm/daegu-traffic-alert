@@ -146,14 +146,18 @@ fun DaeguMapScreen(
     var pointerStyle by remember { mutableStateOf("ARROW") }
     var focusedLatLng by remember { mutableStateOf<WaypointLatLng?>(null) }
     var fitRouteSeq by remember { mutableIntStateOf(0) }
+    var useGoogleEmbed by remember { mutableStateOf(true) }
     var cardPaused by remember { mutableStateOf(false) }
-    var mapDiagnostic by remember(googleMapsKey) {
+    var mapDiagnostic by remember(googleMapsKey, useGoogleEmbed) {
         mutableStateOf(
-            if (googleMapsKey.isBlank()) "Google Maps API 키 미입력 — 대구 도로타일 지도 + 실시간 경로 구동 중"
-            else "Google Maps + TrafficLayer 로딩 중..."
+            when {
+                googleMapsKey.isNotBlank() -> "Google Maps + TrafficLayer 로딩 중..."
+                useGoogleEmbed -> "구글 지도(내장 뷰) 활성화됨 — 실시간 GPS 포인터는 [HUD지도] 전환"
+                else -> "T-800 실시간 HUD 도로타일 지도 구동 중"
+            }
         )
     }
-    var activeMapEngine by remember { mutableStateOf(if (googleMapsKey.isBlank()) "TILE" else "LOADING") }
+    var activeMapEngine by remember { mutableStateOf(if (googleMapsKey.isBlank()) "GOOGLE_EMBED" else "LOADING") }
 
     var hasLocationPermission by remember {
         mutableStateOf(
@@ -326,10 +330,11 @@ fun DaeguMapScreen(
     }
 
     // WebView 지도에 경로·위치·이벤트 실시간 동기화
-    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, userBearingDeg, selectedRoute, routeAPoints, routeBPoints, activeNav?.incidents, autoFollow, focusedLatLng, viewMode, pointerStyle, fitRouteSeq) {
+    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, userBearingDeg, selectedRoute, routeAPoints, routeBPoints, activeNav?.incidents, autoFollow, focusedLatLng, viewMode, pointerStyle, fitRouteSeq, useGoogleEmbed) {
         val wv = webViewRef ?: return@LaunchedEffect
         val activePts = if (selectedRoute == "ALT_B") routeBPoints else routeAPoints
         val u = userLatLng ?: activePts.firstOrNull() ?: DEFAULT_DAEGU
+        val destPt = activePts.lastOrNull() ?: WaypointLatLng(35.9080, 128.5830)
         val stateJson = JSONObject().apply {
             put("route", JSONArray().apply {
                 activePts.forEach { pt ->
@@ -338,6 +343,8 @@ fun DaeguMapScreen(
             })
             put("userLat", u.lat)
             put("userLng", u.lng)
+            put("destLat", destPt.lat)
+            put("destLng", destPt.lng)
             put("hasGps", userLatLng != null)
             put("speedKmh", userSpeedKmh ?: 0)
             put("bearingDeg", userBearingDeg)
@@ -345,6 +352,7 @@ fun DaeguMapScreen(
             put("viewMode", viewMode)
             put("pointerStyle", pointerStyle)
             put("fitSeq", fitRouteSeq)
+            put("useGoogleEmbed", useGoogleEmbed)
             if (focusedLatLng != null) {
                 put("focusLat", focusedLatLng?.lat)
                 put("focusLng", focusedLatLng?.lng)
@@ -408,11 +416,10 @@ fun DaeguMapScreen(
                             onDiagnostic = { msg -> mapDiagnostic = msg },
                             onEngineReady = { eng ->
                                 activeMapEngine = eng
-                                mapDiagnostic = if (eng == "GOOGLE") {
-                                    "Google Maps + TrafficLayer 정상 구동 중"
-                                } else {
-                                    if (googleMapsKey.isBlank()) "Google Maps 키 미설정 — 대구 실시간 도로타일 지도 구동 중"
-                                    else mapDiagnostic
+                                mapDiagnostic = when (eng) {
+                                    "GOOGLE" -> "Google Maps + TrafficLayer 정상 구동 중"
+                                    "GOOGLE_EMBED" -> "구글 지도 활성화됨 (GPS 포인터/오버레이는 [HUD지도] 전환)"
+                                    else -> "T-800 실시간 HUD 도로타일 지도 구동 중"
                                 }
                             },
                         ),
@@ -618,7 +625,16 @@ fun DaeguMapScreen(
                     color = if (userLatLng != null) T800Colors.HudCyan else T800Colors.HudAmber,
                     style = MaterialTheme.typography.labelMedium,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        text = if (useGoogleEmbed) "구글지도" else "HUD지도",
+                        color = if (useGoogleEmbed) T800Colors.BgPrimary else T800Colors.HudCyan,
+                        modifier = Modifier
+                            .background(if (useGoogleEmbed) T800Colors.HudCyan else T800Colors.BgPrimary)
+                            .border(1.dp, T800Colors.HudCyan, RectangleShape)
+                            .clickable { useGoogleEmbed = !useGoogleEmbed }
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
                     Text(
                         text = "전체경로",
                         color = T800Colors.HudAmber,
@@ -728,6 +744,7 @@ private fun buildDrivingMapHtml(googleMapsKey: String): String {
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; min-height:100dvh; background:#080b0f; overflow:hidden; font-family:sans-serif; }
   #gmap { position:fixed; inset:0; width:100vw; height:100vh; height:100dvh; display:none; touch-action:none; }
+  #gmapEmbed { position:fixed; inset:0; width:100vw; height:100vh; height:100dvh; border:0; display:none; }
   #tileCanvas { position:fixed; inset:0; width:100vw; height:100vh; height:100dvh; display:block; touch-action:none; }
   .beacon-wrap { position:relative; width:52px; height:52px; transform:translate(-26px,-26px); pointer-events:none; }
   .beacon-halo { fill:rgba(0,245,255,0.34); transform-origin:center; animation:beaconHalo 1.1s ease-in-out infinite; }
@@ -739,10 +756,12 @@ private fun buildDrivingMapHtml(googleMapsKey: String): String {
 </head>
 <body>
 <div id="gmap"></div>
+<iframe id="gmapEmbed" loading="eager" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
 <canvas id="tileCanvas"></canvas>
 <script>
 const GOOGLE_KEY = "$safeKey";
-let driveState = { route: [], incidents: [], userLat: 35.8589, userLng: 128.6306, hasGps: false, speedKmh: 0, autoFollow: true, viewMode: "NAVI", pointerStyle: "ARROW", fitSeq: 0 };
+let driveState = { route: [], incidents: [], userLat: 35.8589, userLng: 128.6306, destLat: 35.9080, destLng: 128.5830, hasGps: false, speedKmh: 0, autoFollow: true, viewMode: "NAVI", pointerStyle: "ARROW", fitSeq: 0, useGoogleEmbed: true };
+let lastEmbedUrl = "";
 let viewCenter = { lat: 35.8589, lng: 128.6306 };
 let dragActive = false, dragPrev = null, pinchStartDist = null, pinchStartZoom = 16;
 let tileZoom = 16, lastFitSeq = 0, lastModeTile = "NAVI", canvasStarted = false, canvasAnimId = null;
@@ -1010,9 +1029,38 @@ function syncGoogleMap() {
   if (gUserOverlay) gUserOverlay.updatePos(c, driveState.pointerStyle || "ARROW", driveState.bearingDeg || 0);
 }
 
+function syncGoogleEmbed() {
+  const frame = document.getElementById("gmapEmbed");
+  const cv = document.getElementById("tileCanvas");
+  const gm = document.getElementById("gmap");
+  if (!frame || !cv) return;
+  if (!GOOGLE_KEY && driveState.useGoogleEmbed !== false) {
+    const sLat = (driveState.userLat || 35.8589).toFixed(5);
+    const sLng = (driveState.userLng || 128.6306).toFixed(5);
+    const dLat = (driveState.destLat || 35.9080).toFixed(5);
+    const dLng = (driveState.destLng || 128.5830).toFixed(5);
+    const url = "https://maps.google.com/maps?saddr=" + sLat + "," + sLng + "&daddr=" + dLat + "," + dLng + "&dirflg=d&hl=ko&output=embed";
+    if (url !== lastEmbedUrl) {
+      lastEmbedUrl = url;
+      frame.src = url;
+    }
+    gm.style.display = "none";
+    cv.style.display = "none";
+    frame.style.display = "block";
+    window.AndroidMapBridge?.onMapEngineReady?.("GOOGLE_EMBED");
+  } else if (!GOOGLE_KEY) {
+    frame.style.display = "none";
+    startFallbackCanvas("T-800 실시간 HUD 도로타일 지도 활성");
+  }
+}
+
 window.updateDriveState = function(next) {
   if (next) driveState = next;
-  if (GOOGLE_KEY && window.google?.maps && gmap) syncGoogleMap();
+  if (GOOGLE_KEY && window.google?.maps && gmap) {
+    syncGoogleMap();
+  } else if (!GOOGLE_KEY) {
+    syncGoogleEmbed();
+  }
 };
 
 window.gm_authFailure = function() {
@@ -1080,7 +1128,7 @@ if (GOOGLE_KEY) {
   };
   document.head.appendChild(s);
 } else {
-  startFallbackCanvas("Google Maps 키 미입력 — 실시간 대구 도로타일 지도 활성");
+  syncGoogleEmbed();
 }
 </script>
 </body>

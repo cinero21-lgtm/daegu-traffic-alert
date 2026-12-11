@@ -17,6 +17,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import com.daegu.trafficalert.BuildConfig
 import com.daegu.trafficalert.domain.CommuteProfile
+import com.daegu.trafficalert.domain.NotificationPolicy
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
 import kotlinx.coroutines.flow.Flow
@@ -104,6 +105,15 @@ class TrafficPreferencesStore(private val context: Context) {
         val SAVED_PROFILE_JSON = stringPreferencesKey("saved_profile_json")
         val LAST_ALERT_SENT_AT_MS = stringPreferencesKey("last_alert_sent_at_ms")
         val LAST_ALERT_GRADE = stringPreferencesKey("last_alert_grade")
+        val NOTIF_ENABLED = booleanPreferencesKey("notif_enabled")
+        val NOTIF_SCHEDULE_MODE = stringPreferencesKey("notif_schedule_mode")
+        val NOTIF_START_HM = stringPreferencesKey("notif_start_hm")
+        val NOTIF_END_HM = stringPreferencesKey("notif_end_hm")
+        val NOTIF_ALLOW_CONGESTION = booleanPreferencesKey("notif_allow_congestion")
+        val NOTIF_ALLOW_SURGE = booleanPreferencesKey("notif_allow_surge")
+        val NOTIF_ALLOW_CONSTRUCTION = booleanPreferencesKey("notif_allow_construction")
+        val NOTIF_ALLOW_ANOMALY = booleanPreferencesKey("notif_allow_anomaly")
+        val NOTIF_ALLOW_EVENT = booleanPreferencesKey("notif_allow_event")
     }
 
     val snapshotFlow: Flow<RouteDashboardSnapshot?> = context.trafficDataStore.data.map { prefs ->
@@ -135,6 +145,40 @@ class TrafficPreferencesStore(private val context: Context) {
     }
     val customServerUrlFlow: Flow<String> = context.trafficDataStore.data.map {
         it[Keys.CUSTOM_SERVER_URL]?.ifBlank { null } ?: BuildConfig.BACKEND_BASE_URL
+    }
+
+    val notificationPolicyFlow: Flow<NotificationPolicy> = context.trafficDataStore.data.map { prefs ->
+        NotificationPolicy(
+            enabled = prefs[Keys.NOTIF_ENABLED] ?: true,
+            scheduleMode = prefs[Keys.NOTIF_SCHEDULE_MODE] ?: "ALWAYS",
+            startHm = prefs[Keys.NOTIF_START_HM] ?: "07:00",
+            endHm = prefs[Keys.NOTIF_END_HM] ?: "22:00",
+            allowCongestion = prefs[Keys.NOTIF_ALLOW_CONGESTION] ?: true,
+            allowSurge = prefs[Keys.NOTIF_ALLOW_SURGE] ?: true,
+            allowConstruction = prefs[Keys.NOTIF_ALLOW_CONSTRUCTION] ?: true,
+            allowAnomaly = prefs[Keys.NOTIF_ALLOW_ANOMALY] ?: true,
+            allowEvent = prefs[Keys.NOTIF_ALLOW_EVENT] ?: true,
+        )
+    }
+
+    suspend fun saveNotificationPolicy(policy: NotificationPolicy) {
+        context.trafficDataStore.edit { prefs ->
+            prefs[Keys.NOTIF_ENABLED] = policy.enabled
+            prefs[Keys.NOTIF_SCHEDULE_MODE] = policy.scheduleMode
+            prefs[Keys.NOTIF_START_HM] = policy.startHm.trim().ifBlank { "07:00" }
+            prefs[Keys.NOTIF_END_HM] = policy.endHm.trim().ifBlank { "22:00" }
+            prefs[Keys.NOTIF_ALLOW_CONGESTION] = policy.allowCongestion
+            prefs[Keys.NOTIF_ALLOW_SURGE] = policy.allowSurge
+            prefs[Keys.NOTIF_ALLOW_CONSTRUCTION] = policy.allowConstruction
+            prefs[Keys.NOTIF_ALLOW_ANOMALY] = policy.allowAnomaly
+            prefs[Keys.NOTIF_ALLOW_EVENT] = policy.allowEvent
+        }
+    }
+
+    suspend fun setNotificationsEnabled(enabled: Boolean) {
+        context.trafficDataStore.edit { prefs ->
+            prefs[Keys.NOTIF_ENABLED] = enabled
+        }
     }
 
     suspend fun saveSnapshot(snapshot: RouteDashboardSnapshot) {

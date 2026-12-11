@@ -2,14 +2,17 @@ package com.daegu.trafficalert.data
 
 import android.content.Context
 import android.net.Uri
+import com.daegu.trafficalert.domain.AlertEventKind
 import com.daegu.trafficalert.domain.CommuteProfile
 import com.daegu.trafficalert.domain.DaeguRoutePresets
 import com.daegu.trafficalert.domain.DepartureCalculator
+import com.daegu.trafficalert.domain.NotificationPolicyEvaluator
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
 import com.daegu.trafficalert.domain.WaypointLatLng
 import com.daegu.trafficalert.fcm.TrafficNotifier
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -334,11 +337,27 @@ object StandaloneTrafficEngine {
         if (!fireAlertIfNeeded) return
 
         val quietBlock = profile.quietModeEnabled && snap.grade != TrafficGrade.DANGER
-        if (!quietBlock && prefs.shouldTriggerAlert(snap.grade, 15)) {
+        val policy = prefs.notificationPolicyFlow.first()
+        val nowHm = currentHm()
+        val detectedKind = when {
+            primaryInc != null -> NotificationPolicyEvaluator.classifyEventKind(primaryInc.category, primaryInc.title)
+            snap.deltaMin >= 10 -> AlertEventKind.TRAFFIC_SURGE
+            else -> AlertEventKind.CONGESTION
+        }
+        val policyAllows = NotificationPolicyEvaluator.shouldAllow(policy, detectedKind, nowHm)
+        val hasNotableEvent = primaryInc != null || snap.deltaMin >= 5 || snap.grade != TrafficGrade.NORMAL
+        if (!quietBlock && policyAllows && hasNotableEvent && prefs.shouldTriggerAlert(snap.grade, 15)) {
+            val alertTypeTag = when (detectedKind) {
+                AlertEventKind.EVENT -> "EVENT"
+                AlertEventKind.CONSTRUCTION -> "CONSTRUCTION"
+                AlertEventKind.ANOMALY -> "ANOMALY"
+                AlertEventKind.TRAFFIC_SURGE -> "TRAFFIC_SURGE"
+                AlertEventKind.CONGESTION -> if (snap.deltaMin >= 10) "CONGESTION" else "DELAY"
+            }
             val alertEntity = CachedAlertEntity(
-                alertKey = "${snap.profileId}_OUTDOOR_${System.currentTimeMillis() / 900000}",
+                alertKey = "${snap.profileId}_${alertTypeTag}_${System.currentTimeMillis() / 900000}",
                 profileId = snap.profileId,
-                alertType = if (primaryInc != null) "INCIDENT" else "LIVE_CONGESTION",
+                alertType = alertTypeTag,
                 grade = snap.grade.name,
                 deltaMin = snap.deltaMin,
                 recommendedRouteType = snap.recommendedRouteType,

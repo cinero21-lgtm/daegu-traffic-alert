@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.daegu.trafficalert.domain.CommuteProfile
 import com.daegu.trafficalert.domain.DaeguRoutePresets
 import com.daegu.trafficalert.domain.DepartureCalculator
+import com.daegu.trafficalert.domain.NotificationPolicy
 import com.daegu.trafficalert.ui.theme.T800Colors
 import com.daegu.trafficalert.ui.theme.T800HudPanel
 import java.util.Calendar
@@ -43,6 +44,8 @@ fun ProfileSetupScreen(
     hasItsKey: Boolean = false,
     hasGoogleMapsKey: Boolean = false,
     initialServerUrl: String = "",
+    initialNotificationPolicy: NotificationPolicy = NotificationPolicy(),
+    onSaveNotificationPolicy: (NotificationPolicy) -> Unit = {},
     onSaveOutdoorConfig: (String, String, String) -> Unit = { _, _, _ -> },
     onSave: (CommuteProfile) -> Unit,
     onDeleteAllData: () -> Unit,
@@ -55,6 +58,16 @@ fun ProfileSetupScreen(
     var thresholdMin by remember { mutableStateOf((initial?.alertThresholdMin ?: 5).toString()) }
     var activeDays by remember { mutableStateOf(initial?.activeDays ?: listOf(1, 2, 3, 4, 5, 6, 7)) }
     var quietMode by remember { mutableStateOf(initial?.quietModeEnabled ?: false) }
+    var notifEnabled by remember(initialNotificationPolicy) { mutableStateOf(initialNotificationPolicy.enabled) }
+    var notifMode by remember(initialNotificationPolicy) { mutableStateOf(initialNotificationPolicy.scheduleMode) }
+    var notifStartHm by remember(initialNotificationPolicy) { mutableStateOf(initialNotificationPolicy.startHm) }
+    var notifEndHm by remember(initialNotificationPolicy) { mutableStateOf(initialNotificationPolicy.endHm) }
+    var allowCongestion by remember(initialNotificationPolicy) { mutableStateOf(initialNotificationPolicy.allowCongestion) }
+    var allowSurge by remember(initialNotificationPolicy) { mutableStateOf(initialNotificationPolicy.allowSurge) }
+    var allowConstruction by remember(initialNotificationPolicy) { mutableStateOf(initialNotificationPolicy.allowConstruction) }
+    var allowAnomaly by remember(initialNotificationPolicy) { mutableStateOf(initialNotificationPolicy.allowAnomaly) }
+    var allowEvent by remember(initialNotificationPolicy) { mutableStateOf(initialNotificationPolicy.allowEvent) }
+    var notifSavedNote by remember { mutableStateOf(false) }
     var itsKeyInput by remember { mutableStateOf("") }
     var googleKeyInput by remember { mutableStateOf("") }
     var serverUrlInput by remember { mutableStateOf(initialServerUrl) }
@@ -280,6 +293,145 @@ fun ProfileSetupScreen(
                 color = T800Colors.BgPrimary,
                 fontWeight = FontWeight.Bold,
             )
+        }
+
+        T800HudPanel(modifier = Modifier.fillMaxWidth(), accentColor = T800Colors.HudDanger) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "실시간 알림 켜기/끄기 · 허용/거절 시간대",
+                        color = T800Colors.HudDanger,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Switch(checked = notifEnabled, onCheckedChange = { notifEnabled = it; notifSavedNote = false })
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("ALWAYS" to "항상 받기", "ALLOW_WINDOW" to "허용 시간만", "BLOCK_WINDOW" to "거절(방해금지)").forEach { (code, label) ->
+                        val active = notifMode == code
+                        Text(
+                            text = label,
+                            color = if (active) T800Colors.BgPrimary else T800Colors.TextPrimary,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(if (active) T800Colors.HudCyan else T800Colors.BgPrimary)
+                                .border(1.dp, if (active) T800Colors.HudCyan else T800Colors.BorderMetal, RectangleShape)
+                                .clickable { notifMode = code; notifSavedNote = false }
+                                .padding(horizontal = 6.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+                if (notifMode != "ALWAYS") {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = notifStartHm,
+                            onValueChange = { notifStartHm = it; notifSavedNote = false },
+                            label = { Text("시작(HH:mm)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = notifEndHm,
+                            onValueChange = { notifEndHm = it; notifSavedNote = false },
+                            label = { Text("종료(HH:mm)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            Triple("출퇴근", "06:30", "20:30"),
+                            Triple("주간만", "07:00", "22:00"),
+                            Triple("야간거절", "22:00", "07:00"),
+                        ).forEach { (title, s, e) ->
+                            Text(
+                                text = "$title($s~$e)",
+                                color = T800Colors.HudAmber,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier
+                                    .border(1.dp, T800Colors.BorderMetal, RectangleShape)
+                                    .clickable {
+                                        notifStartHm = s
+                                        notifEndHm = e
+                                        notifMode = if (title == "야간거절") "BLOCK_WINDOW" else "ALLOW_WINDOW"
+                                        notifSavedNote = false
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                }
+                Text("수신할 실시간 이벤트 유형", color = T800Colors.TextMuted, style = MaterialTheme.typography.labelMedium)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        Triple("정체·지체", allowCongestion) { v: Boolean -> allowCongestion = v },
+                        Triple("교통량급증", allowSurge) { v: Boolean -> allowSurge = v },
+                        Triple("도로공사", allowConstruction) { v: Boolean -> allowConstruction = v },
+                    ).forEach { (label, checked, setter) ->
+                        Text(
+                            text = if (checked) "✓ $label" else label,
+                            color = if (checked) T800Colors.BgPrimary else T800Colors.TextMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(if (checked) T800Colors.HudCyan else T800Colors.BgPrimary)
+                                .border(1.dp, T800Colors.BorderMetal, RectangleShape)
+                                .clickable { setter(!checked); notifSavedNote = false }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        Triple("사고·이상상황", allowAnomaly) { v: Boolean -> allowAnomaly = v },
+                        Triple("행사·이벤트", allowEvent) { v: Boolean -> allowEvent = v },
+                    ).forEach { (label, checked, setter) ->
+                        Text(
+                            text = if (checked) "✓ $label" else label,
+                            color = if (checked) T800Colors.BgPrimary else T800Colors.TextMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(if (checked) T800Colors.HudCyan else T800Colors.BgPrimary)
+                                .border(1.dp, T800Colors.BorderMetal, RectangleShape)
+                                .clickable { setter(!checked); notifSavedNote = false }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                Button(
+                    onClick = {
+                        onSaveNotificationPolicy(
+                            NotificationPolicy(
+                                enabled = notifEnabled,
+                                scheduleMode = notifMode,
+                                startHm = notifStartHm.trim().ifBlank { "07:00" },
+                                endHm = notifEndHm.trim().ifBlank { "22:00" },
+                                allowCongestion = allowCongestion,
+                                allowSurge = allowSurge,
+                                allowConstruction = allowConstruction,
+                                allowAnomaly = allowAnomaly,
+                                allowEvent = allowEvent,
+                            )
+                        )
+                        notifSavedNote = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RectangleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = T800Colors.HudCyan),
+                ) {
+                    Text(
+                        text = if (notifSavedNote) "알림 ON/OFF · 시간·유형 저장 완료" else "알림 설정 저장",
+                        color = T800Colors.BgPrimary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
         }
 
         T800HudPanel(modifier = Modifier.fillMaxWidth(), accentColor = T800Colors.BorderMetal) {

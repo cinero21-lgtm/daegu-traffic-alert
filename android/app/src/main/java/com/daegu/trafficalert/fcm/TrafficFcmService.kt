@@ -20,8 +20,12 @@ import com.daegu.trafficalert.data.CachedAlertEntity
 import com.daegu.trafficalert.data.ProfileSyncRepository
 import com.daegu.trafficalert.data.TrafficDatabase
 import com.daegu.trafficalert.data.TrafficPreferencesStore
+import com.daegu.trafficalert.domain.NotificationPolicyEvaluator
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.daegu.trafficalert.widget.TrafficGlanceWidget
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -118,12 +122,18 @@ class TrafficFcmService : FirebaseMessagingService() {
         )
 
         serviceScope.launch {
-            TrafficPreferencesStore(applicationContext).saveSnapshot(snapshot)
+            val store = TrafficPreferencesStore(applicationContext)
+            store.saveSnapshot(snapshot)
             TrafficDatabase.get(applicationContext).alertDao().upsert(alertEntity)
             TrafficGlanceWidget().updateAll(applicationContext)
-        }
 
-        TrafficNotifier.show(this, grade, deltaMin, recommendedLeaveAt, messageOneLine)
+            val policy = store.notificationPolicyFlow.first()
+            val nowHm = SimpleDateFormat("HH:mm", Locale.KOREA).format(Date())
+            val kind = NotificationPolicyEvaluator.classifyEventKind(alertEntity.alertType, messageOneLine)
+            if (NotificationPolicyEvaluator.shouldAllow(policy, kind, nowHm)) {
+                TrafficNotifier.show(applicationContext, grade, deltaMin, recommendedLeaveAt, messageOneLine)
+            }
+        }
     }
 
     override fun onNewToken(token: String) {
