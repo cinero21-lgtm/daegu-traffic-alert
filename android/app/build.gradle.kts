@@ -17,8 +17,10 @@ android {
         applicationId = "com.daegu.trafficalert"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // 빌드번호는 android/build-number.txt 단일 소스 (scripts/release-android.sh 가 자동 증가)
+        val buildNo = rootProject.file("build-number.txt").takeIf { it.exists() }?.readText()?.trim()?.toIntOrNull() ?: 1
+        versionCode = buildNo
+        versionName = "0.3.$buildNo"
 
         val kakaoKey = System.getenv("KAKAO_MAP_APP_KEY") ?: ""
         val backendUrl = System.getenv("DAEGU_BACKEND_URL") ?: ""

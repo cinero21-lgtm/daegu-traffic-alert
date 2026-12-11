@@ -66,6 +66,11 @@ fun DashboardScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        Text(
+            text = "T-800 HUD · B${com.daegu.trafficalert.BuildConfig.VERSION_CODE}",
+            color = T800Colors.TextMuted,
+            style = MaterialTheme.typography.labelMedium,
+        )
         QuickNavMiniBar(
             busy = navBusy,
             errorMsg = navError,
