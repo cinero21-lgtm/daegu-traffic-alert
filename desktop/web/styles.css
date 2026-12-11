@@ -422,12 +422,76 @@ body.hud-scanlines {
 .toast.hidden { display: none; }
 
 .nav-search-box { display: flex; flex-direction: column; gap: 10px; }
+.mode-tabs { display: flex; gap: 6px; }
+.mode-tab {
+  padding: 5px 10px;
+  background: #0d131b;
+  border: 1px solid var(--border-metal);
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.mode-tab.active {
+  border-color: var(--hud-cyan);
+  color: var(--hud-cyan);
+  background: rgba(0, 194, 209, 0.14);
+  font-weight: 700;
+}
 .nav-search-row {
   display: grid;
-  grid-template-columns: 160px 24px 1fr 140px;
+  grid-template-columns: 230px 24px 1fr 150px;
   gap: 8px;
   align-items: center;
 }
+.origin-wrap { display: flex; gap: 4px; align-items: center; }
+.origin-wrap input { flex: 1; min-width: 0; }
+.sched-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: #0b1118;
+  border: 1px dashed var(--hud-cyan);
+}
+.sched-row.hidden { display: none; }
+.sched-controls, .day-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.sched-controls input[type="time"] {
+  background: #090d12;
+  border: 1px solid var(--hud-cyan);
+  color: var(--text-primary);
+  padding: 6px 8px;
+  font-size: 14px;
+}
+.day-chip {
+  padding: 5px 9px;
+  background: #0d131b;
+  border: 1px solid var(--border-metal);
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.day-chip.active {
+  border-color: var(--hud-cyan);
+  color: var(--hud-cyan);
+  background: rgba(0, 194, 209, 0.15);
+  font-weight: 700;
+}
+.live-drive-hud {
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.live-alert-strip {
+  padding: 8px 10px;
+  background: #0a1017;
+  border-left: 3px solid var(--hud-cyan);
+  font-size: 13.5px;
+  color: var(--text-primary);
+}
+.live-alert-strip.warn { border-left-color: var(--hud-amber); color: #ffd479; }
+.live-alert-strip.danger { border-left-color: var(--hud-danger); color: #ff9c98; }
+.action-btn.hidden { display: none; }
 .nav-search-row input {
   background: #090d12;
   border: 1px solid var(--border-metal);

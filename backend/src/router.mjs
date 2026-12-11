@@ -120,6 +120,31 @@ export const DAEGU_DESTINATIONS = Object.freeze([
 export function resolveDaeguPlace(queryText, links = []) {
   const q = String(queryText ?? "").trim();
   if (!q) return null;
+
+  const coordMatch = q.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+  if (coordMatch) {
+    const lat = Number(coordMatch[1]);
+    const lng = Number(coordMatch[2]);
+    let nearest = DAEGU_DESTINATIONS[0];
+    let minDist = Infinity;
+    for (const d of DAEGU_DESTINATIONS) {
+      const dist = (d.lat - lat) ** 2 + (d.lng - lng) ** 2;
+      if (dist < minDist) {
+        minDist = dist;
+        nearest = d;
+      }
+    }
+    return {
+      id: "gps_origin",
+      label: "내 현재 위치",
+      lat,
+      lng,
+      nodeIds: nearest?.nodeIds ?? [],
+      roadHints: nearest?.roadHints ?? [],
+      matchType: "GPS_COORDS",
+    };
+  }
+
   const qLower = q.toLowerCase();
 
   // 정확한 실시간 도로명(예: "태전로", "신천대로") 우선 일치 확인
@@ -466,10 +491,46 @@ export async function findFastestCarRoute({
   const adjFastest = buildTrafficGraph(links, incidents);
   const fastest = runMultiSourceDijkstra(adjFastest, startNodes, targetSet);
   if (!fastest) {
+    const toRad = (deg) => (deg * Math.PI) / 180;
+    const dLat = toRad(destPlace.lat - originPlace.lat);
+    const dLng = toRad(destPlace.lng - originPlace.lng);
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(originPlace.lat)) * Math.cos(toRad(destPlace.lat)) * Math.sin(dLng / 2) ** 2;
+    const distanceKm = Number((6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)) * 1.25).toFixed(1));
+    const estimatedMin = Math.max(8, Math.round((distanceKm / 26) * 60));
     return {
-      ok: false,
-      error: "NO_LIVE_GRAPH_PATH",
-      message: "실시간 교통 그래프가 아직 수집되지 않았거나 두 지점 간 연결 링크가 없습니다. [실API 1회 수집] 또는 시뮬레이터 실행 후 다시 탐색하세요.",
+      ok: true,
+      engine: "DAEGU_CORRIDOR_FALLBACK",
+      googleMapsStatus: googleFallbackReason,
+      liveGraphStatus: links.length === 0 ? "ITS_UNAVAILABLE_FALLBACK" : "GRAPH_BRIDGE_FALLBACK",
+      origin: originPlace,
+      destination: destPlace,
+      departureTime: depHm,
+      etaHm: formatMinToHm(depMin + estimatedMin),
+      fastest: {
+        routeId: `nav_${originPlace.id}_${destPlace.id}_a`,
+        displayArea: `${originPlace.label} → ${destPlace.label} (기본 축)`,
+        estimatedMin,
+        baselineMin: estimatedMin,
+        deltaMin: 0,
+        distanceKm,
+        avgSpeedKmh: 26,
+        roadSequence: Array.from(new Set([...(originPlace.roadHints ?? []), ...(destPlace.roadHints ?? [])])).slice(0, 8),
+        linkIds: [],
+        waypoints: [
+          { name: originPlace.label, lat: originPlace.lat, lng: originPlace.lng },
+          {
+            name: destPlace.roadHints?.[0] || "대구 중심 축",
+            lat: Number(((originPlace.lat + destPlace.lat) / 2).toFixed(4)),
+            lng: Number(((originPlace.lng + destPlace.lng) / 2).toFixed(4)),
+          },
+          { name: destPlace.label, lat: destPlace.lat, lng: destPlace.lng },
+        ],
+        incidentsOnPath: [],
+      },
+      alternative: null,
+      savedMinutesVsAlt: 0,
     };
   }
 

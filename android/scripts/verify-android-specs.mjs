@@ -8,11 +8,11 @@ import assert from "node:assert/strict";
 
 const root = path.resolve(process.cwd(), "android");
 
-// 1. AndroidManifest 정책 검증 (주석 제거 후 백그라운드 위치 권한 전면 금지)
+// 1. AndroidManifest 정책 검증 (주석 제거 후 백그라운드 위치 권한 전면 금지, 포그라운드 주행 위치 허용)
 const manifestRaw = fs.readFileSync(path.join(root, "app/src/main/AndroidManifest.xml"), "utf-8");
 const manifest = manifestRaw.replace(/<!--[\s\S]*?-->/g, "");
 assert.equal(manifest.includes("ACCESS_BACKGROUND_LOCATION"), false, "Forbidden background location permission found");
-assert.equal(manifest.includes("ACCESS_FINE_LOCATION"), false, "Forbidden fine location permission found");
+assert.equal(manifest.includes("ACCESS_FINE_LOCATION"), true, "Foreground ACCESS_FINE_LOCATION missing");
 assert.equal(manifest.includes("POST_NOTIFICATIONS"), true, "POST_NOTIFICATIONS missing");
 assert.equal(manifest.includes("com.kakao.vectormap.APP_KEY"), true, "Kakao Map key meta-data missing");
 assert.equal(manifest.includes(".fcm.TrafficFcmService"), true, "TrafficFcmService missing");

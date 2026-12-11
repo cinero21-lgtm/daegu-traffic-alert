@@ -26,7 +26,7 @@ data class CommuteProfile(
     val label: String,
     val displayArea: String,
     val activeDays: List<Int>,
-    val departureTime: String,      // HH:mm
+    val departureTime: String,      // HH:mm (IMMEDIATE 모드에서는 공란/현재시각)
     val targetArrivalTime: String,  // HH:mm
     val baselineDurationMin: Int,
     val alertThresholdMin: Int = 5,
@@ -35,6 +35,8 @@ data class CommuteProfile(
     val holidayPause: Boolean = false,
     val routeAName: String = "주 경로(A)",
     val routeBName: String = "우회 경로(B)",
+    val watchMode: String = "SCHEDULED", // SCHEDULED | IMMEDIATE
+    val activeNavigation: Boolean = false,
 )
 
 data class RouteDashboardSnapshot(
@@ -44,7 +46,7 @@ data class RouteDashboardSnapshot(
     val routeAEstimatedMin: Int,
     val routeBEstimatedMin: Int?,
     val recommendedRouteType: String, // PRIMARY_A | ALT_B
-    val recommendedLeaveAt: String,   // HH:mm
+    val recommendedLeaveAt: String,   // HH:mm or "지금 출발"
     val summaryOneLine: String,
     val apiStatus: String,            // OK | DEGRADED | OUTAGE
     val freshnessMin: Int,
@@ -53,6 +55,8 @@ data class RouteDashboardSnapshot(
     val incidentLocation: String? = null,
     val incidentLat: Double? = null,
     val incidentLng: Double? = null,
+    val watchMode: String = "SCHEDULED",
+    val activeNavigation: Boolean = false,
 ) {
     val freshnessState: FreshnessState
         get() = when {

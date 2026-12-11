@@ -72,6 +72,11 @@ test("runEvaluationCycle filters inactive windows and dispatches high-priority F
     assert.equal(sentMessages[0].data.channelId, "traffic_warning");
     assert.equal(sentMessages[0].data.alertType, "BRIEFING_30");
     assert.equal(sentMessages[0].data.recommendedLeaveAt, "07:30");
+
+    assert.equal(
+      isProfileActiveWindow({ watchMode: "IMMEDIATE", departureTime: null, activeDays: [1] }, { dayOfWeek: 4, hm: "23:50" }),
+      true
+    );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

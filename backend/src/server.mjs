@@ -5,11 +5,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { runLiveCollection } from "./collector.mjs";
 import { buildDailyCalendarPlan, getKstDateString, parseIcsEvents } from "./calendarSync.mjs";
 import { evaluateProfile } from "./engine.mjs";
+import { dispatchAlerts } from "./fcmDispatcher.mjs";
 import { DAEGU_PRESETS } from "./presets.mjs";
 import { DAEGU_DESTINATIONS, findFastestCarRoute } from "./router.mjs";
 import { loadServiceAccount, sendSamsungFcmPush } from "./samsungPush.mjs";
 import { JsonStateStore } from "./stateStore.mjs";
-import { runEvaluationCycle } from "./worker.mjs";
+import { runEvaluationCycle, toKstClock } from "./worker.mjs";
 
 const MAX_BODY_BYTES = 64 * 1024;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -123,14 +124,19 @@ function toDashboardDto(profile, state, latestSnapshot, routeA, routeB) {
   return {
     profileId: profile.profileId,
     source: profile.source ?? "manual",
+    watchMode: profile.watchMode ?? "SCHEDULED",
+    activeNavigation: Boolean(profile.activeNavigation),
     isAutoRegistered: Boolean(profile.isAutoRegistered),
     eventSummary: profile.eventSummary ?? null,
     displayArea: profile.displayArea ?? profile.label ?? "대구 출퇴근",
-    departureTime: profile.departureTime,
-    targetArrivalTime: profile.targetArrivalTime,
+    origin: profile.origin ?? null,
+    destination: profile.destination ?? null,
+    departureTime: profile.departureTime ?? null,
+    targetArrivalTime: profile.targetArrivalTime ?? null,
     baselineDurationMin: profile.baselineDurationMin,
     alertThresholdMin: profile.alertThresholdMin,
     quietModeEnabled: Boolean(profile.quietModeEnabled),
+    activeDays: profile.activeDays ?? [1, 2, 3, 4, 5],
     grade: state?.grade ?? "NORMAL",
     causeTag: state?.causeTag ?? "CLEAR",
     avgSpeedKmh: state?.avgSpeedKmh ?? null,
@@ -139,7 +145,7 @@ function toDashboardDto(profile, state, latestSnapshot, routeA, routeB) {
     routeAEstimatedMin: state?.routeA?.estimatedMin ?? profile.baselineDurationMin ?? 40,
     routeBEstimatedMin: state?.routeB?.estimatedMin ?? null,
     recommendedRouteType: state?.recommendedRouteType ?? "PRIMARY_A",
-    recommendedLeaveAt: state?.recommendedLeaveAt ?? profile.departureTime ?? "07:40",
+    recommendedLeaveAt: state?.recommendedLeaveAt ?? (profile.watchMode === "IMMEDIATE" ? "지금 출발" : (profile.departureTime ?? "07:40")),
     summaryOneLine: state?.summaryOneLine ?? `${profile.displayArea ?? "출퇴근 경로"} 대기 중`,
     apiStatus: state?.apiStatus ?? latestSnapshot?.status ?? "OK",
     freshnessMin,
@@ -417,7 +423,8 @@ export function createRequestHandler({
           return sendJson(res, 400, { error: "destination and fastest route are required" });
         }
 
-        const originLabel = body.origin?.label ?? "수성구(범어동)";
+        const watchMode = body.watchMode === "SCHEDULED" && body.departureTime ? "SCHEDULED" : "IMMEDIATE";
+        const originLabel = body.origin?.label ?? "현재 위치";
         const destLabel = body.destination.label;
         const profileId = `p_nav_${body.destination.id}`;
         const routeAId = `${profileId}_a`;
@@ -443,19 +450,23 @@ export function createRequestHandler({
           });
         }
 
-        const estMin = Math.max(10, Number(body.fastest.estimatedMin ?? 30));
+        const estMin = Math.max(5, Number(body.fastest.estimatedMin ?? 30));
         const profile = {
           profileId,
           source: "destination_navigator",
+          watchMode,
+          activeNavigation: watchMode === "IMMEDIATE",
           isAutoRegistered: true,
           deviceToken: "pc_desktop_local",
-          label: `[목적지] ${destLabel}`,
+          label: watchMode === "IMMEDIATE" ? `[운행 중] ${destLabel}` : `[예약] ${destLabel}`,
           displayArea: `${originLabel} → ${destLabel}`,
-          activeDays: [1, 2, 3, 4, 5, 6, 7],
-          departureTime: String(body.departureTime || "08:00"),
-          targetArrivalTime: String(body.etaHm || "08:35"),
+          origin: body.origin ?? null,
+          destination: body.destination ?? null,
+          activeDays: Array.isArray(body.activeDays) ? body.activeDays : [1, 2, 3, 4, 5, 6, 7],
+          departureTime: watchMode === "SCHEDULED" ? String(body.departureTime) : null,
+          targetArrivalTime: watchMode === "SCHEDULED" ? String(body.etaHm || body.targetArrivalTime || "08:35") : null,
           baselineDurationMin: estMin,
-          alertThresholdMin: 5,
+          alertThresholdMin: Number(body.alertThresholdMin ?? 5),
           bufferMin: 5,
           quietModeEnabled: false,
           holidayPause: false,
@@ -464,6 +475,7 @@ export function createRequestHandler({
         };
         await store.upsertProfile(profile);
 
+        let dispatched = 0;
         const latest = await store.getLatestSnapshot();
         if (latest) {
           const evalRes = evaluateProfile({
@@ -473,11 +485,139 @@ export function createRequestHandler({
             snapshot: latest,
             previousState: await store.getRouteState(profileId),
             alertLogsByKey: await store.getAlertLogsMap(profileId),
+            currentHm: toKstClock().hm,
           });
+          await store.appendAlertLogs(evalRes.nextAlertLogs);
           await store.saveRouteState(profileId, evalRes);
+          const dispatchRes = await dispatchAlerts(profile, evalRes, effectiveSendFcm);
+          dispatched = dispatchRes.sent.length;
         }
 
-        return sendJson(res, 200, { registered: true, profileId });
+        return sendJson(res, 200, { registered: true, profileId, watchMode, dispatched });
+      }
+
+      if (req.method === "POST" && pathname === "/navigation/start") {
+        const body = await readJsonBody(req);
+        if (!body.destinationText || !String(body.destinationText).trim()) {
+          return sendJson(res, 400, { error: "destinationText is required" });
+        }
+
+        let snap = (await store.getLastHealthySnapshot()) || (await store.getLatestSnapshot());
+        const hasGraphNodes = Boolean(snap?.links?.some((l) => l.startNodeId && l.endNodeId));
+        if (!hasGraphNodes && (env.ITS_API_KEY || env.DAEGU_TRAFFIC_API_KEY)) {
+          snap = await runLiveCollection(env, snap);
+          if (snap?.links?.length) await store.saveSnapshot(snap);
+        }
+
+        const originText =
+          body.originText && String(body.originText).trim()
+            ? String(body.originText).trim()
+            : (body.originLat != null && body.originLng != null ? `${body.originLat},${body.originLng}` : "범어동");
+
+        const searchRes = await findFastestCarRoute({
+          originText,
+          destinationText: String(body.destinationText).trim(),
+          departureTime: null,
+          links: snap?.links ?? [],
+          incidents: snap?.incidents ?? [],
+          googleMapsApiKey: env.GOOGLE_MAPS_API_KEY || null,
+          kakaoRestKey: env.KAKAO_REST_API_KEY || null,
+        });
+        if (!searchRes.ok || !searchRes.fastest) {
+          return sendJson(res, 400, searchRes);
+        }
+
+        const watchMode = body.watchMode === "SCHEDULED" && body.departureTime ? "SCHEDULED" : "IMMEDIATE";
+        const profileId = `p_nav_${searchRes.destination.id}`;
+        const routeAId = `${profileId}_a`;
+        const routeBId = searchRes.alternative ? `${profileId}_b` : null;
+
+        await store.upsertRoute({
+          routeId: routeAId,
+          type: "PRIMARY_A",
+          useSpeedProbe: true,
+          displayArea: searchRes.fastest.displayArea ?? `${searchRes.origin.label} → ${searchRes.destination.label}`,
+          waypoints: searchRes.fastest.waypoints ?? [],
+          linkIds: searchRes.fastest.linkIds ?? [],
+        });
+
+        if (routeBId && searchRes.alternative) {
+          await store.upsertRoute({
+            routeId: routeBId,
+            type: "ALT_B",
+            useSpeedProbe: true,
+            displayArea: searchRes.alternative.displayArea ?? `${searchRes.origin.label} → ${searchRes.destination.label} 우회`,
+            waypoints: searchRes.alternative.waypoints ?? [],
+            linkIds: searchRes.alternative.linkIds ?? [],
+          });
+        }
+
+        const estMin = Math.max(5, Number(searchRes.fastest.estimatedMin ?? 30));
+        const profile = {
+          profileId,
+          source: "destination_navigator",
+          watchMode,
+          activeNavigation: watchMode === "IMMEDIATE",
+          isAutoRegistered: true,
+          deviceToken: "pc_desktop_local",
+          label: watchMode === "IMMEDIATE" ? `[운행 중] ${searchRes.destination.label}` : `[예약] ${searchRes.destination.label}`,
+          displayArea: `${searchRes.origin.label} → ${searchRes.destination.label}`,
+          origin: searchRes.origin,
+          destination: searchRes.destination,
+          activeDays: Array.isArray(body.activeDays) ? body.activeDays : [1, 2, 3, 4, 5, 6, 7],
+          departureTime: watchMode === "SCHEDULED" ? String(body.departureTime) : null,
+          targetArrivalTime: watchMode === "SCHEDULED" ? String(body.targetArrivalTime || searchRes.etaHm) : null,
+          baselineDurationMin: estMin,
+          alertThresholdMin: Number(body.alertThresholdMin ?? 5),
+          bufferMin: 5,
+          quietModeEnabled: false,
+          holidayPause: false,
+          routeAId,
+          routeBId,
+        };
+        await store.upsertProfile(profile);
+
+        let evalRes = null;
+        let dispatched = 0;
+        if (snap) {
+          evalRes = evaluateProfile({
+            profile,
+            routeA: await store.getRoute(routeAId),
+            routeB: await store.getRoute(routeBId),
+            snapshot: snap,
+            previousState: await store.getRouteState(profileId),
+            alertLogsByKey: await store.getAlertLogsMap(profileId),
+            currentHm: toKstClock().hm,
+          });
+          await store.appendAlertLogs(evalRes.nextAlertLogs);
+          await store.saveRouteState(profileId, evalRes);
+          const dispatchRes = await dispatchAlerts(profile, evalRes, effectiveSendFcm);
+          dispatched = dispatchRes.sent.length;
+        }
+
+        const routeA = await store.getRoute(routeAId);
+        const routeB = await store.getRoute(routeBId);
+        return sendJson(res, 200, {
+          started: true,
+          profileId,
+          watchMode,
+          dispatched,
+          search: searchRes,
+          dashboard: toDashboardDto(profile, evalRes, snap, routeA, routeB),
+        });
+      }
+
+      if (req.method === "POST" && pathname === "/navigation/stop") {
+        const body = await readJsonBody(req);
+        const profiles = await store.listProfiles();
+        const stopped = [];
+        for (const p of profiles) {
+          if (body.profileId && p.profileId !== body.profileId) continue;
+          if (!body.profileId && p.watchMode !== "IMMEDIATE" && !p.activeNavigation) continue;
+          await store.upsertProfile({ ...p, activeNavigation: false, watchMode: p.departureTime ? "SCHEDULED" : "PAUSED" });
+          stopped.push(p.profileId);
+        }
+        return sendJson(res, 200, { stopped });
       }
 
       if (req.method === "GET" && pathname === "/devices/samsung/status") {
@@ -610,7 +750,8 @@ export function createRequestHandler({
 
       if (req.method === "POST" && pathname === "/profiles") {
         const body = await readJsonBody(req);
-        if (!body.profileId || !body.departureTime) {
+        const watchMode = body.watchMode === "IMMEDIATE" ? "IMMEDIATE" : "SCHEDULED";
+        if (!body.profileId || (watchMode !== "IMMEDIATE" && !body.departureTime)) {
           return sendJson(res, 400, { error: "profileId and departureTime are required" });
         }
 
@@ -643,12 +784,14 @@ export function createRequestHandler({
 
         const profile = {
           profileId: String(body.profileId),
+          watchMode,
+          activeNavigation: watchMode === "IMMEDIATE" || Boolean(body.activeNavigation),
           deviceToken: body.deviceToken ? String(body.deviceToken) : "pc_desktop_local",
-          label: String(body.label ?? `출근 (${body.displayArea ?? preset.label})`),
+          label: String(body.label ?? (watchMode === "IMMEDIATE" ? `[즉시 운행] ${body.displayArea ?? preset.label}` : `출근 (${body.displayArea ?? preset.label})`)),
           displayArea: String(body.displayArea ?? preset.label),
           activeDays: Array.isArray(body.activeDays) ? body.activeDays : [1, 2, 3, 4, 5],
-          departureTime: String(body.departureTime ?? preset.departureTime),
-          targetArrivalTime: String(body.targetArrivalTime ?? preset.targetArrivalTime),
+          departureTime: watchMode === "IMMEDIATE" ? null : String(body.departureTime ?? preset.departureTime),
+          targetArrivalTime: watchMode === "IMMEDIATE" ? null : String(body.targetArrivalTime ?? preset.targetArrivalTime),
           baselineDurationMin: Number(body.baselineDurationMin ?? preset.baselineDurationMin),
           alertThresholdMin: Number(body.alertThresholdMin ?? 5),
           bufferMin: Number(body.bufferMin ?? 5),

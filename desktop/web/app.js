@@ -1,9 +1,14 @@
 const state = {
-  direction: "AM", // AM: 수성구(범어동) -> 북구, PM: 북구 -> 수성구(범어동), CAL: 캘린더 자동 경로
+  direction: "AM", // AM: 수성구(범어동) -> 북구, PM: 북구 -> 수성구(범어동), CAL: 캘린더 자동 경로, NAV: 목적지 내비
+  navMode: "IMMEDIATE", // IMMEDIATE: 시간 설정 없이 바로 운행, SCHEDULED: 예약 출발
   activeProfileId: "p_am_beomeo_buk",
   view: "dashboard",
   mapRoute: "PRIMARY_A",
   drivingMode: false,
+  selectedDays: [1, 2, 3, 4, 5, 6, 7],
+  userLocation: null, // { lat, lng, speedKmh, accuracy, updatedAt }
+  geoWatchId: null,
+  latestDriveAlert: null,
   presets: [],
   dashboard: null,
   alerts: [],
@@ -110,8 +115,16 @@ function showToast(title, body, grade = "NORMAL") {
 
 function triggerDesktopNotification(notif) {
   const meta = gradeMeta(notif.grade);
-  const title = `${meta.symbol} 대구 교통 ${meta.label} (${notif.recommendedLeaveAt} 출발)`;
+  const whenLabel = notif.recommendedLeaveAt === "지금 출발" ? "실시간 주행" : `${notif.recommendedLeaveAt} 출발`;
+  const title = `${meta.symbol} 대구 교통 ${meta.label} (${whenLabel})`;
   const body = notif.messageOneLine;
+  state.latestDriveAlert = {
+    title,
+    message: body,
+    grade: notif.grade,
+    time: new Date().toTimeString().slice(0, 5),
+  };
+  renderLiveDriveHud();
   showToast(title, body, notif.grade);
 
   if (window.webkit?.messageHandlers?.daeguNotify) {
@@ -316,7 +329,54 @@ function renderDashboard() {
   if (retryBtn) retryBtn.onclick = () => triggerLiveCollect();
 }
 
+function renderLiveDriveHud() {
+  const titleEl = document.getElementById("live-drive-title");
+  const gpsEl = document.getElementById("live-gps-badge");
+  const stripEl = document.getElementById("live-alert-strip");
+  const stopBtn = document.getElementById("btn-stop-drive");
+  const gpsBtn = document.getElementById("btn-gps-toggle");
+  if (!titleEl || !gpsEl || !stripEl) return;
+
+  const d = state.dashboard;
+  const isDriving = Boolean(d?.activeNavigation || d?.watchMode === "IMMEDIATE");
+  if (stopBtn) stopBtn.classList.toggle("hidden", !isDriving);
+  if (gpsBtn) gpsBtn.textContent = state.geoWatchId != null ? "📍 내 위치 추적 중 (끄기)" : "📍 내 위치 추적 시작";
+
+  if (d) {
+    const modeTag = isDriving ? "[바로 운행 중]" : d.departureTime ? `[예약 ${d.departureTime}]` : "[대기]";
+    titleEl.textContent = `${modeTag} ${d.displayArea} · 예상 ${d.routeAEstimatedMin}분${d.deltaMin > 0 ? ` (+${d.deltaMin}분 지연)` : ""}`;
+  } else {
+    titleEl.textContent = "실시간 주행 대기 중 — 대시보드에서 목적지를 선택해 바로 운행을 시작하세요.";
+  }
+
+  if (state.userLocation) {
+    const u = state.userLocation;
+    const spd = u.speedKmh != null ? ` · ${u.speedKmh}km/h` : "";
+    gpsEl.textContent = `내 위치 수신 중 (${u.lat.toFixed(4)}, ${u.lng.toFixed(4)}${spd})`;
+    gpsEl.className = "mono-label cyan-text";
+  } else {
+    gpsEl.textContent = state.geoWatchId != null ? "GPS 위치 탐색 중..." : "GPS 꺼짐";
+    gpsEl.className = "mono-label muted-text";
+  }
+
+  const latestAlert = state.latestDriveAlert || (state.alerts?.[0] ? {
+    title: state.alerts[0].grade,
+    message: state.alerts[0].messageOneLine,
+    grade: state.alerts[0].grade,
+    time: (state.alerts[0].lastSentAt || "").slice(11, 16),
+  } : null);
+
+  if (latestAlert) {
+    stripEl.textContent = `[실시간 알림 ${latestAlert.time || ""}] ${latestAlert.message}`;
+    stripEl.className = `live-alert-strip ${latestAlert.grade === "DANGER" ? "danger" : latestAlert.grade === "WARNING" || latestAlert.grade === "CAUTION" ? "warn" : ""}`;
+  } else if (d?.summaryOneLine) {
+    stripEl.textContent = `[실시간 상태] ${d.summaryOneLine}`;
+    stripEl.className = `live-alert-strip ${d.grade === "DANGER" ? "danger" : d.grade === "WARNING" || d.grade === "CAUTION" ? "warn" : ""}`;
+  }
+}
+
 function renderMapCanvas() {
+  renderLiveDriveHud();
   const canvas = document.getElementById("daegu-map-canvas");
   if (!canvas) return;
   const dpr = window.devicePixelRatio || 1;
@@ -340,18 +400,34 @@ function renderMapCanvas() {
     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
   }
 
-  // 범어동(35.859, 128.626) ↔ 북구(35.908, 128.583) 중심 좌표 창
-  const project = (lat, lng) => {
-    const x = ((lng - 128.56) / (128.65 - 128.56)) * (w - 140) + 70;
-    const y = h - (((lat - 35.845) / (35.920 - 35.845)) * (h - 90) + 45);
-    return { x, y };
-  };
-
   const d = state.dashboard;
   const preset = currentPreset();
   const useNavPolyline = state.direction === "NAV" && state.navResult?.fastest?.waypoints?.length >= 2;
   const routeA = useNavPolyline ? state.navResult.fastest : (d?.routeA ?? preset.routeA);
   const routeB = useNavPolyline ? (state.navResult.alternative ?? null) : (d?.routeB ?? preset.routeB);
+
+  const allPts = [
+    ...(routeA?.waypoints ?? []),
+    ...(routeB?.waypoints ?? []),
+    ...(state.userLocation ? [state.userLocation] : []),
+  ].filter((p) => Number.isFinite(p?.lat) && Number.isFinite(p?.lng));
+
+  let minLat = 35.845, maxLat = 35.920, minLng = 128.560, maxLng = 128.650;
+  if (allPts.length >= 2) {
+    minLat = Math.min(...allPts.map((p) => p.lat));
+    maxLat = Math.max(...allPts.map((p) => p.lat));
+    minLng = Math.min(...allPts.map((p) => p.lng));
+    maxLng = Math.max(...allPts.map((p) => p.lng));
+    const latPad = Math.max(0.012, (maxLat - minLat) * 0.22);
+    const lngPad = Math.max(0.015, (maxLng - minLng) * 0.22);
+    minLat -= latPad; maxLat += latPad; minLng -= lngPad; maxLng += lngPad;
+  }
+
+  const project = (lat, lng) => {
+    const x = ((lng - minLng) / Math.max(0.001, maxLng - minLng)) * (w - 120) + 60;
+    const y = h - (((lat - minLat) / Math.max(0.001, maxLat - minLat)) * (h - 80) + 40);
+    return { x, y };
+  };
 
   const drawRoute = (route, color, active) => {
     const pts = route?.waypoints ?? [];
@@ -368,7 +444,8 @@ function renderMapCanvas() {
     });
     ctx.stroke();
 
-    pts.forEach((pt) => {
+    pts.forEach((pt, idx) => {
+      if (pts.length > 10 && idx !== 0 && idx !== pts.length - 1 && !pt.name) return;
       const p = project(pt.lat, pt.lng);
       ctx.fillStyle = color;
       ctx.fillRect(p.x - 4, p.y - 4, 8, 8);
@@ -399,9 +476,35 @@ function renderMapCanvas() {
     ctx.fillText(inc.locationText || inc.title, p.x + 14, p.y + 4);
   }
 
+  // 실시간 이동 중 내 위치 마커
+  if (state.userLocation) {
+    const me = project(state.userLocation.lat, state.userLocation.lng);
+    ctx.save();
+    ctx.strokeStyle = "rgba(0, 194, 209, 0.55)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(me.x, me.y, 16, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = "#00c2d1";
+    ctx.beginPath();
+    ctx.arc(me.x, me.y, 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.font = "bold 12px sans-serif";
+    ctx.fillStyle = "#00f0ff";
+    const spdLabel = state.userLocation.speedKmh != null ? ` (${state.userLocation.speedKmh}km/h)` : "";
+    ctx.fillText(`내 위치${spdLabel}`, me.x + 14, me.y - 10);
+    ctx.restore();
+  }
+
   document.getElementById("map-legend").innerHTML = `
-    <span>표시 중: <strong>${state.mapRoute === "PRIMARY_A" ? "주 경로(A) 신천대로" : "우회(B) 동대구로·복현"}</strong></span>
-    <span>적색 사각 마커: 내 경로 반경 300m 영향 돌발 / 회색: 타 지역</span>
+    <span>표시 중: <strong>${esc(routeA?.displayArea || (state.mapRoute === "PRIMARY_A" ? "주 경로(A)" : "우회(B)"))}</strong></span>
+    <span>시안 원: 내 실시간 위치 / 적색 사각: 경로 돌발 / 회색: 타 지역</span>
   `;
 }
 
@@ -578,17 +681,17 @@ function renderSetup() {
     </div>
 
     <div class="hud-panel stack" style="--accent: var(--hud-cyan);">
-      <div class="mono-label cyan-text">STEP 2. 주 이용 경로 설정 (${state.direction === "AM" ? "오전 출근: 범어동 → 북구" : "오후 퇴근: 북구 → 범어동"})</div>
+      <div class="mono-label cyan-text">STEP 2. 직관적 예약 출발 · 주 이용 경로 설정 (${state.direction === "AM" ? "오전 출근: 범어동 → 북구" : "오후 퇴근: 북구 → 범어동"})</div>
       <div class="form-grid">
         <div class="field"><label>구간 요약</label><input id="inp-area" value="${esc(d?.displayArea ?? preset.label)}" /></div>
         <div class="field"><label>평소 소요시간(분)</label><input id="inp-base" type="number" value="${esc(d?.baselineDurationMin ?? preset.baselineDurationMin)}" /></div>
-        <div class="field"><label>출발 시각(HH:MM)</label><input id="inp-dep" value="${esc(d?.departureTime ?? preset.departureTime)}" /></div>
-        <div class="field"><label>도착 희망(HH:MM)</label><input id="inp-arr" value="${esc(d?.targetArrivalTime ?? preset.targetArrivalTime)}" /></div>
+        <div class="field"><label>예약 출발 시각 (시계 선택)</label><input id="inp-dep" type="time" value="${esc(d?.departureTime ?? preset.departureTime)}" /></div>
+        <div class="field"><label>도착 희망 시각</label><input id="inp-arr" type="time" value="${esc(d?.targetArrivalTime ?? preset.targetArrivalTime)}" /></div>
         <div class="field"><label>알림 기준 지연(+분)</label><input id="inp-thresh" type="number" value="${esc(d?.alertThresholdMin ?? 5)}" /></div>
         <div class="field"><label>조용한 시간 (위험 등급만 알림)</label><input id="inp-quiet" type="checkbox" ${d?.quietModeEnabled ? "checked" : ""} style="width:20px;height:20px;" /></div>
       </div>
       <div class="btn-group">
-        <button id="btn-save-profile" class="action-btn primary">현재 방향(${state.direction}) 저장</button>
+        <button id="btn-save-profile" class="action-btn primary">예약 출발(${state.direction}) 저장</button>
         <button id="btn-save-pair" class="action-btn">오전·오후 왕복 한 번에 초기화</button>
         <button id="btn-delete-profile" class="action-btn danger">현재 프로필·이력 삭제</button>
       </div>
@@ -741,7 +844,7 @@ function renderNavResult() {
       ${r.googleMapsStatus === "GOOGLE_MAPS_KEY_NOT_CONFIGURED" ? `<div class="mono-label amber-text">안내: Google Maps API 키 미설정 상태여서 실시간 9,004링크 ITS 그래프로 계산됨 (04. 설정에서 Google Maps 키 입력 시 구글 실시간 정체 직접 반영)</div>` : ""}
       ${alt ? `<div class="mono-label muted-text">대안 경로: ${(alt.roadSequence ?? []).slice(0, 6).join(" → ")} (${alt.estimatedMin}분)</div>` : ""}
       <div class="btn-group">
-        <button id="btn-nav-register" class="action-btn primary">앱 내 감시 등록 (삼성폰·PC 알림)</button>
+        <button id="btn-nav-register" class="action-btn primary">바로 운행 시작 (실시간 지도 + 내 위치 + 알림)</button>
         <a href="${googleDirUrl}" target="_blank" rel="noopener noreferrer" class="action-btn" style="text-decoration:none;">구글 지도로 보기</a>
         <a href="${kakaoUrl}" target="_blank" rel="noopener noreferrer" class="action-btn" style="text-decoration:none;">카카오맵 열기</a>
       </div>
@@ -751,16 +854,59 @@ function renderNavResult() {
   document.getElementById("btn-nav-register").onclick = async () => {
     const reg = await apiJson("/route/register", {
       method: "POST",
-      body: JSON.stringify(r),
+      body: JSON.stringify({ ...r, watchMode: "IMMEDIATE" }),
     });
     state.direction = "NAV";
     state.activeProfileId = reg.profileId;
+    startLocationWatch(false);
     await refreshAll();
-    showToast("[OK] 최단시간 경로 감시 등록", `${r.origin.label} → ${r.destination.label} (${f.estimatedMin}분) 감시를 시작합니다.`);
+    await drainDesktopNotifications();
+    switchView("map");
+    showToast("[OK] 실시간 운행 시작", `${r.origin.label} → ${r.destination.label} (${f.estimatedMin}분) 지도·위치·알림 동시 감시 중`);
   };
 }
 
-async function searchFastestRoute(destOverride = null) {
+function startLocationWatch(silent = false) {
+  if (!navigator.geolocation) {
+    if (!silent) showToast("[!] 위치 센서 없음", "이 환경에서는 GPS 위치 센서를 사용할 수 없습니다.", "WARNING");
+    return;
+  }
+  if (state.geoWatchId != null) return;
+  state.geoWatchId = navigator.geolocation.watchPosition(
+    (pos) => {
+      const sp = pos.coords.speed;
+      state.userLocation = {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        accuracy: Math.round(pos.coords.accuracy || 0),
+        speedKmh: sp != null && sp >= 0 ? Math.round(sp * 3.6) : null,
+        updatedAt: new Date().toISOString(),
+      };
+      const orig = document.getElementById("nav-origin");
+      if (orig && (orig.value === "범어동" || orig.value === "내 위치" || orig.dataset.autoGps === "1")) {
+        orig.value = `${state.userLocation.lat.toFixed(4)},${state.userLocation.lng.toFixed(4)}`;
+        orig.dataset.autoGps = "1";
+      }
+      renderLiveDriveHud();
+      if (state.view === "map") renderMapCanvas();
+    },
+    (err) => {
+      if (!silent) showToast("[!] 위치 권한 확인", err.message || "위치 권한을 허용하면 지도에 내 위치가 표시됩니다.", "WARNING");
+    },
+    { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+  );
+  renderLiveDriveHud();
+}
+
+function stopLocationWatch() {
+  if (state.geoWatchId != null && navigator.geolocation) {
+    navigator.geolocation.clearWatch(state.geoWatchId);
+  }
+  state.geoWatchId = null;
+  renderLiveDriveHud();
+}
+
+async function startImmediateDrive(destOverride = null) {
   const originInput = document.getElementById("nav-origin");
   const destInput = document.getElementById("nav-dest");
   if (destOverride && destInput) destInput.value = destOverride;
@@ -772,15 +918,67 @@ async function searchFastestRoute(destOverride = null) {
   }
 
   try {
-    state.navResult = await apiJson("/route/search", {
+    const started = await apiJson("/navigation/start", {
       method: "POST",
-      body: JSON.stringify({ originText, destinationText }),
+      body: JSON.stringify({
+        originText,
+        destinationText,
+        originLat: state.userLocation?.lat ?? null,
+        originLng: state.userLocation?.lng ?? null,
+        watchMode: "IMMEDIATE",
+      }),
     });
-    renderNavResult();
-    showToast("[OK] 최단시간 경로 탐색 완료", `${state.navResult.destination.label} · 예상 ${state.navResult.fastest.estimatedMin}분 (도착 ${state.navResult.etaHm})`);
+    state.navResult = started.search;
+    state.dashboard = started.dashboard;
+    state.direction = "NAV";
+    state.activeProfileId = started.profileId;
+    startLocationWatch(true);
+    await refreshAll();
+    await drainDesktopNotifications();
+    switchView("map");
+    showToast("[OK] 바로 운행 시작", `${started.search.destination.label} · 예상 ${started.search.fastest.estimatedMin}분 (지도 + 실시간 알림 활성)`);
   } catch (err) {
-    showToast("[!] 경로 탐색 실패", err.message, "WARNING");
+    showToast("[!] 바로 운행 실패", err.message, "WARNING");
   }
+}
+
+async function registerScheduledNav() {
+  const originText = document.getElementById("nav-origin")?.value.trim() || "범어동";
+  const destinationText = document.getElementById("nav-dest")?.value.trim() || "북구";
+  const depHm = document.getElementById("sched-time-input")?.value || "08:00";
+  try {
+    const search = await apiJson("/route/search", {
+      method: "POST",
+      body: JSON.stringify({ originText, destinationText, departureTime: depHm }),
+    });
+    state.navResult = search;
+    const reg = await apiJson("/route/register", {
+      method: "POST",
+      body: JSON.stringify({
+        ...search,
+        watchMode: "SCHEDULED",
+        departureTime: depHm,
+        activeDays: state.selectedDays,
+      }),
+    });
+    state.direction = "NAV";
+    state.activeProfileId = reg.profileId;
+    await refreshAll();
+    showToast("[OK] 예약 출발 등록 완료", `${depHm} 출발 (${originText} → ${search.destination.label}) · 출발 60/30/10분 전 및 돌발 알림`);
+  } catch (err) {
+    showToast("[!] 예약 출발 등록 실패", err.message, "WARNING");
+  }
+}
+
+async function stopImmediateDrive() {
+  await apiJson("/navigation/stop", { method: "POST", body: JSON.stringify({ profileId: state.activeProfileId }) });
+  stopLocationWatch();
+  await refreshAll();
+  showToast("[OK] 운행 감시 종료", "실시간 주행 알림이 종료되었습니다.");
+}
+
+async function searchFastestRoute(destOverride = null) {
+  return startImmediateDrive(destOverride);
 }
 
 function renderAll() {
@@ -980,12 +1178,76 @@ async function boot() {
   });
   document.getElementById("btn-dir-am").onclick = () => setDirection("AM");
   document.getElementById("btn-dir-pm").onclick = () => setDirection("PM");
-  document.getElementById("btn-nav-search").onclick = () => searchFastestRoute();
-  document.getElementById("nav-dest").onkeydown = (e) => {
-    if (e.key === "Enter") searchFastestRoute();
+
+  const tabImm = document.getElementById("tab-mode-immediate");
+  const tabSched = document.getElementById("tab-mode-scheduled");
+  const schedPanel = document.getElementById("scheduled-mini-panel");
+  const navStartBtn = document.getElementById("btn-nav-start");
+  const setNavMode = (mode) => {
+    state.navMode = mode;
+    tabImm?.classList.toggle("active", mode === "IMMEDIATE");
+    tabSched?.classList.toggle("active", mode === "SCHEDULED");
+    schedPanel?.classList.toggle("hidden", mode !== "SCHEDULED");
+    if (navStartBtn) navStartBtn.textContent = mode === "SCHEDULED" ? "경로 미리보기" : "바로 운행 시작";
   };
-  document.querySelectorAll(".chip-btn").forEach((btn) => {
-    btn.onclick = () => searchFastestRoute(btn.dataset.dest);
+  if (tabImm) tabImm.onclick = () => setNavMode("IMMEDIATE");
+  if (tabSched) tabSched.onclick = () => setNavMode("SCHEDULED");
+
+  document.querySelectorAll(".sched-offset-btn").forEach((btn) => {
+    btn.onclick = () => {
+      const mins = Number(btn.dataset.mins || 15);
+      const target = new Date(Date.now() + mins * 60000);
+      const hh = String(target.getHours()).padStart(2, "0");
+      const mm = String(target.getMinutes()).padStart(2, "0");
+      const el = document.getElementById("sched-time-input");
+      if (el) el.value = `${hh}:${mm}`;
+    };
+  });
+  document.querySelectorAll(".sched-fixed-btn").forEach((btn) => {
+    btn.onclick = () => {
+      const el = document.getElementById("sched-time-input");
+      if (el) el.value = btn.dataset.hm;
+    };
+  });
+  document.querySelectorAll(".day-chip").forEach((btn) => {
+    btn.onclick = () => {
+      const day = Number(btn.dataset.day);
+      if (state.selectedDays.includes(day)) {
+        if (state.selectedDays.length > 1) state.selectedDays = state.selectedDays.filter((d) => d !== day);
+      } else {
+        state.selectedDays = [...state.selectedDays, day].sort((a, b) => a - b);
+      }
+      btn.classList.toggle("active", state.selectedDays.includes(day));
+    };
+  });
+
+  document.getElementById("btn-sched-register").onclick = () => registerScheduledNav();
+  document.getElementById("btn-use-gps").onclick = () => startLocationWatch(false);
+  document.getElementById("btn-gps-toggle").onclick = () => {
+    if (state.geoWatchId != null) stopLocationWatch();
+    else startLocationWatch(false);
+  };
+  document.getElementById("btn-stop-drive").onclick = () => stopImmediateDrive();
+
+  document.getElementById("btn-nav-start").onclick = () => {
+    if (state.navMode === "SCHEDULED") {
+      apiJson("/route/search", {
+        method: "POST",
+        body: JSON.stringify({
+          originText: document.getElementById("nav-origin")?.value.trim() || "범어동",
+          destinationText: document.getElementById("nav-dest")?.value.trim() || "북구",
+          departureTime: document.getElementById("sched-time-input")?.value || "08:00",
+        }),
+      }).then((r) => { state.navResult = r; renderNavResult(); }).catch((e) => showToast("[!] 탐색 실패", e.message, "WARNING"));
+    } else {
+      startImmediateDrive();
+    }
+  };
+  document.getElementById("nav-dest").onkeydown = (e) => {
+    if (e.key === "Enter") startImmediateDrive();
+  };
+  document.querySelectorAll(".quick-dest-chips .chip-btn").forEach((btn) => {
+    btn.onclick = () => startImmediateDrive(btn.dataset.dest);
   });
   document.getElementById("btn-live-collect").onclick = () => triggerLiveCollect();
   document.getElementById("btn-refresh-alerts").onclick = () => refreshAll();

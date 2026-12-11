@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 백그라운드 상시 위치 추적 권한(ACCESS_BACKGROUND_LOCATION)은 스토어 심사 및 프라이버시 원칙상 미요구 -->
+    <!-- 포그라운드 주행 지도 내 위치 표시용 권한만 사용 (백그라운드 상시 위치 추적 ACCESS_BACKGROUND_LOCATION 미요구) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.VIBRATE" />

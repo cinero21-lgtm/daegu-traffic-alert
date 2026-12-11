@@ -30,8 +30,13 @@ export function toKstClock(nowIso = new Date().toISOString()) {
   };
 }
 
-/** 프로필의 활성 요일 및 출발 전후 창(T-90 ~ T+15분) 여부를 확인한다. */
+/** 프로필의 활성 요일 및 출발 전후 창(T-90 ~ T+15분) 여부를 확인한다.
+ * 즉시 운행(`watchMode === "IMMEDIATE"` 또는 `activeNavigation`)은 시각 설정 없이 상시 감시한다.
+ */
 export function isProfileActiveWindow(profile, kstClock) {
+  if (profile?.watchMode === "IMMEDIATE" || profile?.activeNavigation === true) {
+    return true;
+  }
   const days = profile.activeDays ?? [1, 2, 3, 4, 5];
   if (!days.includes(kstClock.dayOfWeek)) return false;
 

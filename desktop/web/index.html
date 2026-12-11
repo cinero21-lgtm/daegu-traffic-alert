@@ -98,12 +98,42 @@
       <!-- 01. 홈 대시보드 -->
       <section id="view-dashboard" class="view active">
         <div id="navigator-bar" class="hud-panel nav-search-box" style="--accent: var(--hud-cyan); margin-bottom: 14px;">
-          <div class="mono-label cyan-text">GOOGLE MAPS + ITS CAR NAVIGATOR // 목적지 검색 → 실시간 정체 반영 최단경로 → 삼성폰 알림</div>
+          <div class="hero-top">
+            <div class="mono-label cyan-text">QUICK NAV MINI BAR // 시간 설정 없이 바로 운행 · 직관적 예약 출발</div>
+            <div class="mode-tabs">
+              <button id="tab-mode-immediate" class="mode-tab active">바로 운행 (시간 없음)</button>
+              <button id="tab-mode-scheduled" class="mode-tab">예약 출발 설정</button>
+            </div>
+          </div>
           <div class="nav-search-row">
-            <input id="nav-origin" value="범어동" placeholder="출발지 (예: 범어동, 북구)" />
+            <div class="origin-wrap">
+              <input id="nav-origin" value="범어동" placeholder="출발지 (예: 범어동)" />
+              <button id="btn-use-gps" class="chip-btn" title="내 현재 GPS 위치 사용">📍내위치</button>
+            </div>
             <span class="mono-label cyan-text">→</span>
-            <input id="nav-dest" placeholder="목적지만 입력하세요 (예: 엑스코, 동대구역, 성서공단, 칠곡, 수성못, 태전로)" />
-            <button id="btn-nav-search" class="action-btn primary">최단시간 탐색</button>
+            <input id="nav-dest" placeholder="목적지만 입력하세요 (예: 엑스코, 동대구역, 성서공단, 칠곡)" />
+            <button id="btn-nav-start" class="action-btn primary">바로 운행 시작</button>
+          </div>
+          <div id="scheduled-mini-panel" class="sched-row hidden">
+            <div class="sched-controls">
+              <label class="mono-label muted-text">출발 시각</label>
+              <input id="sched-time-input" type="time" value="08:00" />
+              <button class="chip-btn sched-offset-btn" data-mins="15">+15분 뒤</button>
+              <button class="chip-btn sched-offset-btn" data-mins="30">+30분 뒤</button>
+              <button class="chip-btn sched-offset-btn" data-mins="60">+1시간 뒤</button>
+              <button class="chip-btn sched-fixed-btn" data-hm="07:40">오전 07:40</button>
+              <button class="chip-btn sched-fixed-btn" data-hm="18:10">오후 18:10</button>
+            </div>
+            <div class="day-chips" id="sched-day-chips">
+              <button class="day-chip active" data-day="1">월</button>
+              <button class="day-chip active" data-day="2">화</button>
+              <button class="day-chip active" data-day="3">수</button>
+              <button class="day-chip active" data-day="4">목</button>
+              <button class="day-chip active" data-day="5">금</button>
+              <button class="day-chip active" data-day="6">토</button>
+              <button class="day-chip active" data-day="7">일</button>
+              <button id="btn-sched-register" class="action-btn primary">예약 출발 등록</button>
+            </div>
           </div>
           <div class="quick-dest-chips">
             <button class="chip-btn" data-dest="엑스코">엑스코</button>
@@ -123,11 +153,20 @@
       <!-- 02. 대구 A/B 지도 -->
       <section id="view-map" class="view">
         <div class="view-header">
-          <h2>대구 범어동 ⇄ 북구 레이더 &amp; A/B 경로 비교</h2>
+          <h2>실시간 주행 지도 · 내 위치 &amp; 동시 교통 알림</h2>
           <div class="btn-group">
-            <button id="btn-map-a" class="action-btn active">[*] 주 경로(A) 신천대로</button>
-            <button id="btn-map-b" class="action-btn">우회(B) 동대구로·복현</button>
+            <button id="btn-gps-toggle" class="action-btn">📍 내 위치 추적 시작</button>
+            <button id="btn-stop-drive" class="action-btn danger hidden">운행 감시 종료</button>
+            <button id="btn-map-a" class="action-btn active">[*] 주 경로(A)</button>
+            <button id="btn-map-b" class="action-btn">우회(B)</button>
           </div>
+        </div>
+        <div id="live-drive-hud" class="hud-panel live-drive-hud">
+          <div class="hero-top">
+            <span id="live-drive-title" class="mono-label cyan-text">실시간 주행 대기 중 — 대시보드에서 목적지를 선택해 바로 운행을 시작하세요.</span>
+            <span id="live-gps-badge" class="mono-label muted-text">GPS 대기</span>
+          </div>
+          <div id="live-alert-strip" class="live-alert-strip">경로상 정체·교통량 급증·공사 발생 시 지도 위에 실시간 알림이 동시에 표시되고 삼성폰으로도 푸시가 발송됩니다.</div>
         </div>
         <div class="hud-panel map-panel">
           <canvas id="daegu-map-canvas"></canvas>

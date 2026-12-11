@@ -173,9 +173,13 @@ export function formatOneLineAlert({
   slowestRoadName,
   recommendedRouteType,
   isResolved = false,
+  isImmediate = false,
 }) {
   if (isResolved) {
     const where = primaryIncident?.locationText || slowestRoadName || "출퇴근 경로";
+    if (isImmediate) {
+      return `${where} 정체가 풀렸습니다. 현재 원활하게 주행 가능합니다.`;
+    }
     return `${where} 정체가 풀렸습니다. 평소대로 ${baselineDepartureHm}에 출발하세요.`;
   }
 
@@ -191,6 +195,9 @@ export function formatOneLineAlert({
 
   const mainDelay = primaryDeltaMin ?? deltaMin;
   if (recommendedRouteType === "ALT_B" && mainDelay > 0) {
+    if (isImmediate) {
+      return `${where} ${what}로 주 경로 ${mainDelay}분 지연 — 우회(B) 이용을 권장합니다.`;
+    }
     if (deltaMin <= 0) {
       return `${where} ${what}로 주 경로 ${mainDelay}분 지연, 우회(B)로 ${recommendedLeaveAt}에 출발하세요.`;
     }
@@ -198,9 +205,15 @@ export function formatOneLineAlert({
   }
 
   if (grade === GRADES.NORMAL || deltaMin <= 0) {
+    if (isImmediate) {
+      return `${where} 소통 원활, 지연 없음. 바로 운행 가능합니다.`;
+    }
     return `${where} 소통 원활, 지연 없음. 평소대로 ${baselineDepartureHm}에 출발하세요.`;
   }
 
+  if (isImmediate) {
+    return `${where} ${what}로 평소보다 ${deltaMin}분 지연 — 우회 또는 여유 주행하세요.`;
+  }
   return `${where} ${what}로 평소보다 ${deltaMin}분 지연, ${deltaMin}분 일찍 ${recommendedLeaveAt}에 출발하세요.`;
 }
 
@@ -219,21 +232,26 @@ export function evaluateProfile({
 }) {
   const linksById = new Map((snapshot?.links ?? []).map((l) => [l.linkId, l]));
   const baselineMin = profile.baselineDurationMin ?? 40;
+  const isImmediate = profile.watchMode === "IMMEDIATE" || Boolean(profile.activeNavigation);
+  const depHm = profile.departureTime || "08:00";
   const evalA = evaluateRoute(routeA, linksById, snapshot?.incidents ?? [], baselineMin);
   const evalB = routeB ? evaluateRoute(routeB, linksById, snapshot?.incidents ?? [], baselineMin) : null;
 
   const recommended =
     evalB && evalB.estimatedMin + 2 < evalA.estimatedMin && !evalB.hasFullControl ? evalB : evalA;
 
-  const targetArrivalHm =
-    profile.targetArrivalTime ||
-    formatMinToHm(parseHmToMin(profile.departureTime) + baselineMin + (profile.bufferMin ?? 5));
+  const targetArrivalHm = isImmediate
+    ? null
+    : (profile.targetArrivalTime ||
+      formatMinToHm(parseHmToMin(depHm) + baselineMin + (profile.bufferMin ?? 5)));
 
-  const recommendedLeaveAt = computeRecommendedDeparture(
-    targetArrivalHm,
-    recommended.estimatedMin,
-    profile.bufferMin ?? 5
-  );
+  const recommendedLeaveAt = isImmediate
+    ? "지금 출발"
+    : computeRecommendedDeparture(
+        targetArrivalHm,
+        recommended.estimatedMin,
+        profile.bufferMin ?? 5
+      );
 
   const nowMs = Date.parse(nowIso);
   const fetchedMs = Date.parse(snapshot?.lastHealthyAt ?? snapshot?.fetchedAt ?? nowIso);
@@ -261,7 +279,7 @@ export function evaluateProfile({
     });
   }
 
-  // 2) 돌발 즉시 / 등급 상승 / 15분 쿨다운 판정
+  // 2) 돌발 즉시 / 등급 상승 / 15분 쿨다운 판정 (+ 즉시 운행 중 정체 급증 직접 경보)
   const primaryInc = evalA.primaryCauseIncident || recommended.primaryCauseIncident;
   if (primaryInc) {
     const incKey = `${profile.profileId}_${primaryInc.incidentId}`;
@@ -284,16 +302,56 @@ export function evaluateProfile({
         primaryDeltaMin: evalA.deltaMin,
         deltaMin: recommended.deltaMin,
         recommendedLeaveAt,
-        baselineDepartureHm: profile.departureTime,
+        baselineDepartureHm: depHm,
         primaryIncident: primaryInc,
         slowestRoadName: evalA.slowestRoadName,
         recommendedRouteType: recommended.type,
+        isImmediate,
       });
       const entry = {
         alertKey: incKey,
         profileId: profile.profileId,
         alertType: "INCIDENT",
         incidentId: primaryInc.incidentId,
+        grade: evalA.grade,
+        deltaMin: recommended.deltaMin,
+        recommendedLeaveAt,
+        messageOneLine: msg,
+        lastSentAt: nowIso,
+      };
+      alertsToSend.push(entry);
+      nextAlertLogs.push(entry);
+    }
+  } else if (isImmediate && gradeRank(evalA.grade) >= gradeRank(GRADES.CAUTION)) {
+    const liveKey = `${profile.profileId}_LIVE_${evalA.causeTag}`;
+    const prevLog = alertLogsByKey.get(liveKey);
+    const prevRank = gradeRank(prevLog?.grade ?? GRADES.NORMAL);
+    const curRank = gradeRank(evalA.grade);
+    const elapsedMin = prevLog ? (nowMs - Date.parse(prevLog.lastSentAt)) / 60000 : Infinity;
+
+    const shouldSendCongestion =
+      !prevLog || curRank > prevRank || elapsedMin >= ALERT_RULES.COOLDOWN_MINUTES;
+    const allowedByQuiet = !quietActive || evalA.grade === GRADES.DANGER;
+
+    if (shouldSendCongestion && allowedByQuiet) {
+      const msg = formatOneLineAlert({
+        grade: evalA.grade,
+        causeTag: evalA.causeTag,
+        avgSpeedKmh: evalA.avgSpeedKmh,
+        primaryDeltaMin: evalA.deltaMin,
+        deltaMin: recommended.deltaMin,
+        recommendedLeaveAt,
+        baselineDepartureHm: depHm,
+        primaryIncident: null,
+        slowestRoadName: evalA.slowestRoadName,
+        recommendedRouteType: recommended.type,
+        isImmediate: true,
+      });
+      const entry = {
+        alertKey: liveKey,
+        profileId: profile.profileId,
+        alertType: "LIVE_CONGESTION",
+        incidentId: null,
         grade: evalA.grade,
         deltaMin: recommended.deltaMin,
         recommendedLeaveAt,
@@ -313,26 +371,27 @@ export function evaluateProfile({
       const msg = formatOneLineAlert({
         grade: GRADES.NORMAL,
         deltaMin: 0,
-        recommendedLeaveAt: profile.departureTime,
-        baselineDepartureHm: profile.departureTime,
+        recommendedLeaveAt: isImmediate ? "지금 출발" : depHm,
+        baselineDepartureHm: depHm,
         primaryIncident: previousState?.primaryIncident ?? null,
         slowestRoadName: evalA.slowestRoadName,
         isResolved: true,
+        isImmediate,
       });
       alertsToSend.push({
         alertKey: `${profile.profileId}_RESOLVED_${nowIso.slice(0, 10)}`,
         alertType: "RESOLVED",
         grade: GRADES.NORMAL,
         deltaMin: 0,
-        recommendedLeaveAt: profile.departureTime,
+        recommendedLeaveAt: isImmediate ? "지금 출발" : depHm,
         messageOneLine: msg,
         lastSentAt: nowIso,
       });
     }
   }
 
-  // 4) 출발 60/30/10분 전 정기 브리핑
-  if (currentHm) {
+  // 4) 출발 60/30/10분 전 정기 브리핑 (예약 출발 모드에서만 실행)
+  if (!isImmediate && currentHm && profile.departureTime) {
     const depMin = parseHmToMin(profile.departureTime);
     const curMin = parseHmToMin(currentHm);
     const minsBefore = depMin - curMin;
@@ -397,10 +456,11 @@ export function evaluateProfile({
       primaryDeltaMin: evalA.deltaMin,
       deltaMin: recommended.deltaMin,
       recommendedLeaveAt,
-      baselineDepartureHm: profile.departureTime,
+      baselineDepartureHm: depHm,
       primaryIncident: recommended.primaryCauseIncident ?? primaryInc,
       slowestRoadName: recommended.slowestRoadName,
       recommendedRouteType: recommended.type,
+      isImmediate,
     }),
     primaryIncident: primaryInc,
     alertsToSend,

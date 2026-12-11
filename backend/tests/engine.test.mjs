@@ -186,3 +186,35 @@ test("engine distinguishes traffic surge, road congestion, and construction caus
   assert.equal(congEval.causeTag, "CONGESTION");
   assert.match(congEval.summaryOneLine, /차량 도로 혼잡/);
 });
+
+test("IMMEDIATE driving mode triggers live congestion alerts without departureTime or briefings", () => {
+  const immediateProfile = {
+    ...baseProfile,
+    profileId: "p_nav_exco",
+    watchMode: "IMMEDIATE",
+    activeNavigation: true,
+    departureTime: null,
+    targetArrivalTime: null,
+  };
+  const surgeSnap = {
+    status: "OK",
+    fetchedAt: "2026-12-10T07:10:00Z",
+    links: [
+      { linkId: "L1", roadName: "신천대로 침산교", speedKmh: 13, travelTimeSec: 1800, congestionLevel: "CONGESTED" },
+      { linkId: "L2", roadName: "산격대교", speedKmh: 14, travelTimeSec: 1500, congestionLevel: "CONGESTED" },
+    ],
+    incidents: [],
+  };
+  const res = evaluateProfile({
+    profile: immediateProfile,
+    routeA,
+    routeB: null,
+    snapshot: surgeSnap,
+    nowIso: "2026-12-10T07:10:00Z",
+    currentHm: "16:10",
+  });
+  assert.equal(res.recommendedLeaveAt, "지금 출발");
+  assert.equal(res.alertsToSend.length, 1);
+  assert.equal(res.alertsToSend[0].alertType, "LIVE_CONGESTION");
+  assert.match(res.alertsToSend[0].messageOneLine, /여유 주행|우회/);
+});

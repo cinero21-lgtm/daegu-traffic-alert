@@ -6,6 +6,7 @@ import com.daegu.trafficalert.BuildConfig
 import com.daegu.trafficalert.domain.CommuteProfile
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
+import com.daegu.trafficalert.domain.WaypointLatLng
 import com.daegu.trafficalert.widget.TrafficGlanceWidget
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
@@ -21,6 +22,17 @@ import java.net.URL
  * 백엔드 HTTP REST API(Cloud Functions 또는 로컬 server.mjs)와 통신하는 경량 클라이언트.
  * 추가 외부 HTTP 라이브러리 없이 Android 표준 HttpURLConnection + org.json을 사용한다.
  */
+data class ActiveNavigationSession(
+    val profileId: String,
+    val destinationLabel: String,
+    val destinationLat: Double?,
+    val destinationLng: Double?,
+    val routeAWaypoints: List<WaypointLatLng>,
+    val routeBWaypoints: List<WaypointLatLng>,
+    val estimatedMin: Int,
+    val dashboard: RouteDashboardSnapshot,
+)
+
 class TrafficApiClient(
     private val baseUrl: String = BuildConfig.BACKEND_BASE_URL,
 ) {
@@ -33,8 +45,12 @@ class TrafficApiClient(
                     put("label", profile.label)
                     put("displayArea", profile.displayArea)
                     put("activeDays", JSONArray(profile.activeDays))
-                    put("departureTime", profile.departureTime)
-                    put("targetArrivalTime", profile.targetArrivalTime)
+                    put("watchMode", profile.watchMode)
+                    put("activeNavigation", profile.activeNavigation)
+                    if (profile.watchMode != "IMMEDIATE") {
+                        put("departureTime", profile.departureTime)
+                        put("targetArrivalTime", profile.targetArrivalTime)
+                    }
                     put("baselineDurationMin", profile.baselineDurationMin)
                     put("alertThresholdMin", profile.alertThresholdMin)
                     put("bufferMin", profile.bufferMin)
@@ -121,30 +137,94 @@ class TrafficApiClient(
             }
         }
 
+    suspend fun startImmediateNavigation(
+        originText: String,
+        destinationText: String,
+        originLat: Double? = null,
+        originLng: Double? = null,
+    ): Result<ActiveNavigationSession> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = JSONObject().apply {
+                    put("originText", originText)
+                    put("destinationText", destinationText)
+                    put("watchMode", "IMMEDIATE")
+                    if (originLat != null && originLng != null) {
+                        put("originLat", originLat)
+                        put("originLng", originLng)
+                    }
+                }
+                val json = requestJson("POST", "$baseUrl/navigation/start", payload)
+                val profileId = json.optString("profileId", "p_nav_live")
+                val search = json.optJSONObject("search") ?: JSONObject()
+                val destObj = search.optJSONObject("destination") ?: JSONObject()
+                val fastest = search.optJSONObject("fastest") ?: JSONObject()
+                val alt = search.optJSONObject("alternative")
+                val dashObj = json.optJSONObject("dashboard") ?: JSONObject()
+
+                ActiveNavigationSession(
+                    profileId = profileId,
+                    destinationLabel = destObj.optString("label", destinationText),
+                    destinationLat = if (destObj.has("lat") && !destObj.isNull("lat")) destObj.optDouble("lat") else null,
+                    destinationLng = if (destObj.has("lng") && !destObj.isNull("lng")) destObj.optDouble("lng") else null,
+                    routeAWaypoints = parseWaypoints(fastest.optJSONArray("waypoints")),
+                    routeBWaypoints = parseWaypoints(alt?.optJSONArray("waypoints")),
+                    estimatedMin = fastest.optInt("estimatedMin", 25),
+                    dashboard = parseDashboardJson(dashObj, profileId),
+                )
+            }
+        }
+
+    suspend fun stopNavigation(profileId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                requestJson("POST", "$baseUrl/navigation/stop", JSONObject().apply { put("profileId", profileId) })
+                Unit
+            }
+        }
+
     suspend fun fetchDashboard(profileId: String): Result<RouteDashboardSnapshot> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val json = requestJson("GET", "$baseUrl/dashboard/$profileId", null)
-                val primaryInc = json.optJSONObject("primaryIncident")
-                RouteDashboardSnapshot(
-                    profileId = json.optString("profileId", profileId),
-                    grade = TrafficGrade.fromRaw(json.optString("grade", "NORMAL")),
-                    deltaMin = json.optInt("deltaMin", 0),
-                    routeAEstimatedMin = json.optInt("routeAEstimatedMin", 40),
-                    routeBEstimatedMin = if (json.isNull("routeBEstimatedMin")) null else json.optInt("routeBEstimatedMin"),
-                    recommendedRouteType = json.optString("recommendedRouteType", "PRIMARY_A"),
-                    recommendedLeaveAt = json.optString("recommendedLeaveAt", "07:40"),
-                    summaryOneLine = json.optString("summaryOneLine", "대기 중"),
-                    apiStatus = json.optString("apiStatus", "OK"),
-                    freshnessMin = json.optInt("freshnessMin", 0),
-                    updatedAtLabel = json.optString("updatedAtLabel", "--:--"),
-                    incidentTitle = primaryInc?.optString("title")?.ifBlank { null },
-                    incidentLocation = primaryInc?.optString("locationText")?.ifBlank { null },
-                    incidentLat = if (primaryInc != null && !primaryInc.isNull("lat")) primaryInc.optDouble("lat") else null,
-                    incidentLng = if (primaryInc != null && !primaryInc.isNull("lng")) primaryInc.optDouble("lng") else null,
-                )
+                parseDashboardJson(json, profileId)
             }
         }
+
+    private fun parseDashboardJson(json: JSONObject, fallbackId: String): RouteDashboardSnapshot {
+        val primaryInc = json.optJSONObject("primaryIncident")
+        return RouteDashboardSnapshot(
+            profileId = json.optString("profileId", fallbackId),
+            grade = TrafficGrade.fromRaw(json.optString("grade", "NORMAL")),
+            deltaMin = json.optInt("deltaMin", 0),
+            routeAEstimatedMin = json.optInt("routeAEstimatedMin", 40),
+            routeBEstimatedMin = if (json.isNull("routeBEstimatedMin")) null else json.optInt("routeBEstimatedMin"),
+            recommendedRouteType = json.optString("recommendedRouteType", "PRIMARY_A"),
+            recommendedLeaveAt = json.optString("recommendedLeaveAt", "07:40"),
+            summaryOneLine = json.optString("summaryOneLine", "대기 중"),
+            apiStatus = json.optString("apiStatus", "OK"),
+            freshnessMin = json.optInt("freshnessMin", 0),
+            updatedAtLabel = json.optString("updatedAtLabel", "--:--"),
+            incidentTitle = primaryInc?.optString("title")?.ifBlank { null },
+            incidentLocation = primaryInc?.optString("locationText")?.ifBlank { null },
+            incidentLat = if (primaryInc != null && !primaryInc.isNull("lat")) primaryInc.optDouble("lat") else null,
+            incidentLng = if (primaryInc != null && !primaryInc.isNull("lng")) primaryInc.optDouble("lng") else null,
+            watchMode = json.optString("watchMode", "SCHEDULED"),
+            activeNavigation = json.optBoolean("activeNavigation", false),
+        )
+    }
+
+    private fun parseWaypoints(arr: JSONArray?): List<WaypointLatLng> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (!item.isNull("lat") && !item.isNull("lng")) {
+                    add(WaypointLatLng(item.optDouble("lat"), item.optDouble("lng")))
+                }
+            }
+        }
+    }
 
     private fun requestJson(method: String, targetUrl: String, body: JSONObject?): JSONObject {
         val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
@@ -189,6 +269,24 @@ class ProfileSyncRepository(
         return runCatching { FirebaseMessaging.getInstance().token.await() }.getOrDefault("")
     }
 
+    suspend fun startImmediateNavigation(
+        originText: String,
+        destinationText: String,
+        originLat: Double? = null,
+        originLng: Double? = null,
+    ): Result<ActiveNavigationSession> {
+        val result = api.startImmediateNavigation(originText, destinationText, originLat, originLng)
+        result.onSuccess { session ->
+            prefs.saveSnapshot(session.dashboard)
+            runCatching { TrafficGlanceWidget().updateAll(context) }
+        }
+        return result
+    }
+
+    suspend fun stopNavigation(profileId: String) {
+        api.stopNavigation(profileId)
+    }
+
     suspend fun saveAndSyncProfile(profile: CommuteProfile): Boolean {
         val initialSnapshot = RouteDashboardSnapshot(
             profileId = profile.profileId,
@@ -197,11 +295,13 @@ class ProfileSyncRepository(
             routeAEstimatedMin = profile.baselineDurationMin,
             routeBEstimatedMin = null,
             recommendedRouteType = "PRIMARY_A",
-            recommendedLeaveAt = profile.departureTime,
+            recommendedLeaveAt = if (profile.watchMode == "IMMEDIATE") "지금 출발" else profile.departureTime,
             summaryOneLine = "${profile.displayArea} 등록 완료 — 서버 동기화 중",
             apiStatus = "OK",
             freshnessMin = 0,
             updatedAtLabel = "방금",
+            watchMode = profile.watchMode,
+            activeNavigation = profile.activeNavigation,
         )
         prefs.saveSnapshot(initialSnapshot)
         val token = getSafeFcmToken()

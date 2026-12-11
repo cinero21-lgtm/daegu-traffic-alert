@@ -15,6 +15,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import com.daegu.trafficalert.data.ActiveNavigationSession
 import com.daegu.trafficalert.data.CachedAlertEntity
 import com.daegu.trafficalert.data.ProfileSyncRepository
 import com.daegu.trafficalert.data.TrafficDatabase
@@ -60,6 +61,9 @@ class MainActivity : ComponentActivity() {
                 val alerts by alertDao.observeRecentAlerts().collectAsState(initial = emptyList())
                 var splashDone by rememberSaveable { mutableStateOf(false) }
                 var screen by remember { mutableStateOf<AppScreen>(AppScreen.Dashboard) }
+                var activeNav by remember { mutableStateOf<ActiveNavigationSession?>(null) }
+                var navBusy by remember { mutableStateOf(false) }
+                var navError by remember { mutableStateOf<String?>(null) }
 
                 if (!splashDone) {
                     SplashScreen(onFinished = { splashDone = true })
@@ -71,6 +75,23 @@ class MainActivity : ComponentActivity() {
                         snapshot = snapshot,
                         notificationDenied = notificationDeniedState,
                         drivingMode = drivingMode,
+                        navBusy = navBusy,
+                        navError = navError,
+                        onStartImmediateDrive = { origin, dest ->
+                            navBusy = true
+                            navError = null
+                            scope.launch {
+                                val res = syncRepo.startImmediateNavigation(origin, dest)
+                                navBusy = false
+                                res.onSuccess { session ->
+                                    activeNav = session
+                                    screen = AppScreen.Map
+                                }.onFailure { err ->
+                                    navError = err.message ?: "서버 연결 확인 필요"
+                                    screen = AppScreen.Map
+                                }
+                            }
+                        },
                         onRequestNotificationPermission = { askNotificationPermission() },
                         onOpenSetup = { screen = AppScreen.Setup },
                         onOpenMap = { screen = AppScreen.Map },
@@ -84,6 +105,22 @@ class MainActivity : ComponentActivity() {
                     )
                     AppScreen.Map -> DaeguMapScreen(
                         snapshot = snapshot,
+                        activeNav = activeNav,
+                        recentAlerts = alerts,
+                        onRefreshLive = {
+                            scope.launch {
+                                val id = activeNav?.profileId ?: snapshot?.profileId ?: "p_default"
+                                syncRepo.refreshDashboard(id)
+                            }
+                        },
+                        onStopNavigation = {
+                            scope.launch {
+                                val id = activeNav?.profileId ?: snapshot?.profileId ?: "p_nav_live"
+                                syncRepo.stopNavigation(id)
+                                activeNav = null
+                                screen = AppScreen.Dashboard
+                            }
+                        },
                         onBack = { screen = AppScreen.Dashboard },
                     )
                     AppScreen.Incidents -> IncidentListScreen(

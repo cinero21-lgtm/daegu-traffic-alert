@@ -14,11 +14,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
@@ -42,6 +49,9 @@ fun DashboardScreen(
     snapshot: RouteDashboardSnapshot?,
     notificationDenied: Boolean,
     drivingMode: Boolean,
+    navBusy: Boolean = false,
+    navError: String? = null,
+    onStartImmediateDrive: (String, String) -> Unit = { _, _ -> },
     onRequestNotificationPermission: () -> Unit,
     onOpenSetup: () -> Unit,
     onOpenMap: () -> Unit,
@@ -52,9 +62,17 @@ fun DashboardScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(T800Colors.BgPrimary)
+            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        QuickNavMiniBar(
+            busy = navBusy,
+            errorMsg = navError,
+            onStartImmediateDrive = onStartImmediateDrive,
+            onOpenScheduleSetup = onOpenSetup,
+        )
+
         if (notificationDenied) {
             T800HudPanel(
                 modifier = Modifier
@@ -196,9 +214,113 @@ fun DashboardScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                HudActionButton("정체 지도", Modifier.weight(1f), onOpenMap)
+                HudActionButton("실시간 지도", Modifier.weight(1f), onOpenMap)
                 HudActionButton("돌발 목록", Modifier.weight(1f), onOpenIncidents)
-                HudActionButton("경로 설정", Modifier.weight(1f), onOpenSetup)
+                HudActionButton("예약 출발", Modifier.weight(1f), onOpenSetup)
+            }
+        } else {
+            HudActionButton("실시간 주행 지도 열기", Modifier.fillMaxWidth(), onOpenMap)
+        }
+    }
+}
+
+@Composable
+private fun QuickNavMiniBar(
+    busy: Boolean,
+    errorMsg: String?,
+    onStartImmediateDrive: (String, String) -> Unit,
+    onOpenScheduleSetup: () -> Unit,
+) {
+    var originText by remember { mutableStateOf("범어동") }
+    var destText by remember { mutableStateOf("") }
+    val quickChips = listOf("엑스코", "동대구역", "성서공단", "칠곡", "수성못")
+
+    T800HudPanel(modifier = Modifier.fillMaxWidth(), accentColor = T800Colors.HudCyan) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "작은 네비 메뉴 · 시간 설정 없이 바로 운행",
+                    color = T800Colors.HudCyan,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "예약 출발 ▶",
+                    color = T800Colors.HudAmber,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.clickable { onOpenScheduleSetup() },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = originText,
+                    onValueChange = { originText = it },
+                    label = { Text("출발") },
+                    singleLine = true,
+                    modifier = Modifier.weight(0.38f),
+                )
+                OutlinedTextField(
+                    value = destText,
+                    onValueChange = { destText = it },
+                    label = { Text("목적지 입력") },
+                    singleLine = true,
+                    modifier = Modifier.weight(0.62f),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                quickChips.forEach { chip ->
+                    Text(
+                        text = chip,
+                        color = if (destText == chip) T800Colors.BgPrimary else T800Colors.HudCyan,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier
+                            .background(if (destText == chip) T800Colors.HudCyan else T800Colors.BgPrimary)
+                            .border(1.dp, T800Colors.BorderMetal, RectangleShape)
+                            .clickable {
+                                destText = chip
+                                if (!busy) onStartImmediateDrive(originText.ifBlank { "범어동" }, chip)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
+            Button(
+                onClick = {
+                    val target = destText.ifBlank { "북구" }
+                    onStartImmediateDrive(originText.ifBlank { "범어동" }, target)
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RectangleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = T800Colors.HudCyan),
+            ) {
+                Text(
+                    text = if (busy) "최단 경로 & 지도 여는 중..." else "바로 운행 시작 (실시간 지도 + 내 위치 + 알림)",
+                    color = T800Colors.BgPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            if (!errorMsg.isNullOrBlank()) {
+                Text(
+                    text = "연결 안내: $errorMsg",
+                    color = T800Colors.HudAmber,
+                    style = MaterialTheme.typography.labelMedium,
+                )
             }
         }
     }

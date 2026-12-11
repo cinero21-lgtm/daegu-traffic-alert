@@ -46,3 +46,15 @@ test("resolveDaeguPlace falls back to live roadName matching for arbitrary Daegu
   assert.equal(place.matchType, "LIVE_ROAD_NAME");
   assert.deepEqual(place.nodeIds, ["N1", "N2"]);
 });
+
+test("findFastestCarRoute supports GPS coordinates origin and corridor fallback when live graph is empty", async () => {
+  const res = await findFastestCarRoute({
+    originText: "35.8601,128.6245",
+    destinationText: "엑스코",
+    links: [],
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.engine, "DAEGU_CORRIDOR_FALLBACK");
+  assert.equal(res.origin.label, "내 현재 위치");
+  assert.ok(res.fastest.waypoints.length >= 2);
+});
