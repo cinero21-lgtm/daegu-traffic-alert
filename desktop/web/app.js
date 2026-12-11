@@ -1277,6 +1277,13 @@ async function boot() {
   document.getElementById("btn-dev-toggle").onclick = () => {
     document.getElementById("dev-test-panel")?.classList.toggle("hidden");
   };
+  document.getElementById("btn-open-gmap-nav").onclick = () => {
+    const r = state.navResult;
+    const orig = state.userLocation || r?.origin || { lat: 35.859, lng: 128.626 };
+    const dest = r?.destination || { lat: 35.908, lng: 128.583 };
+    const url = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(`${orig.lat},${orig.lng}`)}&destination=${encodeURIComponent(`${dest.lat},${dest.lng}`)}&travelmode=driving`;
+    window.open(url, "_blank", "noopener,noreferrer");
+  };
   document.getElementById("btn-sim-move").onclick = () => simulateDevMove();
   document.getElementById("btn-sim-acc").onclick = () => injectDevEvent("accident");
   document.getElementById("btn-sim-surge").onclick = () => injectDevEvent("surge");
@@ -1337,17 +1344,23 @@ async function boot() {
     Notification.requestPermission().catch(() => {});
   }
 
-  const presetRes = await apiJson("/presets");
-  state.presets = presetRes.presets ?? [];
-  // 앱 실행 시 당일 구글 캘린더 자동 동기화 시도 (미설정 시 조용히 기본 경로 유지)
-  try { await apiJson("/calendar/sync", { method: "POST", body: "{}" }); } catch {}
-  await refreshAll();
-
+  // 스플래시는 백엔드 응답을 기다리지 않고 300ms 후 즉시 해제 (스캔 무한 대기 차단)
   setTimeout(() => {
     const splash = document.getElementById("splash-screen");
-    splash.classList.add("fade-out");
-    setTimeout(() => splash.remove(), 260);
-  }, 1100);
+    if (splash) {
+      splash.classList.add("fade-out");
+      setTimeout(() => splash.remove(), 220);
+    }
+  }, 300);
+
+  try {
+    const presetRes = await apiJson("/presets");
+    state.presets = presetRes.presets ?? [];
+    try { await apiJson("/calendar/sync", { method: "POST", body: "{}" }); } catch {}
+    await refreshAll();
+  } catch (err) {
+    showToast("[!] 초기화 확인", err?.message || "서버 응답 지연", "WARNING");
+  }
 
   setInterval(drainDesktopNotifications, 4000);
   setInterval(() => {

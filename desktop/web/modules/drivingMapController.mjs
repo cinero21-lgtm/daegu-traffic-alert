@@ -66,9 +66,11 @@ export function createDrivingMapController({
     const wrap = document.createElement("div");
     wrap.className = "gmap-pulse-beacon";
     wrap.innerHTML = `
-      <svg width="44" height="44" viewBox="0 0 44 44" aria-label="내 실시간 위치">
-        <circle class="beacon-halo" cx="22" cy="22" r="10" />
-        <circle class="beacon-core" cx="22" cy="22" r="7" />
+      <svg width="52" height="52" viewBox="0 0 52 52" aria-label="내 실시간 이동 화살표">
+        <circle class="beacon-halo" cx="26" cy="26" r="14" />
+        <g class="beacon-arrow" transform="rotate(${Math.round(userPos.headingDeg || 0)} 26 26)">
+          <polygon points="26,8 37,37 26,31 15,37" fill="#00f5ff" stroke="#ffffff" stroke-width="2.5" stroke-linejoin="round" />
+        </g>
       </svg>
     `;
     return wrap;
@@ -306,31 +308,40 @@ export function createDrivingMapController({
       ctx.fillText(inc.locationText || inc.title, p.x + 14, p.y + 4);
     }
 
-    // 발광 점멸 내 위치 마커
+    // 발광 점멸 내비게이션 추적 화살표 포인터 (heading 회전 + 발광 펄스)
     const me = project(userPos.lat, userPos.lng);
-    const pulse = (Math.sin(Date.now() / 240) + 1) / 2;
-    const haloR = 16 + pulse * 20;
+    const pulse = (Math.sin(Date.now() / 220) + 1) / 2;
+    const haloR = 18 + pulse * 22;
     const grad = ctx.createRadialGradient(me.x, me.y, 4, me.x, me.y, haloR);
     grad.addColorStop(0, "rgba(0, 245, 255, 0.98)");
-    grad.addColorStop(0.5, `rgba(0, 225, 255, ${(0.42 + pulse * 0.38).toFixed(2)})`);
+    grad.addColorStop(0.5, `rgba(0, 225, 255, ${(0.45 + pulse * 0.4).toFixed(2)})`);
     grad.addColorStop(1, "rgba(0, 194, 209, 0)");
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.arc(me.x, me.y, haloR, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = "#ffffff";
+    const headingRad = ((userPos.headingDeg || 0) * Math.PI) / 180;
+    ctx.save();
+    ctx.translate(me.x, me.y);
+    ctx.rotate(headingRad);
     ctx.beginPath();
-    ctx.arc(me.x, me.y, 8, 0, Math.PI * 2);
+    ctx.moveTo(0, -16);
+    ctx.lineTo(12, 13);
+    ctx.lineTo(0, 7);
+    ctx.lineTo(-12, 13);
+    ctx.closePath();
+    ctx.fillStyle = "#00f5ff";
     ctx.fill();
-    ctx.strokeStyle = "#00f5ff";
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2.5;
     ctx.stroke();
+    ctx.restore();
 
     ctx.font = "bold 12px sans-serif";
     ctx.fillStyle = "#00f5ff";
     const spdStr = userPos.speedKmh != null ? ` (${userPos.speedKmh}km/h)` : "";
-    ctx.fillText(`내 위치${spdStr}`, me.x + 15, me.y - 10);
+    ctx.fillText(`내 위치${spdStr}`, me.x + 18, me.y - 12);
 
     const legend = document.getElementById(legendElementId);
     if (legend) {
@@ -362,6 +373,10 @@ export function createDrivingMapController({
         userMarker.setPosition({ lat: pos.lat, lng: pos.lng });
       } else {
         userMarker.position = { lat: pos.lat, lng: pos.lng };
+      }
+      const arrowEl = (userMarker.content || userMarker.node)?.querySelector?.(".beacon-arrow");
+      if (arrowEl) {
+        arrowEl.setAttribute("transform", `rotate(${Math.round(pos.headingDeg || 0)} 26 26)`);
       }
     }
   }

@@ -136,6 +136,7 @@ fun DaeguMapScreen(
     }
     var userLatLng by remember { mutableStateOf<WaypointLatLng?>(null) }
     var userSpeedKmh by remember { mutableStateOf<Int?>(null) }
+    var userBearingDeg by remember { mutableStateOf(0f) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -170,6 +171,7 @@ fun DaeguMapScreen(
             override fun onLocationChanged(location: Location) {
                 userLatLng = WaypointLatLng(location.latitude, location.longitude)
                 userSpeedKmh = if (location.hasSpeed()) (location.speed * 3.6f).roundToInt() else null
+                if (location.hasBearing()) userBearingDeg = location.bearing
             }
 
             override fun onProviderEnabled(provider: String) {}
@@ -297,7 +299,7 @@ fun DaeguMapScreen(
     }
 
     // WebView 지도에 경로·위치·이벤트 실시간 동기화
-    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, selectedRoute, routeAPoints, routeBPoints, activeNav?.incidents, autoFollow, focusedLatLng) {
+    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, userBearingDeg, selectedRoute, routeAPoints, routeBPoints, activeNav?.incidents, autoFollow, focusedLatLng) {
         val wv = webViewRef ?: return@LaunchedEffect
         val activePts = if (selectedRoute == "ALT_B") routeBPoints else routeAPoints
         val u = userLatLng ?: activePts.firstOrNull() ?: DEFAULT_DAEGU
@@ -311,6 +313,7 @@ fun DaeguMapScreen(
             put("userLng", u.lng)
             put("hasGps", userLatLng != null)
             put("speedKmh", userSpeedKmh ?: 0)
+            put("bearingDeg", userBearingDeg)
             put("autoFollow", autoFollow)
             if (focusedLatLng != null) {
                 put("focusLat", focusedLatLng?.lat)
@@ -713,8 +716,8 @@ function drawOsmCanvas() {
   }
 
   const me = proj(uLat, uLng);
-  const pulse = (Math.sin(Date.now() / 240) + 1) / 2;
-  const haloR = 18 + pulse * 22;
+  const pulse = (Math.sin(Date.now() / 220) + 1) / 2;
+  const haloR = 20 + pulse * 22;
   const g = ctx.createRadialGradient(me.x, me.y, 4, me.x, me.y, haloR);
   g.addColorStop(0, "rgba(0, 245, 255, 0.98)");
   g.addColorStop(0.45, "rgba(0, 230, 255, " + (0.45 + pulse * 0.4).toFixed(2) + ")");
@@ -722,9 +725,22 @@ function drawOsmCanvas() {
   ctx.fillStyle = g;
   ctx.beginPath(); ctx.arc(me.x, me.y, haloR, 0, Math.PI * 2); ctx.fill();
 
-  ctx.fillStyle = "#ffffff";
-  ctx.beginPath(); ctx.arc(me.x, me.y, 9, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = "#00f5ff"; ctx.lineWidth = 3.5; ctx.stroke();
+  const rad = ((driveState.bearingDeg || 0) * Math.PI) / 180;
+  ctx.save();
+  ctx.translate(me.x, me.y);
+  ctx.rotate(rad);
+  ctx.beginPath();
+  ctx.moveTo(0, -17);
+  ctx.lineTo(13, 14);
+  ctx.lineTo(0, 8);
+  ctx.lineTo(-13, 14);
+  ctx.closePath();
+  ctx.fillStyle = "#00f5ff";
+  ctx.fill();
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 2.8;
+  ctx.stroke();
+  ctx.restore();
 
   requestAnimationFrame(drawOsmCanvas);
 }

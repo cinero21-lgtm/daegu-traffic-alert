@@ -21,17 +21,33 @@ export function createLocationTracker({
     lat: DEFAULT_DAEGU_CENTER.lat,
     lng: DEFAULT_DAEGU_CENTER.lng,
     speedKmh: null,
+    headingDeg: 0,
     accuracy: null,
     isFallback: true,
     isSimulated: false,
     updatedAt: null,
   };
 
+  function computeBearing(lat1, lng1, lat2, lng2) {
+    if (Math.abs(lat2 - lat1) + Math.abs(lng2 - lng1) < 0.00003) return current.headingDeg || 0;
+    const toRad = (d) => (d * Math.PI) / 180;
+    const y = Math.sin(toRad(lng2 - lng1)) * Math.cos(toRad(lat2));
+    const x =
+      Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
+      Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(toRad(lng2 - lng1));
+    return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+  }
+
   function emitPosition(pos, { isFallback = false, isSimulated = false } = {}) {
+    const heading =
+      pos.headingDeg != null && Number.isFinite(pos.headingDeg)
+        ? pos.headingDeg
+        : computeBearing(current.lat, current.lng, pos.lat, pos.lng);
     current = {
       lat: pos.lat,
       lng: pos.lng,
       speedKmh: pos.speedKmh ?? null,
+      headingDeg: heading,
       accuracy: pos.accuracy ?? null,
       isFallback,
       isSimulated,
@@ -61,12 +77,14 @@ export function createLocationTracker({
           settled = true;
           clearTimeout(timer);
           const sp = pos.coords.speed;
+          const hd = pos.coords.heading;
           resolve(
             emitPosition({
               lat: pos.coords.latitude,
               lng: pos.coords.longitude,
               accuracy: Math.round(pos.coords.accuracy || 0),
               speedKmh: sp != null && sp >= 0 ? Math.round(sp * 3.6) : null,
+              headingDeg: hd != null && Number.isFinite(hd) && hd >= 0 ? hd : null,
             })
           );
         },
@@ -91,11 +109,13 @@ export function createLocationTracker({
     watchId = geo.watchPosition(
       (pos) => {
         const sp = pos.coords.speed;
+        const hd = pos.coords.heading;
         emitPosition({
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
           accuracy: Math.round(pos.coords.accuracy || 0),
           speedKmh: sp != null && sp >= 0 ? Math.round(sp * 3.6) : null,
+          headingDeg: hd != null && Number.isFinite(hd) && hd >= 0 ? hd : null,
         });
       },
       (err) => {
