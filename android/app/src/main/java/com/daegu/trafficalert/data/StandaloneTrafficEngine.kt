@@ -77,6 +77,56 @@ object StandaloneTrafficEngine {
         DaeguHub("seodaegu", "서대구역", 35.8814, 128.5401, listOf("와룡로", "신천대로", "서대구로"), listOf("서대구", "이현")),
     )
 
+    // 대구 주요 교차로·간선도로 핀포인트 좌표 테이블 (정체/교통량 급증 구간 지도 핀포인트 매핑용)
+    private val pinpointTable = listOf(
+        "범어네거리" to (35.8590 to 128.6260),
+        "수성구청" to (35.8586 to 128.6284),
+        "범어" to (35.8590 to 128.6260),
+        "동대구역" to (35.8778 to 128.6285),
+        "동대구로" to (35.8685 to 128.6275),
+        "달구벌대로" to (35.8620 to 128.6100),
+        "신천대로" to (35.8840 to 128.6020),
+        "침산교" to (35.8942 to 128.5910),
+        "침산" to (35.8910 to 128.5900),
+        "경대교" to (35.8860 to 128.6115),
+        "공고네거리" to (35.8815 to 128.6170),
+        "복현오거리" to (35.8995 to 128.6235),
+        "엑스코" to (35.9069 to 128.6119),
+        "유통단지" to (35.9050 to 128.6150),
+        "산격" to (35.9020 to 128.6010),
+        "반월당" to (35.8648 to 128.5933),
+        "중앙대로" to (35.8690 to 128.5935),
+        "두산오거리" to (35.8330 to 128.6225),
+        "수성못" to (35.8280 to 128.6180),
+        "수성호텔" to (35.8265 to 128.6195),
+        "황금네거리" to (35.8475 to 128.6245),
+        "앞산네거리" to (35.8415 to 128.5830),
+        "성당네거리" to (35.8495 to 128.5565),
+        "두류공원" to (35.8515 to 128.5580),
+        "두류네거리" to (35.8570 to 128.5560),
+        "팔달교" to (35.9025 to 128.5565),
+        "만평네거리" to (35.8905 to 128.5625),
+        "상인" to (35.8190 to 128.5370),
+        "월곡네거리" to (35.8165 to 128.5450),
+        "월촌역" to (35.8265 to 128.5425),
+        "진천" to (35.8130 to 128.5230),
+        "성서IC" to (35.8505 to 128.5160),
+        "성서" to (35.8520 to 128.5100),
+        "매천대교" to (35.8995 to 128.5415),
+        "칠곡" to (35.9390 to 128.5560),
+        "다사" to (35.8675 to 128.4630),
+        "강창교" to (35.8555 to 128.4810),
+        "서대구" to (35.8814 to 128.5401),
+        "안심" to (35.8750 to 128.7200),
+        "혁신도시" to (35.8825 to 128.7280),
+    )
+
+    private fun resolveDaeguPinpoint(text: String): Pair<Double, Double>? {
+        val clean = text.trim()
+        if (clean.isBlank()) return null
+        return pinpointTable.firstOrNull { (kw, _) -> clean.contains(kw) }?.second
+    }
+
     fun resolveHub(query: String): DaeguHub {
         val q = query.trim()
         val coordMatch = Regex("""^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$""").find(q)
@@ -269,9 +319,50 @@ object StandaloneTrafficEngine {
             null
         }
 
-        val corridorIncidents = incidents.filter { inc ->
+        // 확인된 실측 정체/교통량 급증 구간도 정확한 대구 핀포인트 좌표로 변환해 지도 마커 & 알림 대상으로 합류
+        val verifiedDelayPinpoints = buildList {
+            itsLinks.filter { it.speedKmh <= 18.0 }.take(6).forEach { link ->
+                val pt = resolveDaeguPinpoint(link.roadName) ?: return@forEach
+                val isSurge = link.speedKmh <= 12.0
+                add(
+                    LiveItsIncident(
+                        title = "${link.roadName} 평균 ${link.speedKmh.roundToInt()}km/h ${if (isSurge) "교통량 급증" else "도로 정체"}",
+                        category = if (isSurge) "교통량 급증" else "정체",
+                        locationText = link.roadName,
+                        lat = pt.first,
+                        lng = pt.second,
+                        isFullControl = false,
+                        sourceName = "ITS 실측",
+                        timeRange = currentHm(),
+                        severity = "${link.speedKmh.roundToInt()}km/h",
+                    )
+                )
+            }
+            if (!isLateNight) {
+                portalLinks.filter { it.distKm >= 1.0 && it.speedKmh <= 15.0 }.take(6).forEach { link ->
+                    val pt = resolveDaeguPinpoint(link.roadName) ?: return@forEach
+                    add(
+                        LiveItsIncident(
+                            title = "${link.roadName} (${"%.1f".format(link.distKm)}km · ${link.speedKmh.roundToInt()}km/h 정체)",
+                            category = "정체",
+                            locationText = link.roadName,
+                            lat = pt.first,
+                            lng = pt.second,
+                            isFullControl = false,
+                            sourceName = "대구교통센터",
+                            timeRange = currentHm(),
+                            severity = "${link.speedKmh.roundToInt()}km/h",
+                        )
+                    )
+                }
+            }
+        }
+        val allVerifiedEvents = (incidents + verifiedDelayPinpoints)
+            .distinctBy { "${it.locationText}_${it.category}" }
+
+        val corridorIncidents = allVerifiedEvents.filter { inc ->
             if (inc.lat != null && inc.lng != null) {
-                isNearSegment(inc.lat, inc.lng, originHub.lat, originHub.lng, destHub.lat, destHub.lng, 0.8)
+                isNearSegment(inc.lat, inc.lng, originHub.lat, originHub.lng, destHub.lat, destHub.lng, 1.0)
             } else {
                 hints.any { h -> inc.locationText.contains(h) || inc.title.contains(h) }
             }
@@ -349,7 +440,7 @@ object StandaloneTrafficEngine {
             activeNavigation = profile.activeNavigation,
         )
         persistAndNotify(context, profile, snap, primaryInc, isTrueSurge, fireAlertIfNeeded)
-        val orderedIncidents = (corridorIncidents + incidents.filterNot { corridorIncidents.contains(it) }).take(15)
+        val orderedIncidents = (corridorIncidents + allVerifiedEvents.filterNot { corridorIncidents.contains(it) }).take(20)
         return ActiveNavigationSession(
             profileId = profile.profileId,
             destinationLabel = destHub.label,
@@ -384,10 +475,10 @@ object StandaloneTrafficEngine {
             else -> AlertEventKind.CONGESTION
         }
         val policyAllows = NotificationPolicyEvaluator.shouldAllow(policy, detectedKind, nowHm)
-        // 경미(1차로 야간공사 등)이며 지연이 0분이면 상태바 알림을 울리지 않고 대시보드/지도 카드에만 출처와 함께 표시
-        val isMinorNoDelay = primaryInc != null && primaryInc.severity.contains("경미") && snap.deltaMin == 0 && !primaryInc.isFullControl
-        val hasNotableEvent = (!isMinorNoDelay && primaryInc != null) || snap.deltaMin >= 5 || snap.grade != TrafficGrade.NORMAL
-        if (!quietBlock && policyAllows && hasNotableEvent && prefs.shouldTriggerAlert(snap.grade, 15)) {
+        // 확인된 경로상 도로 정체/교통량 급증/공사/사고 이벤트가 있고 알림 정책이 허용하면 즉시 알림 발송
+        val hasNotableEvent = primaryInc != null || snap.deltaMin >= 5 || snap.grade != TrafficGrade.NORMAL
+        val notifyGrade = if (primaryInc != null && snap.grade == TrafficGrade.NORMAL) TrafficGrade.CAUTION else snap.grade
+        if (!quietBlock && policyAllows && hasNotableEvent && prefs.shouldTriggerAlert(notifyGrade, 15)) {
             val alertTypeTag = when (detectedKind) {
                 AlertEventKind.EVENT -> "EVENT"
                 AlertEventKind.CONSTRUCTION -> "CONSTRUCTION"
@@ -399,7 +490,7 @@ object StandaloneTrafficEngine {
                 alertKey = "${snap.profileId}_${alertTypeTag}_${System.currentTimeMillis() / 900000}",
                 profileId = snap.profileId,
                 alertType = alertTypeTag,
-                grade = snap.grade.name,
+                grade = notifyGrade.name,
                 deltaMin = snap.deltaMin,
                 recommendedRouteType = snap.recommendedRouteType,
                 recommendedLeaveAt = snap.recommendedLeaveAt,
@@ -411,8 +502,8 @@ object StandaloneTrafficEngine {
                 evaluatedAt = currentIso(),
             )
             TrafficDatabase.get(context).alertDao().upsert(alertEntity)
-            prefs.recordAlertSent(snap.grade)
-            TrafficNotifier.show(context, snap.grade, snap.deltaMin, snap.recommendedLeaveAt, snap.summaryOneLine)
+            prefs.recordAlertSent(notifyGrade)
+            TrafficNotifier.show(context, notifyGrade, snap.deltaMin, snap.recommendedLeaveAt, snap.summaryOneLine)
         }
     }
 

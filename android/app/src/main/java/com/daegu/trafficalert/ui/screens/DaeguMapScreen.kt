@@ -377,6 +377,11 @@ fun DaeguMapScreen(
                             put("lat", inc.lat)
                             put("lng", inc.lng)
                             put("title", inc.locationText.ifBlank { inc.title })
+                            put("detail", inc.title)
+                            put("category", inc.category)
+                            put("severity", inc.severity)
+                            put("sourceName", inc.sourceName)
+                            put("timeRange", inc.timeRange)
                         })
                     }
                 }
@@ -387,6 +392,11 @@ fun DaeguMapScreen(
                         put("lat", sLat)
                         put("lng", sLng)
                         put("title", snapshot.incidentLocation ?: snapshot.incidentTitle ?: "돌발")
+                        put("detail", snapshot.incidentTitle ?: "")
+                        put("category", "돌발")
+                        put("severity", "")
+                        put("sourceName", "대구교통센터")
+                        put("timeRange", snapshot.updatedAtLabel)
                     })
                 }
             })
@@ -951,16 +961,59 @@ function drawOsmCanvas() {
     ctx.restore();
   }
 
+  const pinPulse = (Math.sin(Date.now() / 260) + 1) / 2;
   for (const inc of (driveState.incidents || [])) {
     const p = proj(inc.lat, inc.lng);
-    ctx.fillStyle = "#e10600";
-    ctx.fillRect(p.x - 8, p.y - 8, 16, 16);
+    const cat = String(inc.category || "");
+    const det = String(inc.detail || inc.title || "");
+    const isAcc = cat.includes("사고") || cat.includes("통제") || det.includes("사고") || det.includes("통제");
+    const isCong = cat.includes("정체") || cat.includes("급증") || cat.includes("CONGESTION") || cat.includes("SURGE");
+    const pinColor = isAcc ? "#e10600" : (isCong ? "#ff8c00" : "#f5b800");
+    const badge = isAcc ? "사고·통제" : (cat.includes("급증") ? "급증" : (isCong ? "정체" : "공사"));
+
+    // 발광 레이더 링
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 12 + pinPulse * 14, 0, Math.PI * 2);
+    ctx.strokeStyle = pinColor;
+    ctx.globalAlpha = 0.25 + (1 - pinPulse) * 0.55;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.restore();
+
+    // 핀포인트 물방울 마커
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.fillStyle = pinColor;
     ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(p.x - 8, p.y - 8, 16, 16);
-    ctx.font = "bold 12px sans-serif";
-    ctx.fillStyle = "#ffe082";
-    ctx.fillText(inc.title || "돌발", p.x + 12, p.y + 4);
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.bezierCurveTo(-11, -12, -12, -26, 0, -26);
+    ctx.bezierCurveTo(12, -26, 11, -12, 0, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(0, -16, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 라벨 박스 ([유형] 지점명 · 시각/속도)
+    const meta = inc.severity || inc.timeRange || "";
+    const label = "[" + badge + "] " + (inc.title || "지점").slice(0, 16) + (meta ? " (" + meta + ")" : "");
+    ctx.font = "bold 11px sans-serif";
+    const tw = ctx.measureText(label).width;
+    const lx = p.x + 14;
+    const ly = p.y - 24;
+    ctx.fillStyle = "rgba(11, 14, 19, 0.88)";
+    ctx.fillRect(lx - 4, ly - 12, tw + 10, 18);
+    ctx.strokeStyle = pinColor;
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(lx - 4, ly - 12, tw + 10, 18);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(label, lx + 1, ly + 1);
   }
 
   const me = proj(uLat, uLng);
@@ -1096,11 +1149,25 @@ function syncGoogleMap() {
     });
   }
   gIncMarkers.forEach(m => m.setMap(null));
-  gIncMarkers = (driveState.incidents || []).map(inc => new google.maps.Marker({
-    position: { lat: inc.lat, lng: inc.lng },
-    title: inc.title || "돌발",
-    map: gmap
-  }));
+  gIncMarkers = (driveState.incidents || []).map(inc => {
+    const cat = String(inc.category || "");
+    const isAcc = cat.includes("사고") || cat.includes("통제");
+    const isCong = cat.includes("정체") || cat.includes("급증");
+    const fillColor = isAcc ? "#e10600" : (isCong ? "#ff8c00" : "#f5b800");
+    return new google.maps.Marker({
+      position: { lat: inc.lat, lng: inc.lng },
+      title: "[" + (cat || "이벤트") + "] " + (inc.detail || inc.title || "지점"),
+      icon: {
+        path: google.maps.SymbolPath.CIRCLE,
+        scale: 9,
+        fillColor,
+        fillOpacity: 0.95,
+        strokeColor: "#ffffff",
+        strokeWeight: 2,
+      },
+      map: gmap
+    });
+  });
   if (gUserOverlay) gUserOverlay.updatePos(c, driveState.pointerStyle || "ARROW", driveState.bearingDeg || 0);
 }
 
