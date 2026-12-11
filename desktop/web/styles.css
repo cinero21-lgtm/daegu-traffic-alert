@@ -374,20 +374,81 @@ body.hud-scanlines {
   gap: 8px;
 }
 .map-alert-card {
-  background: rgba(11, 16, 24, 0.94);
+  background: rgba(11, 16, 24, 0.95);
   border: 1px solid var(--hud-cyan);
-  border-left: 4px solid var(--hud-cyan);
+  border-left: 5px solid var(--hud-cyan);
   padding: 10px 12px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.72);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.78);
   backdrop-filter: blur(8px);
+  transition: opacity 0.24s ease, transform 0.24s ease;
 }
-.map-alert-card.caution { border-color: var(--hud-amber); }
-.map-alert-card.warning { border-color: #ff8c00; }
-.map-alert-card.danger { border-color: var(--hud-danger); animation: alertPulseBorder 1.4s infinite; }
-@keyframes alertPulseBorder {
-  0%, 100% { box-shadow: 0 0 8px rgba(225, 6, 0, 0.45); }
-  50% { box-shadow: 0 0 20px rgba(225, 6, 0, 0.9); }
+.map-alert-card.clickable { cursor: pointer; }
+.map-alert-card.clickable:hover { transform: translateX(-2px); }
+.map-alert-card.card-enter { animation: slideInRight 0.26s ease-out; }
+.map-alert-card.card-exit { opacity: 0; transform: translateX(28px); }
+.map-alert-card.sev-danger { border-color: #e10600; }
+.map-alert-card.sev-orange { border-color: #ff8c00; }
+.map-alert-card.sev-caution { border-color: #f5b800; }
+.sev-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 800;
+  color: #080b0f;
 }
+.sev-badge.sev-danger { background: #e10600; color: #ffffff; }
+.sev-badge.sev-orange { background: #ff8c00; }
+.sev-badge.sev-caution { background: #f5b800; }
+.map-alert-road { font-weight: 700; font-size: 13px; margin-top: 2px; color: #f2f5f8; }
+.map-alert-summary { font-size: 12px; color: #d6dee9; margin-top: 3px; line-height: 1.4; }
+@keyframes slideInRight {
+  from { opacity: 0; transform: translateX(28px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.loading-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  background: rgba(6, 10, 15, 0.86);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.loading-overlay.hidden, .dev-test-bar.hidden, .recenter-btn.hidden { display: none; }
+.loading-card { min-width: 360px; max-width: 480px; }
+.loading-steps { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 8px; font-size: 13.5px; }
+.recenter-btn {
+  position: absolute;
+  bottom: 46px;
+  left: 22px;
+  z-index: 30;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.65);
+}
+.dev-test-bar {
+  margin-bottom: 10px;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.gmap-pulse-beacon .beacon-halo {
+  fill: rgba(0, 240, 255, 0.35);
+  transform-origin: center;
+  animation: svgPulse 1.2s ease-in-out infinite;
+}
+.gmap-pulse-beacon .beacon-core {
+  fill: #00f5ff;
+  stroke: #ffffff;
+  stroke-width: 3;
+}
+@keyframes svgPulse {
+  0%, 100% { r: 10; opacity: 0.9; }
+  50% { r: 20; opacity: 0.18; }
+}
+.app-shell.driving-fullscreen .sidebar { display: none; }
+.app-shell.driving-fullscreen { grid-template-columns: 1fr; }
+.app-shell.driving-fullscreen .gmap-stage,
+.app-shell.driving-fullscreen #daegu-map-canvas { height: calc(100vh - 230px); min-height: 480px; }
 .map-alert-head {
   display: flex;
   justify-content: space-between;

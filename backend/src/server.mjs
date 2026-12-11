@@ -388,6 +388,33 @@ export function createRequestHandler({
         });
       }
 
+      if (req.method === "GET" && pathname === "/traffic/feed") {
+        const forceRefresh = url.searchParams.get("refresh") === "1";
+        let snap = await store.getLatestSnapshot();
+        if (forceRefresh && (env.ITS_API_KEY || env.DAEGU_TRAFFIC_API_KEY || env.DAEGU_INCIDENT_API_KEY)) {
+          const prevHealthy = await store.getLastHealthySnapshot();
+          const fresh = await runLiveCollection(env, prevHealthy);
+          if (fresh?.links?.length || fresh?.incidents?.length) {
+            await runEvaluationCycle({ store, snapshot: fresh, sendFcmFn: effectiveSendFcm });
+            snap = fresh;
+          }
+        }
+        const allLinks = snap?.links ?? [];
+        const slowAndFeaturedLinks = allLinks
+          .filter((l) => l.speedKmh != null && l.speedKmh <= 25)
+          .slice(0, 120);
+        const feedLinks = slowAndFeaturedLinks.length >= 20
+          ? slowAndFeaturedLinks
+          : [...slowAndFeaturedLinks, ...allLinks.slice(0, 60)];
+        return sendJson(res, 200, {
+          status: snap?.status ?? "IDLE",
+          fetchedAt: snap?.fetchedAt ?? null,
+          linkCount: allLinks.length,
+          links: feedLinks,
+          incidents: snap?.incidents ?? [],
+        });
+      }
+
       if (req.method === "POST" && pathname === "/config/test-live") {
         const snapshot = await runLiveCollection(env, null);
         return sendJson(res, snapshot.status === "OUTAGE" ? 400 : 200, {

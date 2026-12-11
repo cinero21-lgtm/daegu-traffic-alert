@@ -20,6 +20,19 @@
 
   <div id="toast-banner" class="toast hidden"></div>
 
+  <!-- LOADING 상태 오버레이 (IDLE -> LOADING -> DRIVING) -->
+  <div id="driving-loading-overlay" class="loading-overlay hidden">
+    <div class="hud-panel loading-card">
+      <div class="mono-label cyan-text">DRIVING MODE INITIALIZING...</div>
+      <h2 style="margin:6px 0;">실시간 구글 지도 운행 모드 준비 중</h2>
+      <ul class="loading-steps">
+        <li id="step-gps">[대기] 초기 GPS 위치 확인 중...</li>
+        <li id="step-map">[대기] Google Maps &amp; TrafficLayer 초기화 중...</li>
+        <li id="step-api">[대기] 공공데이터 교통·돌발 API 로딩 중...</li>
+      </ul>
+    </div>
+  </div>
+
   <div class="app-shell">
     <!-- 좌측 T-800 광학 HUD 제어 사이드바 -->
     <aside class="sidebar">
@@ -150,26 +163,35 @@
         <div id="dashboard-root"></div>
       </section>
 
-      <!-- 02. 대구 A/B 지도 -->
+      <!-- 02. 대구 A/B 지도 (실시간 구글 지도 운행 모드) -->
       <section id="view-map" class="view">
         <div class="view-header">
-          <h2>실시간 주행 지도 · 내 위치 &amp; 동시 교통 알림</h2>
+          <h2>실시간 주행 지도 · 내 위치 &amp; 도로 이벤트 알람</h2>
           <div class="btn-group">
-            <button id="btn-gps-toggle" class="action-btn">📍 내 위치 추적 시작</button>
-            <button id="btn-stop-drive" class="action-btn danger hidden">운행 감시 종료</button>
+            <button id="btn-gps-toggle" class="action-btn">📍 내 위치 추적</button>
+            <button id="btn-dev-toggle" class="action-btn">DEV 테스트</button>
             <button id="btn-map-a" class="action-btn active">[*] 주 경로(A)</button>
             <button id="btn-map-b" class="action-btn">우회(B)</button>
+            <button id="btn-stop-drive" class="action-btn danger hidden">운행 종료</button>
           </div>
+        </div>
+        <div id="dev-test-panel" class="hud-panel dev-test-bar hidden">
+          <span class="mono-label cyan-text">DEV 검증 모드</span>
+          <button id="btn-sim-move" class="chip-btn">가상 위치 이동 (+1km)</button>
+          <button id="btn-sim-acc" class="chip-btn">사고 이벤트 주입(빨강)</button>
+          <button id="btn-sim-surge" class="chip-btn">급정체 속도급감 주입(주황)</button>
+          <button id="btn-sim-const" class="chip-btn">공사·통제 주입(노랑)</button>
         </div>
         <div id="live-drive-hud" class="hud-panel live-drive-hud">
           <div class="hero-top">
-            <span id="live-drive-title" class="mono-label cyan-text">실시간 주행 대기 중 — 대시보드에서 목적지를 선택해 바로 운행을 시작하세요.</span>
+            <span id="live-drive-title" class="mono-label cyan-text">IDLE — 대시보드에서 [바로 운행 시작]을 눌러 주행 모드로 전환하세요.</span>
             <span id="live-gps-badge" class="mono-label muted-text">GPS 대기</span>
           </div>
-          <div id="live-alert-strip" class="live-alert-strip">경로상 정체·교통량 급증·공사 발생 시 지도 위에 실시간 알림이 동시에 표시되고 삼성폰으로도 푸시가 발송됩니다.</div>
+          <div id="live-alert-strip" class="live-alert-strip">운행 모드 진입 시 공공데이터 도로 이벤트가 우측 상단 카드 스택으로 표시됩니다.</div>
         </div>
         <div class="hud-panel map-panel">
           <div id="map-floating-alerts" class="map-floating-alerts"></div>
+          <button id="btn-recenter-gps" class="action-btn primary recenter-btn hidden">내 위치로 복귀</button>
           <div id="gmap-live-stage" class="gmap-stage hidden"></div>
           <canvas id="daegu-map-canvas"></canvas>
           <div id="map-legend" class="map-legend"></div>
@@ -195,6 +217,6 @@
     </main>
   </div>
 
-  <script src="/web/app.js"></script>
+  <script type="module" src="/web/app.js"></script>
 </body>
 </html>

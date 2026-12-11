@@ -7,6 +7,9 @@ import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.os.Handler
+import android.os.Looper
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -59,15 +62,46 @@ import com.daegu.trafficalert.ui.theme.T800Colors
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+private val DEFAULT_DAEGU = WaypointLatLng(35.8714, 128.6014)
 
 private data class MapEventCardItem(
     val id: String,
     val badge: String,
     val title: String,
     val message: String,
-    val grade: TrafficGrade,
+    val accentColor: Color,
+    val distanceKm: Double?,
+    val lat: Double?,
+    val lng: Double?,
+    val occurredLabel: String,
 )
+
+private fun mapDistanceKm(a: WaypointLatLng, lat2: Double?, lng2: Double?): Double? {
+    if (lat2 == null || lng2 == null) return null
+    val r = 6371.0
+    val dLat = Math.toRadians(lat2 - a.lat)
+    val dLng = Math.toRadians(lng2 - a.lng)
+    val h = sin(dLat / 2) * sin(dLat / 2) +
+        cos(Math.toRadians(a.lat)) * cos(Math.toRadians(lat2)) * sin(dLng / 2) * sin(dLng / 2)
+    return ((r * 2.0 * atan2(sqrt(h), sqrt(max(0.0, 1.0 - h)))) * 10.0).roundToInt() / 10.0
+}
+
+private class AndroidMapJsBridge(
+    private val mainHandler: Handler = Handler(Looper.getMainLooper()),
+    private val onDrag: () -> Unit,
+) {
+    @JavascriptInterface
+    fun onUserDrag() {
+        mainHandler.post { onDrag() }
+    }
+}
 
 /**
  * 실시간 운행 지도 모드:
@@ -90,7 +124,9 @@ fun DaeguMapScreen(
     var selectedRoute by remember { mutableStateOf(snapshot?.recommendedRouteType ?: "PRIMARY_A") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var dismissedCardIds by remember { mutableStateOf(setOf<String>()) }
-    var cardIndex by remember { mutableIntStateOf(0) }
+    var autoFollow by remember { mutableStateOf(true) }
+    var focusedLatLng by remember { mutableStateOf<WaypointLatLng?>(null) }
+    var cardPaused by remember { mutableStateOf(false) }
 
     var hasLocationPermission by remember {
         mutableStateOf(
@@ -176,30 +212,61 @@ fun DaeguMapScreen(
         else preset.routeBWaypoints
     }
 
-    // 우측 상단 플로팅 알람 카드용 이벤트 목록 조합
-    val eventCards = remember(activeNav?.incidents, recentAlerts, snapshot?.summaryOneLine, snapshot?.grade, dismissedCardIds) {
+    // 우측 상단 플로팅 알람 카드용 이벤트 목록 조합 (최대 3개, 사고=빨강 / 급정체=주황 / 공사·통제=노랑)
+    val refPos = userLatLng ?: DEFAULT_DAEGU
+    val eventCards = remember(activeNav?.incidents, recentAlerts, snapshot?.summaryOneLine, snapshot?.grade, dismissedCardIds, refPos) {
         val list = mutableListOf<MapEventCardItem>()
         recentAlerts.take(3).forEach { al ->
             val g = TrafficGrade.fromRaw(al.grade)
+            val color = when {
+                al.alertType.contains("CONGESTION") || g == TrafficGrade.WARNING -> Color(0xFFFF8C00)
+                g == TrafficGrade.DANGER -> Color(0xFFE10600)
+                else -> Color(0xFFF5B800)
+            }
+            val badge = when {
+                al.alertType.contains("CONGESTION") -> "급정체"
+                g == TrafficGrade.DANGER -> "사고·통제"
+                else -> "공사·통제"
+            }
             list.add(
                 MapEventCardItem(
                     id = "al_${al.alertKey}",
-                    badge = "수신 알람 · ${g.labelKo}",
+                    badge = badge,
                     title = al.incidentLocation ?: al.recommendedLeaveAt,
                     message = al.messageOneLine,
-                    grade = g,
+                    accentColor = color,
+                    distanceKm = mapDistanceKm(refPos, al.incidentLat, al.incidentLng),
+                    lat = al.incidentLat,
+                    lng = al.incidentLng,
+                    occurredLabel = al.evaluatedAt.takeLast(8).take(5).ifBlank { "방금" },
                 )
             )
         }
         activeNav?.incidents?.forEachIndexed { idx, inc ->
-            val g = if (inc.isFullControl) TrafficGrade.DANGER else TrafficGrade.WARNING
+            val cat = inc.category.uppercase()
+            val isAcc = cat == "ACCIDENT" || inc.title.contains("사고")
+            val isSurge = cat == "CONGESTION" || cat == "TRAFFIC_SURGE"
+            val color = when {
+                isAcc -> Color(0xFFE10600)
+                isSurge -> Color(0xFFFF8C00)
+                else -> Color(0xFFF5B800)
+            }
+            val badge = when {
+                isAcc -> "사고"
+                isSurge -> "급정체"
+                else -> "공사·통제"
+            }
             list.add(
                 MapEventCardItem(
                     id = "inc_${idx}_${inc.locationText}",
-                    badge = "도로 이벤트 · ${inc.category}",
+                    badge = badge,
                     title = inc.locationText.ifBlank { "대구 구간 이벤트" },
                     message = inc.title,
-                    grade = g,
+                    accentColor = color,
+                    distanceKm = mapDistanceKm(refPos, inc.lat, inc.lng),
+                    lat = inc.lat,
+                    lng = inc.lng,
+                    occurredLabel = snapshot?.updatedAtLabel ?: "방금",
                 )
             )
         }
@@ -207,32 +274,47 @@ fun DaeguMapScreen(
             list.add(
                 MapEventCardItem(
                     id = "snap_${snapshot.updatedAtLabel}",
-                    badge = "실시간 소통 · ${snapshot.grade.labelKo}",
+                    badge = "급정체",
                     title = "${snapshot.routeAEstimatedMin}분 예상 (+${snapshot.deltaMin}분)",
                     message = snapshot.summaryOneLine,
-                    grade = snapshot.grade,
+                    accentColor = if (snapshot.grade == TrafficGrade.DANGER) Color(0xFFE10600) else Color(0xFFFF8C00),
+                    distanceKm = mapDistanceKm(refPos, snapshot.incidentLat, snapshot.incidentLng),
+                    lat = snapshot.incidentLat,
+                    lng = snapshot.incidentLng,
+                    occurredLabel = snapshot.updatedAtLabel,
                 )
             )
         }
-        list.filterNot { dismissedCardIds.contains(it.id) }
+        list.filterNot { dismissedCardIds.contains(it.id) }.take(3)
+    }
+
+    // 가장 오래된 카드 8초 후 자동 닫힘 (카드 터치 중에는 타이머 일시 정지)
+    val headCardId = eventCards.firstOrNull()?.id
+    LaunchedEffect(headCardId, cardPaused) {
+        if (headCardId == null || cardPaused) return@LaunchedEffect
+        delay(8000)
+        dismissedCardIds = dismissedCardIds + headCardId
     }
 
     // WebView 지도에 경로·위치·이벤트 실시간 동기화
-    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, selectedRoute, routeAPoints, routeBPoints, activeNav?.incidents) {
+    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, selectedRoute, routeAPoints, routeBPoints, activeNav?.incidents, autoFollow, focusedLatLng) {
         val wv = webViewRef ?: return@LaunchedEffect
         val activePts = if (selectedRoute == "ALT_B") routeBPoints else routeAPoints
+        val u = userLatLng ?: activePts.firstOrNull() ?: DEFAULT_DAEGU
         val stateJson = JSONObject().apply {
             put("route", JSONArray().apply {
                 activePts.forEach { pt ->
                     put(JSONObject().apply { put("lat", pt.lat); put("lng", pt.lng) })
                 }
             })
-            val u = userLatLng ?: activePts.firstOrNull()
-            if (u != null) {
-                put("userLat", u.lat)
-                put("userLng", u.lng)
-                put("hasGps", userLatLng != null)
-                put("speedKmh", userSpeedKmh ?: 0)
+            put("userLat", u.lat)
+            put("userLng", u.lng)
+            put("hasGps", userLatLng != null)
+            put("speedKmh", userSpeedKmh ?: 0)
+            put("autoFollow", autoFollow)
+            if (focusedLatLng != null) {
+                put("focusLat", focusedLatLng?.lat)
+                put("focusLng", focusedLatLng?.lng)
             }
             put("incidents", JSONArray().apply {
                 activeNav?.incidents?.forEach { inc ->
@@ -280,6 +362,7 @@ fun DaeguMapScreen(
                 WebView(ctx).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    addJavascriptInterface(AndroidMapJsBridge { autoFollow = false }, "AndroidMapBridge")
                     webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, url: String?) {
                             webViewRef = view
@@ -326,63 +409,87 @@ fun DaeguMapScreen(
             }
         }
 
-        // 3) 우측 상단: 도로 이벤트 / 수신 알람 플로팅 카드
+        // 3) 우측 상단: 최대 3개 플로팅 알림 카드 스택 (사고=빨강, 급정체=주황, 공사·통제=노랑)
         if (eventCards.isNotEmpty()) {
-            val idx = cardIndex.coerceIn(0, eventCards.lastIndex)
-            val card = eventCards[idx]
-            val accent = T800Colors.colorForGrade(card.grade)
-
             Column(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(12.dp)
-                    .widthIn(max = 220.dp)
-                    .background(Color(0xEB101620))
-                    .border(2.dp, accent.copy(alpha = cardBorderAlpha), RectangleShape)
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                    .widthIn(max = 225.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = card.badge,
-                        color = accent,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "닫기",
-                        color = T800Colors.TextMuted,
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.clickable {
-                            dismissedCardIds = dismissedCardIds + card.id
-                        },
-                    )
+                eventCards.forEach { card ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xEB101620))
+                            .border(2.dp, card.accentColor.copy(alpha = cardBorderAlpha), RectangleShape)
+                            .clickable {
+                                if (card.lat != null && card.lng != null) {
+                                    autoFollow = false
+                                    focusedLatLng = WaypointLatLng(card.lat, card.lng)
+                                } else {
+                                    cardPaused = !cardPaused
+                                }
+                            }
+                            .padding(9.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = card.badge,
+                                color = card.accentColor,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "${card.occurredLabel}${card.distanceKm?.let { " · ${it}km" } ?: ""}",
+                                color = T800Colors.TextMuted,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            Text(
+                                text = "✕",
+                                color = T800Colors.TextMuted,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.clickable {
+                                    dismissedCardIds = dismissedCardIds + card.id
+                                },
+                            )
+                        }
+                        Text(
+                            text = card.title,
+                            color = T800Colors.TextPrimary,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = card.message,
+                            color = Color(0xFFDCE4EF),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
                 }
-                Text(
-                    text = card.title,
-                    color = T800Colors.TextPrimary,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = card.message,
-                    color = Color(0xFFDCE4EF),
-                    style = MaterialTheme.typography.labelMedium,
-                )
-                if (eventCards.size > 1) {
-                    Text(
-                        text = "다음 이벤트 (${idx + 1}/${eventCards.size}) ▶",
-                        color = T800Colors.HudCyan,
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.clickable {
-                            cardIndex = (idx + 1) % eventCards.size
-                        },
-                    )
-                }
+            }
+        }
+
+        // 내 위치로 복귀 플로팅 버튼 (지도 드래그 또는 이벤트 포커스 시 노출)
+        if (!autoFollow) {
+            Button(
+                onClick = {
+                    autoFollow = true
+                    focusedLatLng = null
+                },
+                shape = RectangleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = T800Colors.HudCyan),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 12.dp, bottom = 110.dp),
+            ) {
+                Text("내 위치로 복귀", color = T800Colors.BgPrimary, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -509,7 +616,9 @@ private fun buildDrivingMapHtml(googleMapsKey: String): String {
 <canvas id="tileCanvas"></canvas>
 <script>
 const GOOGLE_KEY = "$safeKey";
-let driveState = { route: [], incidents: [], userLat: 35.859, userLng: 128.626, hasGps: false, speedKmh: 0 };
+let driveState = { route: [], incidents: [], userLat: 35.8714, userLng: 128.6014, hasGps: false, speedKmh: 0, autoFollow: true };
+let viewCenter = { lat: 35.8714, lng: 128.6014 };
+let dragActive = false, dragPrev = null;
 const tileCache = new Map();
 let gmap = null, gPoly = null, gIncMarkers = [], gUserOverlay = null;
 
@@ -548,8 +657,15 @@ function drawOsmCanvas() {
   ctx.fillRect(0, 0, w, h);
 
   const z = 14;
-  const cLat = driveState.userLat || 35.859;
-  const cLng = driveState.userLng || 128.626;
+  const uLat = driveState.userLat || 35.8714;
+  const uLng = driveState.userLng || 128.6014;
+  if (driveState.focusLat != null && driveState.focusLng != null) {
+    viewCenter = { lat: driveState.focusLat, lng: driveState.focusLng };
+  } else if (driveState.autoFollow !== false) {
+    viewCenter = { lat: uLat, lng: uLng };
+  }
+  const cLat = viewCenter.lat;
+  const cLng = viewCenter.lng;
   const cw = latLngToWorld(cLat, cLng, z);
   const topLeftX = cw.wx - w / 2;
   const topLeftY = cw.wy - h / 2;
@@ -596,7 +712,7 @@ function drawOsmCanvas() {
     ctx.fillText(inc.title || "돌발", p.x + 12, p.y + 4);
   }
 
-  const me = proj(cLat, cLng);
+  const me = proj(uLat, uLng);
   const pulse = (Math.sin(Date.now() / 240) + 1) / 2;
   const haloR = 18 + pulse * 22;
   const g = ctx.createRadialGradient(me.x, me.y, 4, me.x, me.y, haloR);
@@ -615,8 +731,12 @@ function drawOsmCanvas() {
 
 function syncGoogleMap() {
   if (!gmap || !window.google?.maps) return;
-  const c = { lat: driveState.userLat || 35.859, lng: driveState.userLng || 128.626 };
-  gmap.panTo(c);
+  const c = { lat: driveState.userLat || 35.8714, lng: driveState.userLng || 128.6014 };
+  if (driveState.focusLat != null && driveState.focusLng != null) {
+    gmap.panTo({ lat: driveState.focusLat, lng: driveState.focusLng });
+  } else if (driveState.autoFollow !== false) {
+    gmap.panTo(c);
+  }
   if (gPoly) gPoly.setMap(null);
   if (driveState.route && driveState.route.length >= 2) {
     gPoly = new google.maps.Polyline({
@@ -646,11 +766,12 @@ if (GOOGLE_KEY) {
     const el = document.getElementById("gmap");
     el.style.display = "block";
     gmap = new google.maps.Map(el, {
-      center: { lat: driveState.userLat || 35.859, lng: driveState.userLng || 128.626 },
+      center: { lat: driveState.userLat || 35.8714, lng: driveState.userLng || 128.6014 },
       zoom: 15,
       disableDefaultUI: true
     });
     new google.maps.TrafficLayer().setMap(gmap);
+    gmap.addListener("dragstart", () => { window.AndroidMapBridge?.onUserDrag?.(); });
 
     class BeaconOverlay extends google.maps.OverlayView {
       constructor(pos) { super(); this.pos = pos; this.div = null; }
@@ -677,6 +798,24 @@ if (GOOGLE_KEY) {
   s.onerror = () => { requestAnimationFrame(drawOsmCanvas); };
   document.head.appendChild(s);
 } else {
+  const cv = document.getElementById("tileCanvas");
+  cv.addEventListener("pointerdown", (e) => { dragActive = true; dragPrev = { x: e.clientX, y: e.clientY }; });
+  cv.addEventListener("pointermove", (e) => {
+    if (!dragActive || !dragPrev) return;
+    const dx = e.clientX - dragPrev.x, dy = e.clientY - dragPrev.y;
+    dragPrev = { x: e.clientX, y: e.clientY };
+    if (Math.abs(dx) + Math.abs(dy) < 2) return;
+    window.AndroidMapBridge?.onUserDrag?.();
+    const scale = 256 * (1 << 14);
+    const cw = latLngToWorld(viewCenter.lat, viewCenter.lng, 14);
+    const nx = cw.wx - dx, ny = cw.wy - dy;
+    const nLng = (nx / scale) * 360 - 180;
+    const n = Math.PI - (2 * Math.PI * ny) / scale;
+    const nLat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+    viewCenter = { lat: nLat, lng: nLng };
+  });
+  cv.addEventListener("pointerup", () => { dragActive = false; dragPrev = null; });
+  cv.addEventListener("pointercancel", () => { dragActive = false; dragPrev = null; });
   requestAnimationFrame(drawOsmCanvas);
 }
 </script>
