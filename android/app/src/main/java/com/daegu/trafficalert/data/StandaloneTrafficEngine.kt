@@ -216,7 +216,7 @@ object StandaloneTrafficEngine {
                     watchMode = profile.watchMode,
                     activeNavigation = profile.activeNavigation,
                 )
-                persistAndNotify(context, profile, snap, null, fireAlertIfNeeded)
+                persistAndNotify(context, profile, snap, null, deltaMin >= 15, fireAlertIfNeeded)
                 return ActiveNavigationSession(
                     profileId = profile.profileId,
                     destinationLabel = destHub.label,
@@ -237,44 +237,52 @@ object StandaloneTrafficEngine {
         } else {
             Triple(emptyList(), emptyList(), false)
         }
-        val links = if (itsLinks.isNotEmpty()) itsLinks + portalLinks else portalLinks
         val incidents = (portalIncidents + itsIncidents).distinctBy { "${it.locationText}_${it.title}" }
         val apiOk = portalOk || itsOk
 
+        val osrmRes = queryOsrmRoute(originHub, destHub)
+        val realBaseMin = osrmRes?.durationMin ?: max(8, ((distKm / 32.0) * 60.0).roundToInt())
+
         val hints = (originHub.roadHints + destHub.roadHints).toSet()
-        val matchedLinks = links.filter { l -> hints.any { h -> l.roadName.contains(h) } }
-        val avgSpeed = if (matchedLinks.isNotEmpty()) {
-            matchedLinks.map { it.speedKmh }.average()
-        } else if (links.isNotEmpty()) {
-            links.take(100).map { it.speedKmh }.average()
+        // ITS 전체 소통 링크(원활 포함)에서만 전체 평균 속도를 산출한다.
+        // portalLinks(getDelayTrafficInfo)는 느린 구간만 담고 있으므로 절대 전체 평균 속도로 사용하지 않는다.
+        val itsMatched = itsLinks.filter { l -> hints.any { h -> l.roadName.contains(h) } }
+        val portalMatched = portalLinks.filter { l -> hints.any { h -> l.roadName.contains(h) } && l.speedKmh <= 22.0 }
+
+        val measuredAvgSpeed: Double? = if (itsMatched.size >= 3) {
+            itsMatched.map { it.speedKmh }.average()
         } else {
-            28.0
+            null
         }
 
         val corridorIncidents = incidents.filter { inc ->
             if (inc.lat != null && inc.lng != null) {
-                isNearSegment(inc.lat, inc.lng, originHub.lat, originHub.lng, destHub.lat, destHub.lng, 2.5)
+                isNearSegment(inc.lat, inc.lng, originHub.lat, originHub.lng, destHub.lat, destHub.lng, 0.8)
             } else {
                 hints.any { h -> inc.locationText.contains(h) || inc.title.contains(h) }
             }
         }
 
-        val speedFactor = when {
-            avgSpeed <= 14.0 -> 1.85
-            avgSpeed <= 20.0 -> 1.45
-            avgSpeed <= 26.0 -> 1.20
-            else -> 1.0
+        val speedDelayMin = when {
+            measuredAvgSpeed != null && measuredAvgSpeed <= 14.0 -> (realBaseMin * 0.65).roundToInt()
+            measuredAvgSpeed != null && measuredAvgSpeed <= 20.0 -> (realBaseMin * 0.35).roundToInt()
+            measuredAvgSpeed != null && measuredAvgSpeed <= 26.0 -> (realBaseMin * 0.15).roundToInt()
+            else -> min(6, portalMatched.size * 2)
         }
-        val incDelay = if (corridorIncidents.any { it.isFullControl }) 22 else corridorIncidents.size * 5
-        val estMin = max(8, (baseMin * speedFactor).roundToInt() + incDelay)
-        val deltaMin = max(0, estMin - baseMin)
         val hasFullControl = corridorIncidents.any { it.isFullControl }
+        val incDelay = when {
+            hasFullControl -> 10
+            corridorIncidents.isNotEmpty() -> min(4, corridorIncidents.size * 2)
+            else -> 0
+        }
+        val estMin = max(6, realBaseMin + speedDelayMin + incDelay)
+        val deltaMin = max(0, estMin - realBaseMin)
+        val isTrueSurge = itsMatched.count { it.speedKmh <= 18.0 } >= 5 || portalMatched.size >= 4
         val grade = DepartureCalculator.classifyGrade(deltaMin, hasFullControl)
         val primaryInc = corridorIncidents.firstOrNull()
 
         val preset = DaeguRoutePresets.findByArea(profile.displayArea)
-        val osrmWaypoints = queryOsrmWaypoints(originHub, destHub)
-        val wpsA = osrmWaypoints ?: listOf(
+        val wpsA = osrmRes?.waypoints ?: listOf(
             WaypointLatLng(originHub.lat, originHub.lng),
             WaypointLatLng((originHub.lat + destHub.lat) / 2.0, (originHub.lng + destHub.lng) / 2.0),
             WaypointLatLng(destHub.lat, destHub.lng),
@@ -283,12 +291,16 @@ object StandaloneTrafficEngine {
         val leaveAt = if (profile.watchMode == "IMMEDIATE") "지금 출발"
         else DepartureCalculator.computeRecommendedDeparture(profile.targetArrivalTime, estMin, profile.bufferMin)
 
-        val slowRoad = matchedLinks.minByOrNull { it.speedKmh }?.roadName ?: destHub.roadHints.firstOrNull() ?: destHub.label
+        val slowRoad = portalMatched.minByOrNull { it.speedKmh }?.roadName
+            ?: itsMatched.minByOrNull { it.speedKmh }?.roadName
+            ?: destHub.roadHints.firstOrNull()
+            ?: destHub.label
         val summary = when {
             !apiOk -> "${destHub.label} 기본 경로 안내 중 (일시 네트워크 지연 · 예상 ${estMin}분)"
-            primaryInc != null -> "${primaryInc.locationText.ifBlank { slowRoad }} ${primaryInc.category} — 예상 ${estMin}분 (+${deltaMin}분)"
-            deltaMin >= 5 -> "$slowRoad(${avgSpeed.roundToInt()}km/h) 혼잡으로 +${deltaMin}분 지연 (예상 ${estMin}분)"
-            else -> "${originHub.label} → ${destHub.label} 실측 소통 (${avgSpeed.roundToInt()}km/h · 돌발 ${incidents.size}건 · 예상 ${estMin}분)"
+            primaryInc != null -> "${primaryInc.locationText.ifBlank { slowRoad }} ${primaryInc.category} — 예상 ${estMin}분${if (deltaMin > 0) " (+${deltaMin}분)" else ""}"
+            isTrueSurge -> "$slowRoad 등 다수 구간 교통량 급증 (+${deltaMin}분 · 예상 ${estMin}분)"
+            deltaMin >= 5 -> "$slowRoad 구간 지체로 +${deltaMin}분 지연 (예상 ${estMin}분)"
+            else -> "${originHub.label} → ${destHub.label} 소통 원활 (예상 ${estMin}분)"
         }
 
         val snap = RouteDashboardSnapshot(
@@ -296,7 +308,7 @@ object StandaloneTrafficEngine {
             grade = grade,
             deltaMin = deltaMin,
             routeAEstimatedMin = estMin,
-            routeBEstimatedMin = max(8, estMin - 2),
+            routeBEstimatedMin = max(6, estMin - 1),
             recommendedRouteType = if (hasFullControl) "ALT_B" else "PRIMARY_A",
             recommendedLeaveAt = leaveAt,
             summaryOneLine = summary,
@@ -310,7 +322,7 @@ object StandaloneTrafficEngine {
             watchMode = profile.watchMode,
             activeNavigation = profile.activeNavigation,
         )
-        persistAndNotify(context, profile, snap, primaryInc, fireAlertIfNeeded)
+        persistAndNotify(context, profile, snap, primaryInc, isTrueSurge, fireAlertIfNeeded)
         val orderedIncidents = (corridorIncidents + incidents.filterNot { corridorIncidents.contains(it) }).take(15)
         return ActiveNavigationSession(
             profileId = profile.profileId,
@@ -330,6 +342,7 @@ object StandaloneTrafficEngine {
         profile: CommuteProfile,
         snap: RouteDashboardSnapshot,
         primaryInc: LiveItsIncident?,
+        isTrueSurge: Boolean,
         fireAlertIfNeeded: Boolean,
     ) {
         val prefs = TrafficPreferencesStore(context)
@@ -341,7 +354,7 @@ object StandaloneTrafficEngine {
         val nowHm = currentHm()
         val detectedKind = when {
             primaryInc != null -> NotificationPolicyEvaluator.classifyEventKind(primaryInc.category, primaryInc.title)
-            snap.deltaMin >= 10 -> AlertEventKind.TRAFFIC_SURGE
+            isTrueSurge -> AlertEventKind.TRAFFIC_SURGE
             else -> AlertEventKind.CONGESTION
         }
         val policyAllows = NotificationPolicyEvaluator.shouldAllow(policy, detectedKind, nowHm)
@@ -404,7 +417,8 @@ object StandaloneTrafficEngine {
                 val loc = it.optString("location", "").ifBlank { title.take(24) }
                 val lng = it.optDouble("coordx", Double.NaN).takeIf { !it.isNaN() }
                 val lat = it.optDouble("coordy", Double.NaN).takeIf { !it.isNaN() }
-                val full = title.contains("통제") || cat.contains("통제")
+                val full = title.contains("전면통제") || title.contains("전면 통제") ||
+                    title.contains("양방향 통제") || title.contains("전차로 통제")
                 incidents.add(LiveItsIncident(title, cat, loc, lat, lng, full))
             }
             ok = true
@@ -413,13 +427,21 @@ object StandaloneTrafficEngine {
         return Triple(links, incidents, ok)
     }
 
-    private fun queryOsrmWaypoints(origin: DaeguHub, dest: DaeguHub): List<WaypointLatLng>? {
+    private data class OsrmRouteResult(
+        val waypoints: List<WaypointLatLng>,
+        val durationMin: Int,
+        val distanceKm: Double,
+    )
+
+    private fun queryOsrmRoute(origin: DaeguHub, dest: DaeguHub): OsrmRouteResult? {
         return runCatching {
             val url = "https://router.project-osrm.org/route/v1/driving/${origin.lng},${origin.lat};${dest.lng},${dest.lat}?overview=full&geometries=geojson"
             val json = httpGetJson(url)
             if (json.optString("code") != "Ok") return null
-            val coords = json.optJSONArray("routes")?.optJSONObject(0)
-                ?.optJSONObject("geometry")?.optJSONArray("coordinates") ?: return null
+            val routeObj = json.optJSONArray("routes")?.optJSONObject(0) ?: return null
+            val durationSec = routeObj.optDouble("duration", 0.0)
+            val distM = routeObj.optDouble("distance", 0.0)
+            val coords = routeObj.optJSONObject("geometry")?.optJSONArray("coordinates") ?: return null
             if (coords.length() < 2) return null
             val step = max(1, coords.length() / 36)
             val list = mutableListOf<WaypointLatLng>()
@@ -435,7 +457,9 @@ object StandaloneTrafficEngine {
             if (last != null && last.length() >= 2) {
                 list.add(WaypointLatLng(last.getDouble(1), last.getDouble(0)))
             }
-            list.takeIf { it.size >= 2 }
+            val wps = list.takeIf { it.size >= 2 } ?: return null
+            val durMin = max(5, (durationSec / 60.0).roundToInt())
+            OsrmRouteResult(wps, durMin, distM / 1000.0)
         }.getOrNull()
     }
 

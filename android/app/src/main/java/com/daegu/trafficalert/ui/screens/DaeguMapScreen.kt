@@ -14,6 +14,7 @@ import android.webkit.ConsoleMessage
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -396,76 +397,134 @@ fun DaeguMapScreen(
             .fillMaxSize()
             .background(T800Colors.BgPrimary),
     ) {
-        // 1) 전체 화면 실시간 이동 지도 (Google Maps JS 또는 도로 타일 + 빛나는 점멸 내 위치)
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                WebView.setWebContentsDebuggingEnabled(true)
-                WebView(ctx).apply {
-                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.setGeolocationEnabled(true)
-                    settings.loadsImagesAutomatically = true
-                    settings.setSupportZoom(true)
-                    settings.builtInZoomControls = false
-                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                    addJavascriptInterface(
-                        AndroidMapJsBridge(
-                            onDrag = { autoFollow = false },
-                            onDiagnostic = { msg -> mapDiagnostic = msg },
-                            onEngineReady = { eng ->
-                                activeMapEngine = eng
-                                mapDiagnostic = when (eng) {
-                                    "GOOGLE" -> "Google Maps + TrafficLayer 정상 구동 중"
-                                    "GOOGLE_EMBED" -> "구글 지도 활성화됨 (GPS 포인터/오버레이는 [HUD지도] 전환)"
-                                    else -> "T-800 실시간 HUD 도로타일 지도 구동 중"
-                                }
-                            },
-                        ),
-                        "AndroidMapBridge",
-                    )
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onGeolocationPermissionsShowPrompt(
-                            origin: String?,
-                            callback: GeolocationPermissions.Callback?,
-                        ) {
-                            callback?.invoke(origin, hasLocationPermission, false)
-                        }
+        // 1) 전체 화면 실시간 이동 지도
+        // - 구글지도 모드(API 키 미설정 시): X-Frame-Options 차단을 피하기 위해 WebView 최상위 URL로 Google Maps 웹 경로를 직접 로드!
+        // - HUD지도 모드(또는 Google Maps API 키 설정 시): JS SDK / 도로타일 캔버스 + 회전 GPS 포인터
+        val activePtsNow = if (selectedRoute == "ALT_B") routeBPoints else routeAPoints
+        val startPtNow = userLatLng ?: activePtsNow.firstOrNull() ?: DEFAULT_DAEGU
+        val endPtNow = activePtsNow.lastOrNull() ?: WaypointLatLng(35.9080, 128.5830)
+        val directGoogleMapsUrl =
+            "https://www.google.com/maps/dir/?api=1" +
+                "&origin=${"%.5f".format(startPtNow.lat)},${"%.5f".format(startPtNow.lng)}" +
+                "&destination=${"%.5f".format(endPtNow.lat)},${"%.5f".format(endPtNow.lng)}" +
+                "&travelmode=driving&hl=ko"
 
-                        override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
-                            val msg = cm?.message().orEmpty()
-                            if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR && msg.isNotBlank()) {
-                                if (msg.contains("RefererNotAllowedMapError")) {
-                                    mapDiagnostic = "Google Maps 도메인 제한(RefererNotAllowedMapError) — 콘솔 허용 또는 도로타일 사용 중"
-                                } else if (msg.contains("InvalidKeyMapError")) {
-                                    mapDiagnostic = "Google Maps 키 오류(InvalidKeyMapError) — API 키 확인 필요"
-                                } else if (msg.contains("BillingNotEnabledMapError")) {
-                                    mapDiagnostic = "Google Cloud 결제 미활성(BillingNotEnabledMapError) — 도로타일 폴백 중"
-                                } else if (msg.contains("Google Maps", ignoreCase = true)) {
-                                    mapDiagnostic = "Google Maps 콘솔: ${msg.take(72)}"
-                                }
+        if (googleMapsKey.isBlank() && useGoogleEmbed) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView.setWebContentsDebuggingEnabled(true)
+                    WebView(ctx).apply {
+                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.setGeolocationEnabled(true)
+                        settings.loadsImagesAutomatically = true
+                        settings.setSupportZoom(true)
+                        settings.builtInZoomControls = false
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        settings.userAgentString =
+                            "Mozilla/5.0 (Linux; Android 14; SM-S918N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onGeolocationPermissionsShowPrompt(
+                                origin: String?,
+                                callback: GeolocationPermissions.Callback?,
+                            ) {
+                                callback?.invoke(origin, hasLocationPermission, false)
                             }
-                            return super.onConsoleMessage(cm)
                         }
-                    }
-                    webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            webViewRef = view
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                val u = request?.url?.toString().orEmpty()
+                                // intent://, geo:, market:// 외부 앱 강제 전환을 막아 앱 내부에서 구글 지도가 계속 열리게 유지
+                                return !(u.startsWith("http://") || u.startsWith("https://"))
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                activeMapEngine = "GOOGLE_WEB"
+                                mapDiagnostic = "구글 지도 활성화됨 (실시간 회전 포인터는 하단 [HUD지도] 전환)"
+                            }
                         }
+                        tag = directGoogleMapsUrl
+                        loadUrl(directGoogleMapsUrl)
                     }
-                    tag = googleMapsKey
-                    loadDataWithBaseURL("https://localhost/", mapHtml, "text/html", "UTF-8", null)
-                }
-            },
-            update = { wv ->
-                // DataStore 비동기 로드 뒤 googleMapsKey가 바뀌면 WebView HTML 재주입
-                if ((wv.tag as? String) != googleMapsKey) {
-                    wv.tag = googleMapsKey
-                    wv.loadDataWithBaseURL("https://localhost/", buildDrivingMapHtml(googleMapsKey), "text/html", "UTF-8", null)
-                }
-            },
-        )
+                },
+                update = { wv ->
+                    if ((wv.tag as? String) != directGoogleMapsUrl) {
+                        wv.tag = directGoogleMapsUrl
+                        wv.loadUrl(directGoogleMapsUrl)
+                    }
+                },
+            )
+        } else {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView.setWebContentsDebuggingEnabled(true)
+                    WebView(ctx).apply {
+                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.setGeolocationEnabled(true)
+                        settings.loadsImagesAutomatically = true
+                        settings.setSupportZoom(true)
+                        settings.builtInZoomControls = false
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        addJavascriptInterface(
+                            AndroidMapJsBridge(
+                                onDrag = { autoFollow = false },
+                                onDiagnostic = { msg -> mapDiagnostic = msg },
+                                onEngineReady = { eng ->
+                                    activeMapEngine = eng
+                                    mapDiagnostic = when (eng) {
+                                        "GOOGLE" -> "Google Maps + TrafficLayer 정상 구동 중"
+                                        else -> "T-800 실시간 HUD 도로타일 지도 구동 중"
+                                    }
+                                },
+                            ),
+                            "AndroidMapBridge",
+                        )
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onGeolocationPermissionsShowPrompt(
+                                origin: String?,
+                                callback: GeolocationPermissions.Callback?,
+                            ) {
+                                callback?.invoke(origin, hasLocationPermission, false)
+                            }
+
+                            override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                                val msg = cm?.message().orEmpty()
+                                if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR && msg.isNotBlank()) {
+                                    if (msg.contains("RefererNotAllowedMapError")) {
+                                        mapDiagnostic = "Google Maps 도메인 제한(RefererNotAllowedMapError) — 콘솔 허용 또는 도로타일 사용 중"
+                                    } else if (msg.contains("InvalidKeyMapError")) {
+                                        mapDiagnostic = "Google Maps 키 오류(InvalidKeyMapError) — API 키 확인 필요"
+                                    } else if (msg.contains("BillingNotEnabledMapError")) {
+                                        mapDiagnostic = "Google Cloud 결제 미활성(BillingNotEnabledMapError) — 도로타일 폴백 중"
+                                    } else if (msg.contains("Google Maps", ignoreCase = true)) {
+                                        mapDiagnostic = "Google Maps 콘솔: ${msg.take(72)}"
+                                    }
+                                }
+                                return super.onConsoleMessage(cm)
+                            }
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                webViewRef = view
+                            }
+                        }
+                        tag = googleMapsKey
+                        loadDataWithBaseURL("https://localhost/", mapHtml, "text/html", "UTF-8", null)
+                    }
+                },
+                update = { wv ->
+                    if ((wv.tag as? String) != googleMapsKey) {
+                        wv.tag = googleMapsKey
+                        wv.loadDataWithBaseURL("https://localhost/", buildDrivingMapHtml(googleMapsKey), "text/html", "UTF-8", null)
+                    }
+                },
+            )
+        }
 
         // 2) 좌측 상단: 운행 모드 미니 헤더
         Column(
@@ -1128,7 +1187,7 @@ if (GOOGLE_KEY) {
   };
   document.head.appendChild(s);
 } else {
-  syncGoogleEmbed();
+  startFallbackCanvas("T-800 실시간 HUD 도로타일 지도 활성");
 }
 </script>
 </body>

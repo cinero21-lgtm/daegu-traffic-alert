@@ -1,6 +1,18 @@
 package com.daegu.trafficalert.ui.screens
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -138,28 +150,24 @@ fun DashboardScreen(
             TrafficGrade.DANGER -> "[X]"
         }
 
-        // 상단 T-800 배경 + 어두운 오버레이 분리 + 핵심 3초 판단 숫자
+        // 상단 PC 버전과 동일한 T-800 붉은 눈 레이저 빔 광학 뷰포트 + 3초 판단 숫자
         T800HudPanel(
             modifier = Modifier.fillMaxWidth(),
             accentColor = accent,
         ) {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                Image(
-                    painter = painterResource(
-                        id = if (snapshot.apiStatus == "OUTAGE") R.drawable.state_error_pistons
-                        else R.drawable.bg_dashboard_t800
-                    ),
-                    contentDescription = "T-800 엔도스켈레톤 HUD 배경",
-                    contentScale = ContentScale.Fit,
-                    alignment = Alignment.CenterEnd,
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(T800Colors.BgPrimary),
-                )
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(T800Colors.BgOverlay),
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                T800LaserOpticViewport(
+                    drawableRes = when {
+                        snapshot.apiStatus == "OUTAGE" -> R.drawable.state_error_pistons
+                        snapshot.grade == TrafficGrade.DANGER || snapshot.grade == TrafficGrade.WARNING -> R.drawable.card_danger_eye
+                        else -> R.drawable.bg_dashboard_t800
+                    },
+                    statusTag = when {
+                        snapshot.apiStatus == "OUTAGE" -> "OPTIC // OFFLINE"
+                        snapshot.grade == TrafficGrade.DANGER || snapshot.grade == TrafficGrade.WARNING -> "TARGET LOCK // ALERT"
+                        else -> "CPU 6502 // OPTIC SCAN 085"
+                    },
+                    accent = accent,
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -470,14 +478,10 @@ private fun RouteCompareCell(title: String, minutes: Int?, recommended: Boolean)
 private fun EmptyRouteState(onOpenSetup: () -> Unit) {
     T800HudPanel(modifier = Modifier.fillMaxWidth(), accentColor = T800Colors.HudCyan) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Image(
-                painter = painterResource(id = R.drawable.card_normal_hud),
-                contentDescription = "대기 상태 T-800 엔도스켈레톤 HUD",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .background(T800Colors.BgPrimary),
+            T800LaserOpticViewport(
+                drawableRes = R.drawable.bg_dashboard_t800,
+                statusTag = "CYBERDYNE MODEL 101 // STANDBY",
+                accent = T800Colors.HudDanger,
             )
             Text("주 이용 경로(범어동 ⇄ 북구)를 설정하세요", style = MaterialTheme.typography.headlineMedium)
             Text(
@@ -493,6 +497,131 @@ private fun EmptyRouteState(onOpenSetup: () -> Unit) {
                 Text("출퇴근 경로 설정 시작", color = T800Colors.BgPrimary, fontWeight = FontWeight.Bold)
             }
         }
+    }
+}
+
+@Composable
+private fun T800LaserOpticViewport(
+    drawableRes: Int,
+    statusTag: String,
+    accent: Color,
+) {
+    val infinite = rememberInfiniteTransition(label = "t800Laser")
+    val pulse by infinite.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(950, easing = LinearEasing), RepeatMode.Reverse),
+        label = "irisPulse",
+    )
+    val scanY by infinite.animateFloat(
+        initialValue = 0.08f,
+        targetValue = 0.92f,
+        animationSpec = infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Reverse),
+        label = "scanSweep",
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .background(Color(0xFF06090E))
+            .border(1.dp, T800Colors.HudDanger.copy(alpha = 0.7f), RectangleShape),
+    ) {
+        Image(
+            painter = painterResource(id = drawableRes),
+            contentDescription = "T-800 광학 스캐너",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            // T-800 양쪽 눈 위치(우측 시선 기준)에서 붉은 광학 레이저 빔 발사
+            val leftEye = Offset(w * 0.45f, h * 0.42f)
+            val rightEye = Offset(w * 0.57f, h * 0.42f)
+
+            listOf(leftEye, rightEye).forEach { eye ->
+                // 방사형 붉은 레이저 빔 (좌하단/전방 스캔 방향)
+                val beamPath = Path().apply {
+                    moveTo(eye.x, eye.y)
+                    lineTo(eye.x - w * 0.34f, eye.y + h * (0.28f + 0.14f * pulse))
+                    lineTo(eye.x - w * 0.22f, eye.y + h * (0.48f + 0.08f * pulse))
+                    close()
+                }
+                drawPath(
+                    path = beamPath,
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFFE10600).copy(alpha = 0.52f * pulse),
+                            Color(0xFFFF1E1E).copy(alpha = 0.18f * pulse),
+                            Color.Transparent,
+                        ),
+                        center = eye,
+                        radius = w * 0.45f,
+                    ),
+                )
+                // 눈 홍채 강렬한 적색 발광 코어
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFFFFB3AD).copy(alpha = 0.98f * pulse),
+                            Color(0xFFFF1E1E).copy(alpha = 0.85f * pulse),
+                            Color.Transparent,
+                        ),
+                        center = eye,
+                        radius = w * 0.055f,
+                    ),
+                    radius = w * 0.055f,
+                    center = eye,
+                )
+                drawCircle(
+                    color = Color(0xFFFFE5E0),
+                    radius = w * 0.012f * pulse,
+                    center = eye,
+                )
+            }
+
+            // PC 버전과 동일한 적색 타겟팅 크로스헤어 링
+            drawCircle(
+                color = Color(0xFFFF2222).copy(alpha = 0.72f),
+                radius = h * 0.16f,
+                center = rightEye,
+                style = Stroke(width = 2.2f),
+            )
+            drawLine(
+                color = Color(0xFFFF2222).copy(alpha = 0.75f),
+                start = Offset(rightEye.x - h * 0.24f, rightEye.y),
+                end = Offset(rightEye.x + h * 0.24f, rightEye.y),
+                strokeWidth = 1.6f,
+            )
+            drawLine(
+                color = Color(0xFFFF2222).copy(alpha = 0.75f),
+                start = Offset(rightEye.x, rightEye.y - h * 0.22f),
+                end = Offset(rightEye.x, rightEye.y + h * 0.22f),
+                strokeWidth = 1.6f,
+            )
+
+            // 상하 이동 붉은 레이저 스캔라인
+            val yPos = h * scanY
+            drawLine(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(Color.Transparent, Color(0xFFFF2A24).copy(alpha = 0.85f), Color.Transparent),
+                ),
+                start = Offset(0f, yPos),
+                end = Offset(w, yPos),
+                strokeWidth = 2.4f,
+            )
+        }
+        Text(
+            text = statusTag,
+            color = accent,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(8.dp)
+                .background(Color(0xCC080B10))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        )
     }
 }
 
