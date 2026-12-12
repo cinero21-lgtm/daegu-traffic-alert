@@ -1,39 +1,63 @@
 # HANDOFF — Daegu Traffic Alert (T-800 HUD)
 
-작성: 2026-12-11 · 기준 빌드: Android `B24` (`DTA-b24.apk`) · 저장소: https://github.com/cinero21-lgtm/daegu-traffic-alert (private)
+- **갱신 시각:** 2026-12-12
+- **기준 빌드:** Android **`B29`** (`DTA-b29.apk`, GitHub Release `b29`)
+- **저장소:** https://github.com/cinero21-lgtm/daegu-traffic-alert (private, default branch: `main`)
 
-## 1. 현재 상태 (사실만)
-| 영역 | 상태 |
-| --- | --- |
-| 백엔드 실데이터 | `car.daegu.go.kr` 무인증(정체/돌발/통제) 정상. ITS 키는 월 한도 초과(4001) → 30분 쿨다운. 공공데이터포털/Google/Kakao 키 미설정 |
-| 경로 | OSRM 실도로 + 포털 정체 보정. Google 키 없으면 Google 지도는 도로타일 폴백 |
-| Mac 앱 | `/Applications/DaeguTrafficAlert.app` (WKWebView + 내장 Node). 키 파일: `~/Library/Application Support/DaeguTrafficAlert/.env` |
-| Android | Compose + WebView 지도. 실기기(삼성) 화면 비율/인셋 수정 B24에 반영 — **실기기 확인 미완료** |
-| FCM 푸시 | google-services.json/서비스계정 연결됨, 실기기 수신 미검증 |
-| 네이버 지도 | **보류** (사용자 결정) |
+---
 
-## 2. 이번 수정: 삼성폰 메뉴가 화면 밖으로 벗어나는 문제
-- **원인(추정 근거 있음):** `targetSdk=35` → Android 15에서 edge-to-edge 강제. 기존 코드는 인셋 처리(`safeDrawingPadding`/`enableEdgeToEdge`)가 없어 컴포저블이 상태바·제스처바·노치 아래로 그려짐.
-- **조치:** `MainActivity.kt` — `enableEdgeToEdge()` + 루트 `Box(...safeDrawingPadding())`; `AndroidManifest.xml` — `adjustResize`, `configChanges`(회전/폰트/밀도 변경 시 재시작 방지).
-- **미검증 항목(실기기 필요):** 접이식/폴드, 가로 모드, 폰트 크기 "아주 크게", 제스처 vs 3버튼 내비.
-- **권장 후속:** 지도 화면은 현재 인셋 안쪽으로만 그려짐 → 지도만 풀블리드로 하고 HUD만 인셋 적용하도록 개선(Muse 과제 2).
+## 1. 현재 구현 완료 상태 (`B24` → `B29`)
 
-## 3. 빌드 규칙 (고정)
-- 빌드번호 단일 소스: `android/build-number.txt`
-- 릴리스: `bash scripts/release-android.sh` → 번호 +1 → `dist/DTA-b{N}.apk` (+SHA256). 앱 대시보드 상단에 `B{N}` 표시.
-- GitHub Release 제목은 **`b{N}`** 한 단어 형식, 자산명은 `DTA-b{N}.apk` / `DTA-b{N}-mac.zip`.
-- 규칙: APK 이름·제목에 버전 설명 문장을 넣지 않는다 (변경 내용은 릴리스 노트 본문에).
+| 빌드 | 핵심 반영 사항 | 핵심 파일 |
+| :---: | :--- | :--- |
+| `B24` | Android 15(`targetSdk=35`) edge-to-edge 인셋(`enableEdgeToEdge` + `safeDrawingPadding`) 보정, 단일 빌드번호 체계 도입 | `MainActivity.kt`, `AndroidManifest.xml`, `android/build-number.txt`, `scripts/release-android.sh` |
+| `B25` | 알림 정책(`NotificationPolicy`: 전체 ON/OFF, 상시/허용시간/거절시간 및 야간 걸침, 5대 이벤트 카테고리 토글) + 직관적 경로 타이핑/자동완성 칩 UI | `core-domain/.../NotificationPolicy.kt`, `NotificationPolicyTest.kt`, `DashboardScreen.kt`, `ProfileSetupScreen.kt` |
+| `B26` | T-800 레이저 옵틱 뷰포트(`T800LaserOpticViewport`), 심야 `+19분 지체` 과장 버그 1차 수정 | `DashboardScreen.kt`, `StandaloneTrafficEngine.kt` |
+| `B27` | Android 11+ `<queries>` 추가 및 `NaviLauncher` 직접 실행 수정, 심야(23~06시)·단거리(`dist < 1km`) `getDelayTrafficInfo` 신호대기 오탐 차단, 모든 실측 돌발/공사에 `[대구교통센터 HH:mm~HH:mm]` 출처·시각 원문 표기, 이전 빌드 미검증 캐시 알림 1회 자동 정리 | `AndroidManifest.xml`, `NaviLauncher.kt`, `StandaloneTrafficEngine.kt`, `LocalStorage.kt`, `MainActivity.kt` |
+| `B28` | 대구 주요 교차로·간선도로 핀포인트 좌표 테이블 추가, 확인된 정체·교통량 급증·공사·사고·통제 지점을 지도 위 색상별 발광 물방울 핀포인트 마커(사고·통제=빨강 / 정체·급증=주황 / 공사=노랑) + 라벨 박스로 표시하고 즉시 알림 발송 | `StandaloneTrafficEngine.kt`, `DaeguMapScreen.kt` |
+| **`B29`** | **앱 내부 5-레이어 실시간 교통지도 엔진 완성**: 외부 구글맵 이탈·웹 iframe 차단 제거, **대구교통센터 공식 GeoServer WMS(`https://car.daegu.go.kr:8443/geoserver/atms3/wms`, `atms3:moct_link`, `EPSG:3857`)** 실시간 도로 소통 색상(초록=원활 · 노랑=서행 · 빨강=정체, 60초 자동 갱신)을 인앱 지도 위에 1:1 픽셀 정합 오버레이. `[교통ON/OFF]`, `[다크/주간]` 토글 + 상단 범례 HUD 추가 | `DaeguMapScreen.kt` |
 
-## 4. 검증 명령
-```bash
-zsh .nonstop/run-minimal-check.sh "node --check desktop/web/app.js && node --test backend/tests/*.test.mjs" 30
-bash scripts/release-android.sh
-zsh desktop/macos/build-and-install.sh
-```
+---
 
-## 5. 알려진 한계 (과장 없이)
-1. 사고·공사 알림 품질은 `car.daegu.go.kr` 응답에 종속(비공식 포털 엔드포인트, 예고 없이 변경될 수 있음).
-2. OSRM 공개 서버는 SLA 없음 → 장애 시 직선 축 폴백.
-3. Android 디버그 서명 APK(Play 배포 불가). Google Maps 키 없으면 구글 지도 아님.
-4. 유선 기기 없이 개발 → Android UI는 컴파일·단위테스트까지만 자동 검증.
-5. 비밀값(`.env`, `google-services.json`, 서비스계정 JSON)은 저장소에 없음 — 사용자 로컬에만 존재.
+## 2. 검증된 실데이터 엔드포인트 (무인증 · 실측 확인 완료)
+
+1. **대구 실시간 도로 소통 타일 (WMS, PNG 투명 오버레이)**
+   - `https://car.daegu.go.kr:8443/geoserver/atms3/wms?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&FORMAT=image/png&TRANSPARENT=true&LAYERS=atms3:moct_link&SRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX={minX},{minY},{maxX},{maxY}`
+   - SSL: Sectigo 공식 인증서 (2027-06-09까지 유효, Android WebView 기본 신뢰)
+   - 색상: 초록(원활) / 노랑(서행) / 빨강(정체) / 회색(미수집)
+2. **대구 실시간 돌발·공사·사고 목록 (POST JSON)**
+   - `https://car.daegu.go.kr/map/ajax/getOutbreakList/` (`endYn == "ING"`, `coordx`, `coordy`, `startdateFull`, `enddateFull`, `incidenttitle`, `troublegradeInfo`)
+3. **대구 지체 구간 목록 (POST JSON)**
+   - `https://car.daegu.go.kr/ajax/getDelayTrafficInfo/` (주의: 0.4km 단거리 신호대기도 `'정체'`로 내려오므로 심야 23~06시 및 `dist < 1.0km`는 정체 알림 근거에서 제외함)
+4. **도로 경로 Polyline + 기준 소요시간**
+   - `https://router.project-osrm.org/route/v1/driving/{lng1},{lat1};{lng2},{lat2}?overview=full&geometries=geojson`
+5. **선택적 보강 키 (로컬 `.env` 전용, Git 커밋 금지)**
+   - `ITS_API_KEY` (월 한도 초과 4001 시 30분 쿨다운), `GOOGLE_MAPS_API_KEY` (미설정 시 인앱 대구 WMS 교통지도가 기본 동작)
+
+---
+
+## 3. Codex 후속 작업 우선순위
+
+1. **인앱 교통지도 UX 고도화 (`DaeguMapScreen.kt`)**
+   - 지도 핀포인트 마커를 손가락으로 직접 탭(hit-test)했을 때 하단/팝업 상세 카드(`출처 · 발생시각 · 도로명 · 심각도 · 내 위치와의 거리`) 표시
+   - 지도 화면을 풀블리드(상태바/내비바 영역까지 배경 지도 확장)로 렌더링하고 HUD 버튼/카드에만 `safeDrawingPadding()` 적용
+   - OSRM 경로 위 구간별 정체 여부를 대구 포털/ITS 데이터와 매칭해 경로선 자체에도 구간별 색상(시안/주황/빨강) 반영
+2. **실측 알림 신뢰도 & 중복 제어 고도화 (`StandaloneTrafficEngine.kt`, `LocalStorage.kt`)**
+   - `alertKey`를 `incidentId` 또는 `locationText + category` 기준으로 세분화해 동일 공사/정체 재알림은 막고 신규 발생 지점은 즉시 알림
+   - `StandaloneTrafficEngine` 핵심 판별 로직(심야 필터, 단거리 신호대기 제외, 핀포인트 매핑)을 `core-domain` 순수 Kotlin으로 분리해 JUnit 단위 테스트 추가
+3. **경로 입력·즐겨찾기 확장 (`DashboardScreen.kt`)**
+   - 최근 검색한 출발지·도착지 히스토리 저장(DataStore) 및 원탭 왕복 전환(`출발 ⇄ 도착`)
+
+---
+
+## 4. 빌드·테스트·릴리스 규칙 (고정)
+
+- **단일 빌드번호 파일:** `android/build-number.txt` (현재 `29`, 다음 빌드는 `30`)
+- **원커맨드 빌드 + 테스트:**
+  ```bash
+  bash scripts/release-android.sh
+  ```
+  → `build-number.txt` +1, `:core-domain:test` + `:app:assembleDebug` 실행, `dist/DTA-b{N}.apk` 생성
+- **GitHub 릴리스:** 태그명 `b{N}`, 자산명 `DTA-b{N}.apk` (`gh release create b{N} dist/DTA-b{N}.apk ...`)
+- **보안 경계:** `.env`, `google-services.json`, 서비스계정 JSON, API 키를 절대 커밋하거나 로그에 출력하지 말 것.
+- **가짜 완료 금지:** 모의(mock) 교통 데이터나 허위 정체 텍스트를 실데이터처럼 표시하지 말 것. 모든 알림은 출처·시각을 명시할 것.
