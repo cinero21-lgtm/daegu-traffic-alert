@@ -65,6 +65,12 @@ fun DashboardScreen(
     drivingMode: Boolean,
     navBusy: Boolean = false,
     navError: String? = null,
+    nearbyEnabled: Boolean = true,
+    nearbyRadiusKm: Int = 3,
+    nearbySummary: String = "내 주변 3km 도로상황 감시 대기 중",
+    nearbyCount: Int = 0,
+    onToggleNearby: (Boolean) -> Unit = {},
+    onSelectNearbyRadius: (Int) -> Unit = {},
     onToggleNotifications: (Boolean) -> Unit = {},
     onStartImmediateDrive: (String, String) -> Unit = { _, _ -> },
     onRequestNotificationPermission: () -> Unit,
@@ -120,6 +126,61 @@ fun DashboardScreen(
             onStartImmediateDrive = onStartImmediateDrive,
             onOpenScheduleSetup = onOpenSetup,
         )
+
+        // 내 주변 반경 3km(1/3/5km) 실시간 도로상황 감시 HUD 카드
+        T800HudPanel(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenMap() },
+            accentColor = if (nearbyCount > 0) T800Colors.HudAmber else if (nearbyEnabled) T800Colors.HudCyan else T800Colors.BorderMetal,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "내 주변 ${nearbyRadiusKm}km 레이더 감시",
+                        color = if (nearbyEnabled) T800Colors.HudCyan else T800Colors.TextMuted,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        listOf(1, 3, 5).forEach { km ->
+                            val selected = nearbyRadiusKm == km
+                            Text(
+                                text = "${km}km",
+                                color = if (selected) T800Colors.BgPrimary else T800Colors.TextMuted,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .background(if (selected) T800Colors.HudCyan else T800Colors.BgPrimary)
+                                    .border(1.dp, if (selected) T800Colors.HudCyan else T800Colors.BorderMetal, RectangleShape)
+                                    .clickable { onSelectNearbyRadius(km) }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                            )
+                        }
+                        Text(
+                            text = if (nearbyEnabled) "ON" else "OFF",
+                            color = if (nearbyEnabled) T800Colors.BgPrimary else T800Colors.HudDanger,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .background(if (nearbyEnabled) Color(0xFF00E676) else T800Colors.BgPrimary)
+                                .border(1.dp, if (nearbyEnabled) Color(0xFF00E676) else T800Colors.HudDanger, RectangleShape)
+                                .clickable { onToggleNearby(!nearbyEnabled) }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = if (nearbyEnabled) nearbySummary else "반경 감시 꺼짐 — ON으로 켜면 내 주변 ${nearbyRadiusKm}km 정체·공사·사고를 자동 알림합니다.",
+                    color = if (nearbyCount > 0 && nearbyEnabled) T800Colors.HudAmber else T800Colors.TextPrimary,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
 
         if (notificationDenied) {
             T800HudPanel(

@@ -115,6 +115,11 @@ class TrafficPreferencesStore(private val context: Context) {
         val NOTIF_ALLOW_ANOMALY = booleanPreferencesKey("notif_allow_anomaly")
         val NOTIF_ALLOW_EVENT = booleanPreferencesKey("notif_allow_event")
         val ALERT_CACHE_SCHEMA_VER = intPreferencesKey("alert_cache_schema_ver")
+        val NEARBY_3KM_ENABLED = booleanPreferencesKey("nearby_3km_enabled")
+        val NEARBY_RADIUS_KM = intPreferencesKey("nearby_radius_km")
+        val NEARBY_SUMMARY_TEXT = stringPreferencesKey("nearby_summary_text")
+        val NEARBY_EVENT_COUNT = intPreferencesKey("nearby_event_count")
+        val NEARBY_COOLDOWNS_JSON = stringPreferencesKey("nearby_cooldowns_json")
     }
 
     val snapshotFlow: Flow<RouteDashboardSnapshot?> = context.trafficDataStore.data.map { prefs ->
@@ -146,6 +151,18 @@ class TrafficPreferencesStore(private val context: Context) {
     }
     val customServerUrlFlow: Flow<String> = context.trafficDataStore.data.map {
         it[Keys.CUSTOM_SERVER_URL]?.ifBlank { null } ?: BuildConfig.BACKEND_BASE_URL
+    }
+    val nearby3kmEnabledFlow: Flow<Boolean> = context.trafficDataStore.data.map {
+        it[Keys.NEARBY_3KM_ENABLED] ?: true
+    }
+    val nearbyRadiusKmFlow: Flow<Int> = context.trafficDataStore.data.map {
+        (it[Keys.NEARBY_RADIUS_KM] ?: 3).coerceIn(1, 5)
+    }
+    val nearbySummaryFlow: Flow<String> = context.trafficDataStore.data.map {
+        it[Keys.NEARBY_SUMMARY_TEXT] ?: "내 주변 3km 도로상황 감시 대기 중"
+    }
+    val nearbyEventCountFlow: Flow<Int> = context.trafficDataStore.data.map {
+        it[Keys.NEARBY_EVENT_COUNT] ?: 0
     }
 
     val notificationPolicyFlow: Flow<NotificationPolicy> = context.trafficDataStore.data.map { prefs ->
@@ -283,6 +300,46 @@ class TrafficPreferencesStore(private val context: Context) {
 
     suspend fun clearAll() {
         context.trafficDataStore.edit { it.clear() }
+    }
+
+    suspend fun setNearby3kmEnabled(enabled: Boolean) {
+        context.trafficDataStore.edit { it[Keys.NEARBY_3KM_ENABLED] = enabled }
+    }
+
+    suspend fun setNearbyRadiusKm(radiusKm: Int) {
+        context.trafficDataStore.edit { it[Keys.NEARBY_RADIUS_KM] = radiusKm.coerceIn(1, 5) }
+    }
+
+    suspend fun saveNearbySummary(summary: String, count: Int) {
+        context.trafficDataStore.edit {
+            it[Keys.NEARBY_SUMMARY_TEXT] = summary
+            it[Keys.NEARBY_EVENT_COUNT] = count
+        }
+    }
+
+    suspend fun getNearbyCooldowns(): Map<String, Long> {
+        val raw = context.trafficDataStore.data.first()[Keys.NEARBY_COOLDOWNS_JSON] ?: return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val now = System.currentTimeMillis()
+            val out = mutableMapOf<String, Long>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val ts = obj.optLong(k, 0L)
+                if (now - ts < 60L * 60L * 1000L) out[k] = ts
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun recordNearbyCooldowns(newKeys: List<String>, nowMs: Long = System.currentTimeMillis()) {
+        if (newKeys.isEmpty()) return
+        val existing = getNearbyCooldowns().toMutableMap()
+        newKeys.forEach { existing[it] = nowMs }
+        val obj = JSONObject()
+        existing.forEach { (k, v) -> obj.put(k, v) }
+        context.trafficDataStore.edit { it[Keys.NEARBY_COOLDOWNS_JSON] = obj.toString() }
     }
 
     /**

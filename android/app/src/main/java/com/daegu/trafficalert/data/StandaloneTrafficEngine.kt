@@ -6,6 +6,9 @@ import com.daegu.trafficalert.domain.AlertEventKind
 import com.daegu.trafficalert.domain.CommuteProfile
 import com.daegu.trafficalert.domain.DaeguRoutePresets
 import com.daegu.trafficalert.domain.DepartureCalculator
+import com.daegu.trafficalert.domain.NearbyEventInput
+import com.daegu.trafficalert.domain.NearbyEventMatch
+import com.daegu.trafficalert.domain.NearbyRadiusEvaluator
 import com.daegu.trafficalert.domain.NotificationPolicyEvaluator
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
@@ -226,6 +229,156 @@ object StandaloneTrafficEngine {
             googleMapsKey = googleMapsKey,
             fireAlertIfNeeded = fireAlertIfNeeded,
         ).dashboard
+    }
+
+    /**
+     * 내 현재 GPS 위치 기준 대구 반경 N km(기본 3km) 이내 실측 도로상황(사고·통제·공사·정체·급증)을
+     * 평가하고, 신규 감지 지점에 대해 출처·거리·시각을 포함한 상태바 알림을 발송한다.
+     */
+    suspend fun evaluateNearbyRadius(
+        context: Context,
+        userLat: Double,
+        userLng: Double,
+        userBearingDeg: Float? = null,
+        userSpeedKmh: Int? = null,
+        radiusKm: Double = NearbyRadiusEvaluator.DEFAULT_RADIUS_KM,
+        itsApiKey: String = "",
+        fireAlertIfNeeded: Boolean = true,
+    ): List<NearbyEventMatch> = withContext(Dispatchers.IO) {
+        val prefs = TrafficPreferencesStore(context)
+        val rInt = radiusKm.roundToInt().coerceIn(1, 5)
+        if (!NearbyRadiusEvaluator.isInsideDaegu(userLat, userLng)) {
+            prefs.saveNearbySummary("대구 권역 외 위치 — 반경 ${rInt}km 감시 일시중지", 0)
+            return@withContext emptyList()
+        }
+
+        val (portalLinks, portalIncidents, _) = fetchDaeguPortalLive()
+        val (itsLinks, itsIncidents, _) = if (itsApiKey.isNotBlank()) {
+            fetchItsLive(itsApiKey)
+        } else {
+            Triple(emptyList(), emptyList(), false)
+        }
+
+        val currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val isLateNight = currentHour >= 23 || currentHour < 6
+
+        val candidates = buildList<NearbyEventInput> {
+            (portalIncidents + itsIncidents).forEachIndexed { idx, inc ->
+                val lat = inc.lat ?: resolveDaeguPinpoint(inc.locationText)?.first ?: return@forEachIndexed
+                val lng = inc.lng ?: resolveDaeguPinpoint(inc.locationText)?.second ?: return@forEachIndexed
+                add(
+                    NearbyEventInput(
+                        id = "${inc.locationText}_${inc.category}_$idx",
+                        title = inc.title,
+                        category = inc.category,
+                        locationText = inc.locationText,
+                        lat = lat,
+                        lng = lng,
+                        isFullControl = inc.isFullControl,
+                        sourceName = inc.sourceName,
+                        timeRange = inc.timeRange,
+                        severity = inc.severity,
+                    )
+                )
+            }
+            itsLinks.filter { it.speedKmh <= 18.0 }.forEach { link ->
+                val pt = resolveDaeguPinpoint(link.roadName) ?: return@forEach
+                val isSurge = link.speedKmh <= 12.0
+                add(
+                    NearbyEventInput(
+                        id = "its_${link.roadName}",
+                        title = "${link.roadName} 평균 ${link.speedKmh.roundToInt()}km/h ${if (isSurge) "교통량 급증" else "도로 정체"}",
+                        category = if (isSurge) "교통량 급증" else "정체",
+                        locationText = link.roadName,
+                        lat = pt.first,
+                        lng = pt.second,
+                        sourceName = "ITS 실측",
+                        timeRange = currentHm(),
+                        severity = "${link.speedKmh.roundToInt()}km/h",
+                    )
+                )
+            }
+            if (!isLateNight) {
+                portalLinks.filter { it.distKm >= 1.0 && it.speedKmh <= 15.0 }.forEach { link ->
+                    val pt = resolveDaeguPinpoint(link.roadName) ?: return@forEach
+                    add(
+                        NearbyEventInput(
+                            id = "portal_${link.roadName}",
+                            title = "${link.roadName} (${"%.1f".format(link.distKm)}km · ${link.speedKmh.roundToInt()}km/h 정체)",
+                            category = "정체",
+                            locationText = link.roadName,
+                            lat = pt.first,
+                            lng = pt.second,
+                            sourceName = "대구교통센터",
+                            timeRange = currentHm(),
+                            severity = "${link.speedKmh.roundToInt()}km/h",
+                        )
+                    )
+                }
+            }
+        }.distinctBy { "${it.locationText}_${it.category}" }
+
+        val matches = NearbyRadiusEvaluator.filterAndRank(
+            userLat = userLat,
+            userLng = userLng,
+            userBearingDeg = userBearingDeg,
+            userSpeedKmh = userSpeedKmh,
+            radiusKm = radiusKm,
+            events = candidates,
+        )
+
+        val nowHm = currentHm()
+        if (matches.isEmpty()) {
+            prefs.saveNearbySummary("내 주변 ${rInt}km 도로 소통 원활 (최근 확인 $nowHm)", 0)
+            return@withContext emptyList()
+        }
+
+        val accCount = matches.count { it.event.isFullControl || it.event.category.contains("사고") || it.event.category.contains("통제") }
+        val congCount = matches.count { it.event.category.contains("정체") || it.event.category.contains("급증") }
+        val workCount = matches.count { it.event.category.contains("공사") }
+        prefs.saveNearbySummary(
+            "내 주변 ${rInt}km 감지 ${matches.size}건 (사고·통제 $accCount · 정체 $congCount · 공사 $workCount · $nowHm)",
+            matches.size,
+        )
+
+        if (!fireAlertIfNeeded) return@withContext matches
+
+        val policy = prefs.notificationPolicyFlow.first()
+        val nowMs = System.currentTimeMillis()
+        val cooldowns = prefs.getNearbyCooldowns()
+        val freshMatches = NearbyRadiusEvaluator.filterNewAlerts(matches, cooldowns, nowMs)
+        val sentKeys = mutableListOf<String>()
+
+        freshMatches.take(2).forEach { match ->
+            val kind = NotificationPolicyEvaluator.classifyEventKind(match.event.category, match.event.title)
+            if (!NotificationPolicyEvaluator.shouldAllow(policy, kind, nowHm)) return@forEach
+            val msg = NearbyRadiusEvaluator.formatNotificationText(match)
+            val grade = when {
+                match.event.isFullControl || match.event.category.contains("사고") -> TrafficGrade.DANGER
+                match.event.category.contains("급증") || match.event.category.contains("정체") -> TrafficGrade.WARNING
+                else -> TrafficGrade.CAUTION
+            }
+            val alertEntity = CachedAlertEntity(
+                alertKey = "${match.dedupKey}_${nowMs / 1_800_000L}",
+                profileId = "nearby_${rInt}km",
+                alertType = kind.name,
+                grade = grade.name,
+                deltaMin = 0,
+                recommendedRouteType = "PRIMARY_A",
+                recommendedLeaveAt = "${match.directionLabel} ${match.distanceKm}km",
+                messageOneLine = msg,
+                incidentTitle = match.event.title,
+                incidentLocation = match.event.locationText,
+                incidentLat = match.event.lat,
+                incidentLng = match.event.lng,
+                evaluatedAt = currentIso(),
+            )
+            TrafficDatabase.get(context).alertDao().upsert(alertEntity)
+            TrafficNotifier.show(context, grade, 0, "${match.directionLabel} ${match.distanceKm}km", msg)
+            sentKeys.add(match.dedupKey)
+        }
+        prefs.recordNearbyCooldowns(sentKeys, nowMs)
+        matches
     }
 
     private suspend fun evaluateRouteLive(

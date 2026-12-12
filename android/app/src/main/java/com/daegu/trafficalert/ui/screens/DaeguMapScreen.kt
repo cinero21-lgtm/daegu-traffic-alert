@@ -134,6 +134,9 @@ fun DaeguMapScreen(
     activeNav: ActiveNavigationSession?,
     recentAlerts: List<CachedAlertEntity>,
     googleMapsKey: String = "",
+    nearbyEnabled: Boolean = true,
+    nearbyRadiusKm: Int = 3,
+    onScanNearby: (Double, Double, Float?, Int?) -> Unit = { _, _, _, _ -> },
     onRefreshLive: () -> Unit,
     onStopNavigation: () -> Unit,
     onBack: () -> Unit,
@@ -189,11 +192,23 @@ fun DaeguMapScreen(
         }
     }
 
-    // 운행 중 20초마다 도로 이벤트 및 실시간 소통 스크래핑·갱신
-    LaunchedEffect(snapshot?.profileId, activeNav?.profileId) {
+    // 운행 중 20초마다 도로 이벤트 및 실시간 소통 + 내 주변 반경 N km 감시 갱신
+    LaunchedEffect(snapshot?.profileId, activeNav?.profileId, nearbyEnabled, nearbyRadiusKm) {
         while (true) {
             delay(20_000)
             onRefreshLive()
+            val cur = userLatLng ?: DEFAULT_DAEGU
+            if (nearbyEnabled) {
+                onScanNearby(cur.lat, cur.lng, userBearingDeg, userSpeedKmh)
+            }
+        }
+    }
+
+    // 최초 GPS 수신 즉시 1회 반경 N km 스캔
+    LaunchedEffect(userLatLng != null, nearbyEnabled, nearbyRadiusKm) {
+        if (nearbyEnabled) {
+            val cur = userLatLng ?: DEFAULT_DAEGU
+            onScanNearby(cur.lat, cur.lng, userBearingDeg, userSpeedKmh)
         }
     }
 
@@ -343,8 +358,8 @@ fun DaeguMapScreen(
         dismissedCardIds = dismissedCardIds + headCardId
     }
 
-    // WebView 지도에 경로·위치·이벤트·실시간 교통 레이어 상태 동기화
-    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, userBearingDeg, selectedRoute, routeAPoints, routeBPoints, activeNav?.incidents, autoFollow, focusedLatLng, viewMode, pointerStyle, fitRouteSeq, showTrafficLayer, mapTheme) {
+    // WebView 지도에 경로·위치·이벤트·실시간 교통 레이어·반경 레이더 원 동기화
+    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, userBearingDeg, selectedRoute, routeAPoints, routeBPoints, activeNav?.incidents, autoFollow, focusedLatLng, viewMode, pointerStyle, fitRouteSeq, showTrafficLayer, mapTheme, nearbyEnabled, nearbyRadiusKm) {
         val wv = webViewRef ?: return@LaunchedEffect
         val activePts = if (selectedRoute == "ALT_B") routeBPoints else routeAPoints
         val u = userLatLng ?: activePts.firstOrNull() ?: DEFAULT_DAEGU
@@ -368,6 +383,8 @@ fun DaeguMapScreen(
             put("fitSeq", fitRouteSeq)
             put("showTraffic", showTrafficLayer)
             put("mapTheme", mapTheme)
+            put("nearbyEnabled", nearbyEnabled)
+            put("nearbyRadiusKm", nearbyRadiusKm)
             if (focusedLatLng != null) {
                 put("focusLat", focusedLatLng?.lat)
                 put("focusLng", focusedLatLng?.lng)
@@ -972,9 +989,43 @@ function drawOsmCanvas() {
     ctx.restore();
   }
 
+  // Layer 3.5: 내 위치 중심 반경 N km(기본 3km) 레이더 원
+  const me = proj(uLat, uLng);
+  const radKm = Number(driveState.nearbyRadiusKm || 3);
+  if (driveState.nearbyEnabled !== false && radKm > 0) {
+    const metersPerPx = (156543.03392 * Math.cos((uLat * Math.PI) / 180)) / (1 << z);
+    const radiusPx = (radKm * 1000) / Math.max(0.1, metersPerPx);
+    if (radiusPx >= 14 && radiusPx <= 3000) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(me.x, me.y, radiusPx, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(0, 245, 255, 0.05)";
+      ctx.fill();
+      ctx.setLineDash([8, 6]);
+      ctx.strokeStyle = "rgba(0, 245, 255, 0.72)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = "bold 11px sans-serif";
+      ctx.fillStyle = "#00f5ff";
+      ctx.fillText("반경 " + radKm + "km", me.x - 24, me.y - radiusPx - 6);
+      ctx.restore();
+    }
+  }
+
+  const distKmJs = (lat1, lng1, lat2, lng2) => {
+    const R = 6371;
+    const dLat = ((lat2 - lat1) * Math.PI) / 180;
+    const dLng = ((lng2 - lng1) * Math.PI) / 180;
+    const a = Math.sin(dLat / 2) ** 2 + Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLng / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+  };
+
   const pinPulse = (Math.sin(Date.now() / 260) + 1) / 2;
   for (const inc of (driveState.incidents || [])) {
     const p = proj(inc.lat, inc.lng);
+    const dKm = distKmJs(uLat, uLng, inc.lat, inc.lng);
+    const inRadius = driveState.nearbyEnabled === false || dKm <= radKm;
     const cat = String(inc.category || "");
     const det = String(inc.detail || inc.title || "");
     const isAcc = cat.includes("사고") || cat.includes("통제") || det.includes("사고") || det.includes("통제");
@@ -982,15 +1033,20 @@ function drawOsmCanvas() {
     const pinColor = isAcc ? "#e10600" : (isCong ? "#ff8c00" : "#f5b800");
     const badge = isAcc ? "사고·통제" : (cat.includes("급증") ? "급증" : (isCong ? "정체" : "공사"));
 
-    // 발광 레이더 링
     ctx.save();
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, 12 + pinPulse * 14, 0, Math.PI * 2);
-    ctx.strokeStyle = pinColor;
-    ctx.globalAlpha = 0.25 + (1 - pinPulse) * 0.55;
-    ctx.lineWidth = 2.5;
-    ctx.stroke();
-    ctx.restore();
+    ctx.globalAlpha = inRadius ? 1.0 : 0.42;
+
+    // 발광 레이더 링 (반경 내 이벤트만 펄스 강조)
+    if (inRadius) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 12 + pinPulse * 14, 0, Math.PI * 2);
+      ctx.strokeStyle = pinColor;
+      ctx.globalAlpha = 0.25 + (1 - pinPulse) * 0.55;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // 핀포인트 물방울 마커
     ctx.save();
@@ -1011,9 +1067,9 @@ function drawOsmCanvas() {
     ctx.fill();
     ctx.restore();
 
-    // 라벨 박스 ([유형] 지점명 · 시각/속도)
-    const meta = inc.severity || inc.timeRange || "";
-    const label = "[" + badge + "] " + (inc.title || "지점").slice(0, 16) + (meta ? " (" + meta + ")" : "");
+    // 라벨 박스 ([유형] 지점명 · 거리/속도)
+    const meta = dKm.toFixed(1) + "km" + (inc.severity ? " · " + inc.severity : "");
+    const label = "[" + badge + "] " + (inc.title || "지점").slice(0, 14) + " (" + meta + ")";
     ctx.font = "bold 11px sans-serif";
     const tw = ctx.measureText(label).width;
     const lx = p.x + 14;
@@ -1025,9 +1081,9 @@ function drawOsmCanvas() {
     ctx.strokeRect(lx - 4, ly - 12, tw + 10, 18);
     ctx.fillStyle = "#ffffff";
     ctx.fillText(label, lx + 1, ly + 1);
+    ctx.restore();
   }
 
-  const me = proj(uLat, uLng);
   const pulse = (Math.sin(Date.now() / 220) + 1) / 2;
   const haloR = 20 + pulse * 22;
   const g = ctx.createRadialGradient(me.x, me.y, 4, me.x, me.y, haloR);

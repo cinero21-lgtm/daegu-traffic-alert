@@ -1,7 +1,7 @@
 # HANDOFF — Daegu Traffic Alert (T-800 HUD)
 
 - **갱신 시각:** 2026-12-12
-- **기준 빌드:** Android **`B29`** (`DTA-b29.apk`, GitHub Release `b29`)
+- **기준 빌드:** Android **`B30`** (`DTA-b30.apk`, GitHub Release `b30`)
 - **저장소:** https://github.com/cinero21-lgtm/daegu-traffic-alert (private, default branch: `main`)
 
 ---
@@ -15,7 +15,8 @@
 | `B26` | T-800 레이저 옵틱 뷰포트(`T800LaserOpticViewport`), 심야 `+19분 지체` 과장 버그 1차 수정 | `DashboardScreen.kt`, `StandaloneTrafficEngine.kt` |
 | `B27` | Android 11+ `<queries>` 추가 및 `NaviLauncher` 직접 실행 수정, 심야(23~06시)·단거리(`dist < 1km`) `getDelayTrafficInfo` 신호대기 오탐 차단, 모든 실측 돌발/공사에 `[대구교통센터 HH:mm~HH:mm]` 출처·시각 원문 표기, 이전 빌드 미검증 캐시 알림 1회 자동 정리 | `AndroidManifest.xml`, `NaviLauncher.kt`, `StandaloneTrafficEngine.kt`, `LocalStorage.kt`, `MainActivity.kt` |
 | `B28` | 대구 주요 교차로·간선도로 핀포인트 좌표 테이블 추가, 확인된 정체·교통량 급증·공사·사고·통제 지점을 지도 위 색상별 발광 물방울 핀포인트 마커(사고·통제=빨강 / 정체·급증=주황 / 공사=노랑) + 라벨 박스로 표시하고 즉시 알림 발송 | `StandaloneTrafficEngine.kt`, `DaeguMapScreen.kt` |
-| **`B29`** | **앱 내부 5-레이어 실시간 교통지도 엔진 완성**: 외부 구글맵 이탈·웹 iframe 차단 제거, **대구교통센터 공식 GeoServer WMS(`https://car.daegu.go.kr:8443/geoserver/atms3/wms`, `atms3:moct_link`, `EPSG:3857`)** 실시간 도로 소통 색상(초록=원활 · 노랑=서행 · 빨강=정체, 60초 자동 갱신)을 인앱 지도 위에 1:1 픽셀 정합 오버레이. `[교통ON/OFF]`, `[다크/주간]` 토글 + 상단 범례 HUD 추가 | `DaeguMapScreen.kt` |
+| `B29` | **앱 내부 5-레이어 실시간 교통지도 엔진 완성**: 외부 구글맵 이탈·웹 iframe 차단 제거, **대구교통센터 공식 GeoServer WMS(`https://car.daegu.go.kr:8443/geoserver/atms3/wms`, `atms3:moct_link`, `EPSG:3857`)** 실시간 도로 소통 색상(초록=원활 · 노랑=서행 · 빨강=정체, 60초 자동 갱신)을 인앱 지도 위에 1:1 픽셀 정합 오버레이. `[교통ON/OFF]`, `[다크/주간]` 토글 + 상단 범례 HUD 추가 | `DaeguMapScreen.kt` |
+| **`B30`** | **내 주변 반경 3km(1/3/5km 선택) 도로상황 레이더 감시 & 알림 완성**: 대구 권역 가드, Haversine 3km 필터, 주행 중 전방 `±60°` 우선 정렬, 이벤트 단위 30분 중복 차단(`NearbyRadiusEvaluator` + JUnit 테스트), 지도 위 실제 축척 반경 원 + 반경 내외 핀포인트 강약 구분, 대시보드 1탭 ON/OFF & `1km/3km/5km` 토글, `CommuteMonitorWorker` 백그라운드 연동 | `NearbyRadiusEvaluator.kt`, `NearbyRadiusEvaluatorTest.kt`, `StandaloneTrafficEngine.kt`, `CommuteMonitorWorker.kt`, `LocalStorage.kt`, `DaeguMapScreen.kt`, `DashboardScreen.kt`, `MainActivity.kt` |
 
 ---
 

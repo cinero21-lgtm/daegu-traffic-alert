@@ -30,6 +30,7 @@ import androidx.core.content.ContextCompat
 import com.daegu.trafficalert.data.ActiveNavigationSession
 import com.daegu.trafficalert.data.CachedAlertEntity
 import com.daegu.trafficalert.data.ProfileSyncRepository
+import com.daegu.trafficalert.data.StandaloneTrafficEngine
 import com.daegu.trafficalert.data.TrafficDatabase
 import com.daegu.trafficalert.data.TrafficPreferencesStore
 import com.daegu.trafficalert.domain.NotificationPolicy
@@ -80,6 +81,10 @@ class MainActivity : ComponentActivity() {
                 val googleKey by prefs.googleMapsKeyFlow.collectAsState(initial = "")
                 val serverUrl by prefs.customServerUrlFlow.collectAsState(initial = "")
                 val notificationPolicy by prefs.notificationPolicyFlow.collectAsState(initial = NotificationPolicy())
+                val nearbyEnabled by prefs.nearby3kmEnabledFlow.collectAsState(initial = true)
+                val nearbyRadiusKm by prefs.nearbyRadiusKmFlow.collectAsState(initial = 3)
+                val nearbySummary by prefs.nearbySummaryFlow.collectAsState(initial = "내 주변 3km 도로상황 감시 대기 중")
+                val nearbyCount by prefs.nearbyEventCountFlow.collectAsState(initial = 0)
                 val alerts by alertDao.observeRecentAlerts().collectAsState(initial = emptyList())
                 var splashDone by rememberSaveable { mutableStateOf(false) }
                 var screen by remember { mutableStateOf<AppScreen>(AppScreen.Dashboard) }
@@ -91,6 +96,17 @@ class MainActivity : ComponentActivity() {
                     runCatching {
                         prefs.purgeLegacyAlertCacheIfNeeded(alertDao)
                         syncRepo.refreshDashboard("p_am_beomeo_buk")
+                        val gps = readLastKnownGps()
+                        if (gps != null) {
+                            StandaloneTrafficEngine.evaluateNearbyRadius(
+                                context = this@MainActivity,
+                                userLat = gps.first,
+                                userLng = gps.second,
+                                radiusKm = nearbyRadiusKm.toDouble(),
+                                itsApiKey = itsKey,
+                                fireAlertIfNeeded = true,
+                            )
+                        }
                     }
                 }
 
@@ -113,6 +129,42 @@ class MainActivity : ComponentActivity() {
                         drivingMode = drivingMode,
                         navBusy = navBusy,
                         navError = navError,
+                        nearbyEnabled = nearbyEnabled,
+                        nearbyRadiusKm = nearbyRadiusKm,
+                        nearbySummary = nearbySummary,
+                        nearbyCount = nearbyCount,
+                        onToggleNearby = { enabled ->
+                            scope.launch {
+                                prefs.setNearby3kmEnabled(enabled)
+                                if (enabled) {
+                                    val gps = readLastKnownGps() ?: (35.8590 to 128.6260)
+                                    StandaloneTrafficEngine.evaluateNearbyRadius(
+                                        context = this@MainActivity,
+                                        userLat = gps.first,
+                                        userLng = gps.second,
+                                        radiusKm = nearbyRadiusKm.toDouble(),
+                                        itsApiKey = itsKey,
+                                        fireAlertIfNeeded = true,
+                                    )
+                                }
+                            }
+                        },
+                        onSelectNearbyRadius = { km ->
+                            scope.launch {
+                                prefs.setNearbyRadiusKm(km)
+                                if (nearbyEnabled) {
+                                    val gps = readLastKnownGps() ?: (35.8590 to 128.6260)
+                                    StandaloneTrafficEngine.evaluateNearbyRadius(
+                                        context = this@MainActivity,
+                                        userLat = gps.first,
+                                        userLng = gps.second,
+                                        radiusKm = km.toDouble(),
+                                        itsApiKey = itsKey,
+                                        fireAlertIfNeeded = false,
+                                    )
+                                }
+                            }
+                        },
                         onToggleNotifications = { enabled ->
                             scope.launch { prefs.setNotificationsEnabled(enabled) }
                         },
@@ -153,6 +205,24 @@ class MainActivity : ComponentActivity() {
                         activeNav = activeNav,
                         recentAlerts = alerts,
                         googleMapsKey = googleKey,
+                        nearbyEnabled = nearbyEnabled,
+                        nearbyRadiusKm = nearbyRadiusKm,
+                        onScanNearby = { lat, lng, bearing, speed ->
+                            scope.launch {
+                                runCatching {
+                                    StandaloneTrafficEngine.evaluateNearbyRadius(
+                                        context = this@MainActivity,
+                                        userLat = lat,
+                                        userLng = lng,
+                                        userBearingDeg = bearing,
+                                        userSpeedKmh = speed,
+                                        radiusKm = nearbyRadiusKm.toDouble(),
+                                        itsApiKey = itsKey,
+                                        fireAlertIfNeeded = true,
+                                    )
+                                }
+                            }
+                        },
                         onRefreshLive = {
                             scope.launch {
                                 val id = activeNav?.profileId ?: snapshot?.profileId ?: "p_default"

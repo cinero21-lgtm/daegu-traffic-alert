@@ -1,6 +1,11 @@
 package com.daegu.trafficalert.data
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import androidx.core.content.ContextCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -25,15 +30,35 @@ class CommuteMonitorWorker(
 
     override suspend fun doWork(): Result {
         val prefs = TrafficPreferencesStore(applicationContext)
+        val itsKey = prefs.itsApiKeyFlow.first()
+        val googleKey = prefs.googleMapsKeyFlow.first()
+        val serverUrl = prefs.customServerUrlFlow.first()
+
+        // 1) 내 주변 반경 N km(기본 3km) 도로상황 감시가 켜져 있으면 최근 GPS 위치 기준 실측 점검
+        val nearbyEnabled = prefs.nearby3kmEnabledFlow.first()
+        if (nearbyEnabled) {
+            val radiusKm = prefs.nearbyRadiusKmFlow.first().toDouble()
+            val lastLoc = readLastKnownLocation()
+            if (lastLoc != null) {
+                runCatching {
+                    StandaloneTrafficEngine.evaluateNearbyRadius(
+                        context = applicationContext,
+                        userLat = lastLoc.first,
+                        userLng = lastLoc.second,
+                        radiusKm = radiusKm,
+                        itsApiKey = itsKey,
+                        fireAlertIfNeeded = true,
+                    )
+                }
+            }
+        }
+
+        // 2) 등록된 출퇴근/주행 프로필 감시
         val profile = prefs.getSavedProfile() ?: return Result.success()
 
         if (!isWithinWatchWindow(profile)) {
             return Result.success()
         }
-
-        val itsKey = prefs.itsApiKeyFlow.first()
-        val googleKey = prefs.googleMapsKeyFlow.first()
-        val serverUrl = prefs.customServerUrlFlow.first()
 
         // 원격 서버 주소가 설정돼 있으면 먼저 시도, 아니면 독립 ITS/Google 수집 실행
         if (serverUrl.isNotBlank()) {
@@ -65,6 +90,19 @@ class CommuteMonitorWorker(
         val curMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
         val diff = depMin - curMin
         return diff <= 90 && diff >= -15
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun readLastKnownLocation(): Pair<Double, Double>? {
+        val fine = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!fine && !coarse) return null
+        val manager = applicationContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        val loc = runCatching {
+            manager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                ?: manager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+        }.getOrNull() ?: return null
+        return loc.latitude to loc.longitude
     }
 
     companion object {
