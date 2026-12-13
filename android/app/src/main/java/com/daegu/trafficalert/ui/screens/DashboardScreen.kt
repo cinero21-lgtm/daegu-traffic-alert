@@ -72,6 +72,8 @@ fun DashboardScreen(
     onToggleNearby: (Boolean) -> Unit = {},
     onSelectNearbyRadius: (Int) -> Unit = {},
     onToggleNotifications: (Boolean) -> Unit = {},
+    onPauseNotifications: (Int?) -> Unit = {},
+    onResumeNotifications: () -> Unit = {},
     onStartImmediateDrive: (String, String) -> Unit = { _, _ -> },
     onRequestNotificationPermission: () -> Unit,
     onOpenSetup: () -> Unit,
@@ -87,6 +89,9 @@ fun DashboardScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        var showPauseMenu by remember { mutableStateOf(false) }
+        val isNotifPaused = !notificationPolicy.enabled || notificationPolicy.isPaused()
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -98,26 +103,86 @@ fun DashboardScreen(
                 style = MaterialTheme.typography.labelMedium,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = if (notificationPolicy.enabled) "알림 ON" else "알림 OFF",
-                    color = if (notificationPolicy.enabled) T800Colors.BgPrimary else T800Colors.HudDanger,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .background(if (notificationPolicy.enabled) T800Colors.HudCyan else T800Colors.BgPanel)
-                        .border(1.dp, if (notificationPolicy.enabled) T800Colors.HudCyan else T800Colors.HudDanger, RectangleShape)
-                        .clickable { onToggleNotifications(!notificationPolicy.enabled) }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+                if (isNotifPaused) {
+                    Text(
+                        text = "▶ 알림 다시 받기",
+                        color = T800Colors.BgPrimary,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(Color(0xFF00E676))
+                            .border(1.dp, Color(0xFF00E676), RectangleShape)
+                            .clickable {
+                                showPauseMenu = false
+                                onResumeNotifications()
+                            }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    )
+                } else {
+                    Text(
+                        text = "⏸ 알림 일시중지",
+                        color = T800Colors.BgPrimary,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(T800Colors.HudCyan)
+                            .border(1.dp, T800Colors.HudCyan, RectangleShape)
+                            .clickable { showPauseMenu = !showPauseMenu }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    )
+                }
                 Text(
                     text = notificationPolicy.summaryLabel(),
-                    color = T800Colors.HudAmber,
+                    color = if (isNotifPaused) T800Colors.HudDanger else T800Colors.HudAmber,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier
-                        .border(1.dp, T800Colors.BorderMetal, RectangleShape)
+                        .border(1.dp, if (isNotifPaused) T800Colors.HudDanger else T800Colors.BorderMetal, RectangleShape)
                         .clickable { onOpenSetup() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
                 )
+            }
+        }
+
+        // 알림 일시중지 간편 선택 바 (수동 중지 / 30분 / 1시간 / 2시간)
+        if (showPauseMenu && !isNotifPaused) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(T800Colors.BgPanel)
+                    .border(1.dp, T800Colors.HudAmber, RectangleShape)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "알림 중지:",
+                    color = T800Colors.HudAmber,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "지금 중지" to null,
+                        "30분" to 30,
+                        "1시간" to 60,
+                        "2시간" to 120,
+                    ).forEach { (label, mins) ->
+                        Text(
+                            text = label,
+                            color = T800Colors.TextPrimary,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .background(T800Colors.BgPrimary)
+                                .border(1.dp, T800Colors.HudCyan, RectangleShape)
+                                .clickable {
+                                    showPauseMenu = false
+                                    onPauseNotifications(mins)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                        )
+                    }
+                }
             }
         }
         QuickNavMiniBar(

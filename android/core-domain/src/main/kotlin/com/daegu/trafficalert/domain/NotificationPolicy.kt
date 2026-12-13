@@ -22,14 +22,28 @@ data class NotificationPolicy(
     val allowConstruction: Boolean = true,
     val allowAnomaly: Boolean = true,
     val allowEvent: Boolean = true,
+    /** 0L = 수신 중, Long.MAX_VALUE = 수동 재개까지 일시중지, 그 외 = 해당 epochMs까지 일시중지 */
+    val pausedUntilEpochMs: Long = 0L,
 ) {
-    fun summaryLabel(): String {
+    fun isPaused(nowEpochMs: Long = System.currentTimeMillis()): Boolean =
+        pausedUntilEpochMs == PAUSE_INDEFINITE || (pausedUntilEpochMs > 0L && nowEpochMs < pausedUntilEpochMs)
+
+    fun summaryLabel(nowEpochMs: Long = System.currentTimeMillis()): String {
         if (!enabled) return "알림 꺼짐"
+        if (pausedUntilEpochMs == PAUSE_INDEFINITE) return "일시중지(수동)"
+        if (pausedUntilEpochMs > 0L && nowEpochMs < pausedUntilEpochMs) {
+            val remainMin = ((pausedUntilEpochMs - nowEpochMs) / 60_000L).coerceAtLeast(1L)
+            return "${remainMin}분 중지 중"
+        }
         return when (scheduleMode) {
             "ALLOW_WINDOW" -> "허용 $startHm~$endHm"
             "BLOCK_WINDOW" -> "거절 $startHm~$endHm"
             else -> "항상 켜짐"
         }
+    }
+
+    companion object {
+        const val PAUSE_INDEFINITE = Long.MAX_VALUE
     }
 }
 
@@ -73,8 +87,14 @@ object NotificationPolicyEvaluator {
         }
     }
 
-    fun shouldAllow(policy: NotificationPolicy, kind: AlertEventKind, currentHm: String): Boolean {
+    fun shouldAllow(
+        policy: NotificationPolicy,
+        kind: AlertEventKind,
+        currentHm: String,
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ): Boolean {
         if (!policy.enabled) return false
+        if (policy.isPaused(nowEpochMs)) return false
 
         val categoryAllowed = when (kind) {
             AlertEventKind.CONGESTION -> policy.allowCongestion

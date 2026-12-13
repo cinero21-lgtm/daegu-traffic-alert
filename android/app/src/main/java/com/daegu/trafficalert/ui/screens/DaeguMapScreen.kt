@@ -138,6 +138,8 @@ fun DaeguMapScreen(
     googleMapsKey: String = "",
     nearbyEnabled: Boolean = true,
     nearbyRadiusKm: Int = 3,
+    notificationsPaused: Boolean = false,
+    onTogglePauseNotifications: () -> Unit = {},
     onScanNearby: (Double, Double, Float?, Int?) -> Unit = { _, _, _, _ -> },
     onRefreshLive: () -> Unit,
     onStopNavigation: () -> Unit,
@@ -638,6 +640,15 @@ fun DaeguMapScreen(
                     style = MaterialTheme.typography.labelMedium,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        text = if (notificationsPaused) "알림재개" else "알림중지",
+                        color = if (notificationsPaused) T800Colors.BgPrimary else T800Colors.HudAmber,
+                        modifier = Modifier
+                            .background(if (notificationsPaused) Color(0xFF00E676) else T800Colors.BgPrimary)
+                            .border(1.dp, if (notificationsPaused) Color(0xFF00E676) else T800Colors.HudAmber, RectangleShape)
+                            .clickable { onTogglePauseNotifications() }
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
                     Text(
                         text = if (showTrafficLayer) "교통ON" else "교통OFF",
                         color = if (showTrafficLayer) T800Colors.BgPrimary else T800Colors.TextMuted,

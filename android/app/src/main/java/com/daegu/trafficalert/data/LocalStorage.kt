@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Dao
@@ -114,6 +115,7 @@ class TrafficPreferencesStore(private val context: Context) {
         val NOTIF_ALLOW_CONSTRUCTION = booleanPreferencesKey("notif_allow_construction")
         val NOTIF_ALLOW_ANOMALY = booleanPreferencesKey("notif_allow_anomaly")
         val NOTIF_ALLOW_EVENT = booleanPreferencesKey("notif_allow_event")
+        val NOTIF_PAUSED_UNTIL_MS = longPreferencesKey("notif_paused_until_ms")
         val ALERT_CACHE_SCHEMA_VER = intPreferencesKey("alert_cache_schema_ver")
         val NEARBY_3KM_ENABLED = booleanPreferencesKey("nearby_3km_enabled")
         val NEARBY_RADIUS_KM = intPreferencesKey("nearby_radius_km")
@@ -176,6 +178,7 @@ class TrafficPreferencesStore(private val context: Context) {
             allowConstruction = prefs[Keys.NOTIF_ALLOW_CONSTRUCTION] ?: true,
             allowAnomaly = prefs[Keys.NOTIF_ALLOW_ANOMALY] ?: true,
             allowEvent = prefs[Keys.NOTIF_ALLOW_EVENT] ?: true,
+            pausedUntilEpochMs = prefs[Keys.NOTIF_PAUSED_UNTIL_MS] ?: 0L,
         )
     }
 
@@ -190,12 +193,32 @@ class TrafficPreferencesStore(private val context: Context) {
             prefs[Keys.NOTIF_ALLOW_CONSTRUCTION] = policy.allowConstruction
             prefs[Keys.NOTIF_ALLOW_ANOMALY] = policy.allowAnomaly
             prefs[Keys.NOTIF_ALLOW_EVENT] = policy.allowEvent
+            prefs[Keys.NOTIF_PAUSED_UNTIL_MS] = policy.pausedUntilEpochMs
         }
     }
 
     suspend fun setNotificationsEnabled(enabled: Boolean) {
         context.trafficDataStore.edit { prefs ->
             prefs[Keys.NOTIF_ENABLED] = enabled
+            if (enabled) prefs[Keys.NOTIF_PAUSED_UNTIL_MS] = 0L
+        }
+    }
+
+    suspend fun pauseNotifications(durationMinutes: Int?) {
+        val untilMs = if (durationMinutes == null || durationMinutes <= 0) {
+            NotificationPolicy.PAUSE_INDEFINITE
+        } else {
+            System.currentTimeMillis() + durationMinutes * 60_000L
+        }
+        context.trafficDataStore.edit { prefs ->
+            prefs[Keys.NOTIF_PAUSED_UNTIL_MS] = untilMs
+        }
+    }
+
+    suspend fun resumeNotifications() {
+        context.trafficDataStore.edit { prefs ->
+            prefs[Keys.NOTIF_ENABLED] = true
+            prefs[Keys.NOTIF_PAUSED_UNTIL_MS] = 0L
         }
     }
 

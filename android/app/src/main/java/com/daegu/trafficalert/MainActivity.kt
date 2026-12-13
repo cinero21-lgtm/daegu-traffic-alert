@@ -177,6 +177,12 @@ class MainActivity : ComponentActivity() {
                         onToggleNotifications = { enabled ->
                             scope.launch { prefs.setNotificationsEnabled(enabled) }
                         },
+                        onPauseNotifications = { minutes ->
+                            scope.launch { prefs.pauseNotifications(minutes) }
+                        },
+                        onResumeNotifications = {
+                            scope.launch { prefs.resumeNotifications() }
+                        },
                         onStartImmediateDrive = { origin, dest ->
                             navBusy = false
                             navError = null
@@ -216,6 +222,14 @@ class MainActivity : ComponentActivity() {
                         googleMapsKey = googleKey,
                         nearbyEnabled = nearbyEnabled,
                         nearbyRadiusKm = nearbyRadiusKm,
+                        notificationsPaused = !notificationPolicy.enabled || notificationPolicy.isPaused(),
+                        onTogglePauseNotifications = {
+                            scope.launch {
+                                val pausedNow = !notificationPolicy.enabled || notificationPolicy.isPaused()
+                                if (pausedNow) prefs.resumeNotifications()
+                                else prefs.pauseNotifications(null)
+                            }
+                        },
                         onScanNearby = { lat, lng, bearing, speed ->
                             scope.launch {
                                 runCatching {
