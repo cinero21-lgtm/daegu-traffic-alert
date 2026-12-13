@@ -50,8 +50,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -560,69 +562,37 @@ fun DaeguMapScreen(
             )
         }
 
-        // 3) 우측 상단: 최대 3개 플로팅 알림 카드 스택 (사고=빨강, 급정체=주황, 공사·통제=노랑)
+        // 3) 우측 상단: 메뉴 카드 박스 없이 깔끔한 실시간 알림 문구만 표시 (탭 시 해당 지점 포커스)
         if (eventCards.isNotEmpty()) {
             Column(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(12.dp)
-                    .widthIn(max = 225.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(top = 12.dp, end = 12.dp)
+                    .widthIn(max = 220.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 eventCards.forEach { card ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color(0xEB101620))
-                            .border(2.dp, card.accentColor.copy(alpha = cardBorderAlpha), RectangleShape)
-                            .clickable {
-                                if (card.lat != null && card.lng != null) {
-                                    autoFollow = false
-                                    focusedLatLng = WaypointLatLng(card.lat, card.lng)
-                                } else {
-                                    cardPaused = !cardPaused
-                                }
-                            }
-                            .padding(9.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = card.badge,
-                                color = card.accentColor,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                text = "${card.occurredLabel}${card.distanceKm?.let { " · ${it}km" } ?: ""}",
-                                color = T800Colors.TextMuted,
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                            Text(
-                                text = "✕",
-                                color = T800Colors.TextMuted,
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.clickable {
-                                    dismissedCardIds = dismissedCardIds + card.id
-                                },
-                            )
-                        }
-                        Text(
-                            text = card.title,
-                            color = T800Colors.TextPrimary,
-                            style = MaterialTheme.typography.bodyLarge,
+                    val distText = card.distanceKm?.let { " ${it}km" } ?: ""
+                    Text(
+                        text = "[${card.badge}$distText] ${card.message}",
+                        color = card.accentColor.copy(alpha = cardBorderAlpha),
+                        style = MaterialTheme.typography.labelLarge.copy(
                             fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = card.message,
-                            color = Color(0xFFDCE4EF),
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
+                            shadow = Shadow(
+                                color = Color(0xFF000000),
+                                offset = Offset(1.5f, 1.5f),
+                                blurRadius = 4f,
+                            ),
+                        ),
+                        modifier = Modifier.clickable {
+                            if (card.lat != null && card.lng != null) {
+                                autoFollow = false
+                                focusedLatLng = WaypointLatLng(card.lat, card.lng)
+                            } else {
+                                dismissedCardIds = dismissedCardIds + card.id
+                            }
+                        },
+                    )
                 }
             }
         }

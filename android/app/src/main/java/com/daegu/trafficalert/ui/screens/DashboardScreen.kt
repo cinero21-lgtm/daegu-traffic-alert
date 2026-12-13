@@ -127,60 +127,17 @@ fun DashboardScreen(
             onOpenScheduleSetup = onOpenSetup,
         )
 
-        // 내 주변 반경 3km(1/3/5km) 실시간 도로상황 감시 HUD 카드
-        T800HudPanel(
+        // 내 주변 반경 3km 실시간 도로상황 문구 (메뉴 카드 없이 깔끔한 문구만 표시, 탭 시 지도 이동)
+        Text(
+            text = if (nearbyEnabled) nearbySummary else "내 주변 ${nearbyRadiusKm}km 감시 꺼짐 (설정에서 켜기)",
+            color = if (nearbyCount > 0 && nearbyEnabled) T800Colors.HudAmber else T800Colors.HudCyan,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onOpenMap() },
-            accentColor = if (nearbyCount > 0) T800Colors.HudAmber else if (nearbyEnabled) T800Colors.HudCyan else T800Colors.BorderMetal,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "내 주변 ${nearbyRadiusKm}km 레이더 감시",
-                        color = if (nearbyEnabled) T800Colors.HudCyan else T800Colors.TextMuted,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        listOf(1, 3, 5).forEach { km ->
-                            val selected = nearbyRadiusKm == km
-                            Text(
-                                text = "${km}km",
-                                color = if (selected) T800Colors.BgPrimary else T800Colors.TextMuted,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .background(if (selected) T800Colors.HudCyan else T800Colors.BgPrimary)
-                                    .border(1.dp, if (selected) T800Colors.HudCyan else T800Colors.BorderMetal, RectangleShape)
-                                    .clickable { onSelectNearbyRadius(km) }
-                                    .padding(horizontal = 6.dp, vertical = 3.dp),
-                            )
-                        }
-                        Text(
-                            text = if (nearbyEnabled) "ON" else "OFF",
-                            color = if (nearbyEnabled) T800Colors.BgPrimary else T800Colors.HudDanger,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .background(if (nearbyEnabled) Color(0xFF00E676) else T800Colors.BgPrimary)
-                                .border(1.dp, if (nearbyEnabled) Color(0xFF00E676) else T800Colors.HudDanger, RectangleShape)
-                                .clickable { onToggleNearby(!nearbyEnabled) }
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                        )
-                    }
-                }
-                Text(
-                    text = if (nearbyEnabled) nearbySummary else "반경 감시 꺼짐 — ON으로 켜면 내 주변 ${nearbyRadiusKm}km 정체·공사·사고를 자동 알림합니다.",
-                    color = if (nearbyCount > 0 && nearbyEnabled) T800Colors.HudAmber else T800Colors.TextPrimary,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-        }
+                .clickable { onOpenMap() }
+                .padding(vertical = 2.dp),
+        )
 
         if (notificationDenied) {
             T800HudPanel(
@@ -584,41 +541,56 @@ private fun T800LaserOpticViewport(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(16f / 9f)
+            .aspectRatio(1080f / 607f)
             .background(Color(0xFF06090E))
             .border(1.dp, T800Colors.HudDanger.copy(alpha = 0.7f), RectangleShape),
     ) {
         Image(
             painter = painterResource(id = drawableRes),
             contentDescription = "T-800 광학 스캐너",
-            contentScale = ContentScale.Crop,
+            contentScale = ContentScale.FillBounds,
             modifier = Modifier.fillMaxSize(),
         )
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            // T-800 양쪽 눈 위치(우측 시선 기준)에서 붉은 광학 레이저 빔 발사
-            val leftEye = Offset(w * 0.45f, h * 0.42f)
-            val rightEye = Offset(w * 0.57f, h * 0.42f)
+            // 각 1080x607 드로어블에서 픽셀 실측한 정확한 T-800 붉은 눈동자 중심 좌표
+            val eyeCenters = when (drawableRes) {
+                R.drawable.bg_dashboard_t800 -> listOf(
+                    Offset(w * 0.6246f, h * 0.3971f),
+                    Offset(w * 0.7353f, h * 0.3578f),
+                )
+                R.drawable.card_normal_hud -> listOf(
+                    Offset(w * 0.6515f, h * 0.4020f),
+                    Offset(w * 0.6992f, h * 0.4005f),
+                )
+                R.drawable.card_danger_eye -> listOf(
+                    Offset(w * 0.7636f, h * 0.5035f),
+                )
+                else -> emptyList()
+            }
+            val isCloseUp = drawableRes == R.drawable.card_danger_eye
+            val irisRadius = if (isCloseUp) w * 0.085f else w * 0.042f
+            val coreRadius = if (isCloseUp) w * 0.020f else w * 0.010f
 
-            listOf(leftEye, rightEye).forEach { eye ->
-                // 방사형 붉은 레이저 빔 (좌하단/전방 스캔 방향)
+            eyeCenters.forEach { eye ->
+                // 눈동자 중심에서 좌측 전방 시선 방향으로 발사되는 붉은 광학 레이저 빔
                 val beamPath = Path().apply {
                     moveTo(eye.x, eye.y)
-                    lineTo(eye.x - w * 0.34f, eye.y + h * (0.28f + 0.14f * pulse))
-                    lineTo(eye.x - w * 0.22f, eye.y + h * (0.48f + 0.08f * pulse))
+                    lineTo(eye.x - w * 0.48f, eye.y + h * (0.14f + 0.10f * pulse))
+                    lineTo(eye.x - w * 0.44f, eye.y + h * (0.30f + 0.08f * pulse))
                     close()
                 }
                 drawPath(
                     path = beamPath,
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            Color(0xFFE10600).copy(alpha = 0.52f * pulse),
+                            Color(0xFFE10600).copy(alpha = 0.56f * pulse),
                             Color(0xFFFF1E1E).copy(alpha = 0.18f * pulse),
                             Color.Transparent,
                         ),
                         center = eye,
-                        radius = w * 0.45f,
+                        radius = w * 0.52f,
                     ),
                 )
                 // 눈 홍채 강렬한 적색 발광 코어
@@ -630,37 +602,39 @@ private fun T800LaserOpticViewport(
                             Color.Transparent,
                         ),
                         center = eye,
-                        radius = w * 0.055f,
+                        radius = irisRadius,
                     ),
-                    radius = w * 0.055f,
+                    radius = irisRadius,
                     center = eye,
                 )
                 drawCircle(
                     color = Color(0xFFFFE5E0),
-                    radius = w * 0.012f * pulse,
+                    radius = coreRadius * pulse,
                     center = eye,
                 )
             }
 
-            // PC 버전과 동일한 적색 타겟팅 크로스헤어 링
-            drawCircle(
-                color = Color(0xFFFF2222).copy(alpha = 0.72f),
-                radius = h * 0.16f,
-                center = rightEye,
-                style = Stroke(width = 2.2f),
-            )
-            drawLine(
-                color = Color(0xFFFF2222).copy(alpha = 0.75f),
-                start = Offset(rightEye.x - h * 0.24f, rightEye.y),
-                end = Offset(rightEye.x + h * 0.24f, rightEye.y),
-                strokeWidth = 1.6f,
-            )
-            drawLine(
-                color = Color(0xFFFF2222).copy(alpha = 0.75f),
-                start = Offset(rightEye.x, rightEye.y - h * 0.22f),
-                end = Offset(rightEye.x, rightEye.y + h * 0.22f),
-                strokeWidth = 1.6f,
-            )
+            // 실제 메인 눈동자에 정확히 정렬된 적색 타겟팅 크로스헤어 링
+            eyeCenters.lastOrNull()?.let { focusEye ->
+                drawCircle(
+                    color = Color(0xFFFF2222).copy(alpha = 0.72f),
+                    radius = h * (if (isCloseUp) 0.22f else 0.14f),
+                    center = focusEye,
+                    style = Stroke(width = 2.2f),
+                )
+                drawLine(
+                    color = Color(0xFFFF2222).copy(alpha = 0.75f),
+                    start = Offset(focusEye.x - h * 0.22f, focusEye.y),
+                    end = Offset(focusEye.x + h * 0.22f, focusEye.y),
+                    strokeWidth = 1.6f,
+                )
+                drawLine(
+                    color = Color(0xFFFF2222).copy(alpha = 0.75f),
+                    start = Offset(focusEye.x, focusEye.y - h * 0.20f),
+                    end = Offset(focusEye.x, focusEye.y + h * 0.20f),
+                    strokeWidth = 1.6f,
+                )
+            }
 
             // 상하 이동 붉은 레이저 스캔라인
             val yPos = h * scanY

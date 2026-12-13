@@ -41,6 +41,7 @@ import com.daegu.trafficalert.ui.screens.IncidentListScreen
 import com.daegu.trafficalert.ui.screens.ProfileSetupScreen
 import com.daegu.trafficalert.ui.screens.SplashScreen
 import com.daegu.trafficalert.ui.theme.T800Theme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 sealed interface AppScreen {
@@ -96,8 +97,15 @@ class MainActivity : ComponentActivity() {
                     runCatching {
                         prefs.purgeLegacyAlertCacheIfNeeded(alertDao)
                         syncRepo.refreshDashboard("p_am_beomeo_buk")
-                        val gps = readLastKnownGps()
-                        if (gps != null) {
+                    }
+                }
+
+                // 앱 실행 중 반경 3km 실시간 대구 도로상황을 30초마다 수신해 신규 이벤트 즉시 알림
+                LaunchedEffect(nearbyEnabled, nearbyRadiusKm, itsKey) {
+                    if (!nearbyEnabled) return@LaunchedEffect
+                    while (true) {
+                        runCatching {
+                            val gps = readLastKnownGps() ?: (35.8590 to 128.6260)
                             StandaloneTrafficEngine.evaluateNearbyRadius(
                                 context = this@MainActivity,
                                 userLat = gps.first,
@@ -107,6 +115,7 @@ class MainActivity : ComponentActivity() {
                                 fireAlertIfNeeded = true,
                             )
                         }
+                        delay(30_000)
                     }
                 }
 
