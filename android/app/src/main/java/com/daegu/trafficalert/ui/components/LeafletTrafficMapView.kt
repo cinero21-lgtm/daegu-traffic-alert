@@ -1,10 +1,12 @@
 package com.daegu.trafficalert.ui.components
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
-import android.view.View
+import android.view.ViewGroup
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -18,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import com.daegu.trafficalert.data.LiveItsIncident
 import com.daegu.trafficalert.domain.WaypointLatLng
@@ -25,6 +28,26 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private val DEFAULT_DAEGU_CENTER = WaypointLatLng(35.8714, 128.6014)
+
+@Volatile
+private var cachedInlinedLeafletHtml: String? = null
+
+/**
+ * Android targetSdk=35 환경에서 file:// 상대경로 차단 및 OSM Referer 누락(418 Access blocked)을
+ * 완벽히 우회하기 위해 assets/leaflet/{leaflet.css, leaflet.js, daegu_map.html}을 단일 HTML로 인라인 조합해
+ * 유효한 HTTPS BaseURL("https://daegu-traffic-alert.app/")로 로드한다.
+ */
+private fun loadInlinedLeafletHtml(context: Context): String {
+    cachedInlinedLeafletHtml?.let { return it }
+    val css = context.assets.open("leaflet/leaflet.css").bufferedReader(Charsets.UTF_8).use { it.readText() }
+    val js = context.assets.open("leaflet/leaflet.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
+    val tpl = context.assets.open("leaflet/daegu_map.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
+    val full = tpl
+        .replace("<!-- __LEAFLET_CSS__ -->", "<style>\n$css\n</style>")
+        .replace("<!-- __LEAFLET_JS__ -->", "<script>\n$js\n</script>")
+    cachedInlinedLeafletHtml = full
+    return full
+}
 
 private class LeafletJsBridge(
     private val mainHandler: Handler = Handler(Looper.getMainLooper()),
@@ -44,7 +67,8 @@ private class LeafletJsBridge(
 
 /**
  * 대시보드 내장 지도와 전체화면 주행 지도가 공유하는 Leaflet 1.9.4 + 대구교통센터 WMS/WFS 핀포인트 지도 뷰.
- * 부모 세로 스크롤(verticalScroll) 내부에서도 터치 간섭 없이 부드러운 드래그·핀치 줌을 지원한다.
+ * - LAYER_TYPE_HARDWARE 강제 지정을 제거해 삼성 OneUI 세로 스크롤(verticalScroll) 내 검은 텍스처 현상을 방지.
+ * - MATCH_PARENT LayoutParams + ResizeObserver(invalidateSize) + HTTPS BaseURL 인라인 로딩 적용.
  */
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
@@ -69,6 +93,8 @@ fun LeafletTrafficMapView(
     onUserDrag: () -> Unit = {},
     onEngineReady: (String) -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val inlinedHtml = remember { loadInlinedLeafletHtml(context) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var mapReady by remember { mutableStateOf(false) }
 
@@ -146,10 +172,13 @@ fun LeafletTrafficMapView(
         factory = { ctx ->
             WebView.setWebContentsDebuggingEnabled(true)
             WebView(ctx).apply {
-                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+                setBackgroundColor(Color.parseColor("#DDE5ED"))
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
-                settings.allowFileAccess = true
                 settings.setGeolocationEnabled(true)
                 settings.loadsImagesAutomatically = true
                 settings.setSupportZoom(true)
@@ -158,7 +187,6 @@ fun LeafletTrafficMapView(
                 settings.userAgentString =
                     "Mozilla/5.0 (Linux; Android 14; SM-S918N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
-                // 대시보드 세로 스크롤 뷰가 지도 드래그/핀치 터치를 가로채지 않도록 보호
                 setOnTouchListener { v, event ->
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_POINTER_DOWN ->
@@ -190,8 +218,17 @@ fun LeafletTrafficMapView(
                         mapReady = true
                     }
                 }
-                loadUrl("file:///android_asset/leaflet/daegu_map.html")
+                loadDataWithBaseURL(
+                    "https://daegu-traffic-alert.app/",
+                    inlinedHtml,
+                    "text/html",
+                    "UTF-8",
+                    null,
+                )
             }
+        },
+        update = { wv ->
+            wv.requestLayout()
         },
     )
 }

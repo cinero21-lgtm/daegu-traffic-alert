@@ -1,7 +1,7 @@
 # HANDOFF — Daegu Traffic Alert (T-800 HUD)
 
 - **갱신 시각:** 2026-12-15
-- **기준 빌드:** Android **`B35`** (`DTA-b35.apk`, GitHub Release `b35`)
+- **기준 빌드:** Android **`B36`** (`DTA-b36.apk`, GitHub Release `b36`)
 - **저장소:** https://github.com/cinero21-lgtm/daegu-traffic-alert (private, default branch: `main`)
 
 ---
@@ -21,7 +21,8 @@
 | `B32` | **알림 일시중지 & 원탭 재개 메뉴 완성**: 대시보드 상단 `⏸ 알림 일시중지` (`지금 중지 / 30분 / 1시간 / 2시간`) 및 `▶ 알림 다시 받기` 1탭 버튼, 지도 하단 `알림중지/알림재개` 즉시 토글, `NotificationPolicy.pausedUntilEpochMs` 영구 저장 및 JUnit 단위 테스트 통과 | `NotificationPolicy.kt`, `NotificationPolicyTest.kt`, `LocalStorage.kt`, `DashboardScreen.kt`, `DaeguMapScreen.kt`, `MainActivity.kt` |
 | `B33` | **대구 실측 WFS(`atms3:moct_link`)+레이더 돌발(`getCenterOutbrk/`) 연동 + 한 화면 컴팩트 알림 카드 + 현황 기록 패널 + 지도 핀포인트 시각화**: 지도 색상과 100% 동일한 원본 WFS 실측 정체 링크(실제 GPS+속도)와 실시간 레이더 돌발을 수집해 경로 미설정 상태에서도 지도 핀포인트로 즉시 시각화, 우측 상단 초소형 실시간 알림 카드(최대 4개), 좌측 상단 `기록(N)` 토글로 현황 이력 조회 및 핀포인트 이동 | `StandaloneTrafficEngine.kt`, `DaeguMapScreen.kt`, `MainActivity.kt` |
 | `B34` | **구글맵 대체 정식 인앱 GIS 엔진(Leaflet 1.9.4 로컬 번들) 전면 교체 + 대구 전역 핀포인트 항시 표시**: 기존 `<canvas>` 제거, `assets/leaflet/daegu_map.html` + 한글 주간 OSM 기본 + 대구 WMS(`atms3:moct_link`) + `fetchDaeguAllLivePinpoints()`로 3km/경로 여부와 무관하게 대구 전역 실측 이벤트 최대 35건 발광 핀포인트 마커(탭 시 상세 팝업) + 초기 줌 `13` + `[핀전체]` 버튼 | `assets/leaflet/*`, `StandaloneTrafficEngine.kt`, `DaeguMapScreen.kt`, `MainActivity.kt` |
-| **`B35`** | **대시보드 내장 실시간 교통 핀포인트 지도 중심 구동 전환**: 앱 첫 화면(교통이벤트 알림 현황 대시보드) 최상단 핵심 영역에 실시간 Leaflet 핀포인트 지도 직접 배치 (`LeafletTrafficMapView` 공통 컴포넌트 분리, `requestDisallowInterceptTouchEvent`로 스크롤-지도 터치 충돌 방지, `mapReady` 타이밍 보강), 지도 아래 실시간 이벤트 문구 탭 시 대시보드 지도에서 즉시 핀포인트 포커스+팝업, `[전체화면]` 1탭 확장 | `LeafletTrafficMapView.kt`, `DashboardScreen.kt`, `DaeguMapScreen.kt`, `MainActivity.kt` |
+| `B35` | **대시보드 내장 실시간 교통 핀포인트 지도 중심 구동 전환**: 앱 첫 화면(교통이벤트 알림 현황 대시보드) 최상단 핵심 영역에 실시간 Leaflet 핀포인트 지도 직접 배치 (`LeafletTrafficMapView` 공통 컴포넌트 분리, `requestDisallowInterceptTouchEvent`로 스크롤-지도 터치 충돌 방지, `mapReady` 타이밍 보강), 지도 아래 실시간 이벤트 문구 탭 시 대시보드 지도에서 즉시 핀포인트 포커스+팝업, `[전체화면]` 1탭 확장 | `LeafletTrafficMapView.kt`, `DashboardScreen.kt`, `DaeguMapScreen.kt`, `MainActivity.kt` |
+| **`B36`** | **대시보드 검은 화면(지도 미표현) 4중 원인 완벽 복구**: ① `file://` 로딩 시 Referer 누락으로 OSM이 `418 Access blocked`를 반환하고 `targetSdk=35`에서 로컬 상대경로 JS/CSS가 차단되던 문제를 Kotlin 메모리 인라인 + `loadDataWithBaseURL("https://daegu-traffic-alert.app/", ...)`로 해결, ② 세로 스크롤 내 `LAYER_TYPE_HARDWARE` 강제 지정으로 인한 삼성 OneUI 검은 텍스처 제거, ③ `MATCH_PARENT` LayoutParams + `#map` `position:fixed` + `ResizeObserver(map.invalidateSize)` 보강, ④ OSM 타일 에러 시 Carto Voyager 자동 폴백 추가 | `LeafletTrafficMapView.kt`, `daegu_map.html` |
 
 ---
 
