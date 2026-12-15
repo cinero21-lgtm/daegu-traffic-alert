@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.daegu.trafficalert.data.ActiveNavigationSession
 import com.daegu.trafficalert.data.CachedAlertEntity
+import com.daegu.trafficalert.data.LiveItsIncident
 import com.daegu.trafficalert.data.ProfileSyncRepository
 import com.daegu.trafficalert.data.StandaloneTrafficEngine
 import com.daegu.trafficalert.data.TrafficDatabase
@@ -60,6 +61,9 @@ class MainActivity : ComponentActivity() {
             notificationDeniedState = !granted
         }
 
+    private val requestLocationLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ -> }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Android 15(targetSdk 35)는 edge-to-edge 강제 → 상태바/제스처바/노치 인셋을 직접 반영해야 메뉴가 화면 밖으로 밀리지 않음
@@ -90,30 +94,49 @@ class MainActivity : ComponentActivity() {
                 var splashDone by rememberSaveable { mutableStateOf(false) }
                 var screen by remember { mutableStateOf<AppScreen>(AppScreen.Dashboard) }
                 var activeNav by remember { mutableStateOf<ActiveNavigationSession?>(null) }
+                var nearbyPinpoints by remember { mutableStateOf<List<LiveItsIncident>>(emptyList()) }
                 var navBusy by remember { mutableStateOf(false) }
                 var navError by remember { mutableStateOf<String?>(null) }
 
                 LaunchedEffect(Unit) {
+                    askLocationPermissionIfNeeded()
                     runCatching {
                         prefs.purgeLegacyAlertCacheIfNeeded(alertDao)
                         syncRepo.refreshDashboard("p_am_beomeo_buk")
                     }
                 }
 
-                // 앱 실행 중 반경 3km 실시간 대구 도로상황을 30초마다 수신해 신규 이벤트 즉시 알림
+                // 앱 실행 중 반경 3km 실시간 대구 도로상황을 30초마다 수신해 핀포인트 갱신 + 신규 이벤트 즉시 알림
                 LaunchedEffect(nearbyEnabled, nearbyRadiusKm, itsKey) {
                     if (!nearbyEnabled) return@LaunchedEffect
                     while (true) {
                         runCatching {
-                            val gps = readLastKnownGps() ?: (35.8590 to 128.6260)
-                            StandaloneTrafficEngine.evaluateNearbyRadius(
-                                context = this@MainActivity,
-                                userLat = gps.first,
-                                userLng = gps.second,
-                                radiusKm = nearbyRadiusKm.toDouble(),
-                                itsApiKey = itsKey,
-                                fireAlertIfNeeded = true,
-                            )
+                            val gps = readLastKnownGps()
+                            if (gps != null) {
+                                val matches = StandaloneTrafficEngine.evaluateNearbyRadius(
+                                    context = this@MainActivity,
+                                    userLat = gps.first,
+                                    userLng = gps.second,
+                                    radiusKm = nearbyRadiusKm.toDouble(),
+                                    itsApiKey = itsKey,
+                                    fireAlertIfNeeded = true,
+                                )
+                                nearbyPinpoints = matches.map { m ->
+                                    LiveItsIncident(
+                                        title = m.event.title,
+                                        category = m.event.category,
+                                        locationText = m.event.locationText,
+                                        lat = m.event.lat,
+                                        lng = m.event.lng,
+                                        isFullControl = m.event.isFullControl,
+                                        sourceName = m.event.sourceName,
+                                        timeRange = m.event.timeRange,
+                                        severity = m.event.severity,
+                                    )
+                                }
+                            } else {
+                                prefs.saveNearbySummary("GPS 위치 수신 대기 중 — 위치 권한을 허용해 주세요", 0)
+                            }
                         }
                         delay(30_000)
                     }
@@ -219,6 +242,7 @@ class MainActivity : ComponentActivity() {
                         snapshot = snapshot,
                         activeNav = activeNav,
                         recentAlerts = alerts,
+                        nearbyPinpoints = nearbyPinpoints,
                         googleMapsKey = googleKey,
                         nearbyEnabled = nearbyEnabled,
                         nearbyRadiusKm = nearbyRadiusKm,
@@ -233,7 +257,7 @@ class MainActivity : ComponentActivity() {
                         onScanNearby = { lat, lng, bearing, speed ->
                             scope.launch {
                                 runCatching {
-                                    StandaloneTrafficEngine.evaluateNearbyRadius(
+                                    val matches = StandaloneTrafficEngine.evaluateNearbyRadius(
                                         context = this@MainActivity,
                                         userLat = lat,
                                         userLng = lng,
@@ -243,6 +267,19 @@ class MainActivity : ComponentActivity() {
                                         itsApiKey = itsKey,
                                         fireAlertIfNeeded = true,
                                     )
+                                    nearbyPinpoints = matches.map { m ->
+                                        LiveItsIncident(
+                                            title = m.event.title,
+                                            category = m.event.category,
+                                            locationText = m.event.locationText,
+                                            lat = m.event.lat,
+                                            lng = m.event.lng,
+                                            isFullControl = m.event.isFullControl,
+                                            sourceName = m.event.sourceName,
+                                            timeRange = m.event.timeRange,
+                                            severity = m.event.severity,
+                                        )
+                                    }
                                 }
                             }
                         },
@@ -319,6 +356,19 @@ class MainActivity : ComponentActivity() {
     private fun askNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             requestNotificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun askLocationPermissionIfNeeded() {
+        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!fine && !coarse) {
+            requestLocationLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                )
+            )
         }
     }
 

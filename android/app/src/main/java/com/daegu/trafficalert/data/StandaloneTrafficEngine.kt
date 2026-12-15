@@ -253,6 +253,7 @@ object StandaloneTrafficEngine {
         }
 
         val (portalLinks, portalIncidents, _) = fetchDaeguPortalLive()
+        val wfsCongested = fetchDaeguWfsCongestedLinks()
         val (itsLinks, itsIncidents, _) = if (itsApiKey.isNotBlank()) {
             fetchItsLive(itsApiKey)
         } else {
@@ -263,7 +264,7 @@ object StandaloneTrafficEngine {
         val isLateNight = currentHour >= 23 || currentHour < 6
 
         val candidates = buildList<NearbyEventInput> {
-            (portalIncidents + itsIncidents).forEachIndexed { idx, inc ->
+            (portalIncidents + itsIncidents + wfsCongested).forEachIndexed { idx, inc ->
                 val lat = inc.lat ?: resolveDaeguPinpoint(inc.locationText)?.first ?: return@forEachIndexed
                 val lng = inc.lng ?: resolveDaeguPinpoint(inc.locationText)?.second ?: return@forEachIndexed
                 add(
@@ -437,15 +438,16 @@ object StandaloneTrafficEngine {
             }
         }
 
-        // 2순위: 대구광역시 교통종합정보 포털(car.daegu.go.kr 무인증 실데이터) + ITS 백업 수집
+        // 2순위: 대구광역시 교통종합정보 포털(무인증 돌발+레이더+실측 WFS 정체링크) + ITS 백업 수집
         val (portalLinks, portalIncidents, portalOk) = fetchDaeguPortalLive()
+        val wfsCongestedPinpoints = fetchDaeguWfsCongestedLinks()
         val (itsLinks, itsIncidents, itsOk) = if (itsApiKey.isNotBlank()) {
             fetchItsLive(itsApiKey)
         } else {
             Triple(emptyList(), emptyList(), false)
         }
         val incidents = (portalIncidents + itsIncidents).distinctBy { "${it.locationText}_${it.title}" }
-        val apiOk = portalOk || itsOk
+        val apiOk = portalOk || itsOk || wfsCongestedPinpoints.isNotEmpty()
 
         val osrmRes = queryOsrmRoute(originHub, destHub)
         val realBaseMin = osrmRes?.durationMin ?: max(8, ((distKm / 32.0) * 60.0).roundToInt())
@@ -510,7 +512,7 @@ object StandaloneTrafficEngine {
                 }
             }
         }
-        val allVerifiedEvents = (incidents + verifiedDelayPinpoints)
+        val allVerifiedEvents = (incidents + wfsCongestedPinpoints + verifiedDelayPinpoints)
             .distinctBy { "${it.locationText}_${it.category}" }
 
         val corridorIncidents = allVerifiedEvents.filter { inc ->
@@ -714,7 +716,85 @@ object StandaloneTrafficEngine {
             ok = true
         }
 
+        // 대구교통센터 실시간 레이더·CCTV 자동 감지 돌발 (정지차량·사고·보행자 등 실측 좌표+시각 포함)
+        runCatching {
+            val json = httpPostPortalJson("https://car.daegu.go.kr/map/ajax/getCenterOutbrk/")
+            val arr = json.optJSONArray("result") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val it = arr.optJSONObject(i) ?: continue
+                val evNm = it.optString("eventNm", "돌발").ifBlank { "돌발" }
+                val facNm = it.optString("facNm", "")
+                val addr = it.optString("address", "").ifBlank { facNm.ifBlank { "대구 구간" } }
+                val lng = it.optDouble("coordX", Double.NaN).takeIf { !it.isNaN() }
+                val lat = it.optDouble("coordY", Double.NaN).takeIf { !it.isNaN() }
+                val uptHm = it.optString("uptDate", "").takeLast(8).take(5)
+                val full = evNm.contains("통제") || evNm.contains("사고")
+                incidents.add(
+                    LiveItsIncident(
+                        title = "[$evNm] $addr${if (facNm.isNotBlank()) " ($facNm)" else ""}",
+                        category = evNm,
+                        locationText = addr,
+                        lat = lat,
+                        lng = lng,
+                        isFullControl = full,
+                        sourceName = "대구레이더",
+                        timeRange = uptHm,
+                        severity = "실시간",
+                    )
+                )
+            }
+            if (arr.length() > 0) ok = true
+        }
+
         return Triple(links, incidents, ok)
+    }
+
+    /**
+     * 지도 위 빨강/노랑/초록 도로와 100% 동일한 원본 GeoServer WFS(atms3:moct_link)에서
+     * 현재 정체(link_info_cd='03') 상태인 대구 도로 링크의 정확한 GPS 좌표와 실측 속도를 수집한다.
+     */
+    private fun fetchDaeguWfsCongestedLinks(): List<LiveItsIncident> {
+        return runCatching {
+            val url = "https://car.daegu.go.kr:8443/geoserver/atms3/ows" +
+                "?service=WFS&version=1.0.0&request=GetFeature&typeName=atms3:moct_link" +
+                "&maxFeatures=60&srsName=EPSG:4326&outputFormat=application/json" +
+                "&cql_filter=link_info_cd%3D'03'%20AND%20link_speed%3E0"
+            val json = httpGetJson(url)
+            val feats = json.optJSONArray("features") ?: return emptyList()
+            val out = mutableListOf<LiveItsIncident>()
+            val seenRoads = mutableSetOf<String>()
+            val nowHm = currentHm()
+            for (i in 0 until feats.length()) {
+                val f = feats.optJSONObject(i) ?: continue
+                val props = f.optJSONObject("properties") ?: continue
+                val road = props.optString("road_name", "").ifBlank { props.optString("link_nm", "") }.trim()
+                if (road.isBlank() || !seenRoads.add(road)) continue
+                val spd = props.optDouble("link_speed", 0.0)
+                if (spd <= 0.0 || spd > 22.0) continue
+                val coords = f.optJSONObject("geometry")
+                    ?.optJSONArray("coordinates")
+                    ?.optJSONArray(0)
+                    ?.optJSONArray(0) ?: continue
+                val lng = coords.optDouble(0, Double.NaN)
+                val lat = coords.optDouble(1, Double.NaN)
+                if (lat.isNaN() || lng.isNaN()) continue
+                val isSurge = spd <= 10.0
+                out.add(
+                    LiveItsIncident(
+                        title = "$road 실측 ${spd.roundToInt()}km/h ${if (isSurge) "교통량 급증" else "정체"}",
+                        category = if (isSurge) "교통량 급증" else "정체",
+                        locationText = road,
+                        lat = lat,
+                        lng = lng,
+                        isFullControl = false,
+                        sourceName = "대구실측",
+                        timeRange = nowHm,
+                        severity = "${spd.roundToInt()}km/h",
+                    )
+                )
+            }
+            out
+        }.getOrDefault(emptyList())
     }
 
     private data class OsrmRouteResult(

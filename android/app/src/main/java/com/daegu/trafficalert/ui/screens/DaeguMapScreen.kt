@@ -34,8 +34,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -56,11 +59,14 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.daegu.trafficalert.data.ActiveNavigationSession
 import com.daegu.trafficalert.data.CachedAlertEntity
+import com.daegu.trafficalert.data.LiveItsIncident
 import com.daegu.trafficalert.domain.DaeguRoutePresets
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
@@ -135,6 +141,7 @@ fun DaeguMapScreen(
     snapshot: RouteDashboardSnapshot?,
     activeNav: ActiveNavigationSession?,
     recentAlerts: List<CachedAlertEntity>,
+    nearbyPinpoints: List<LiveItsIncident> = emptyList(),
     googleMapsKey: String = "",
     nearbyEnabled: Boolean = true,
     nearbyRadiusKm: Int = 3,
@@ -156,6 +163,7 @@ fun DaeguMapScreen(
     var fitRouteSeq by remember { mutableIntStateOf(0) }
     var showTrafficLayer by remember { mutableStateOf(true) }
     var mapTheme by remember { mutableStateOf("DARK") }
+    var showHistoryLog by remember { mutableStateOf(false) }
     var cardPaused by remember { mutableStateOf(false) }
     var mapDiagnostic by remember(googleMapsKey, showTrafficLayer) {
         mutableStateOf(
@@ -266,7 +274,34 @@ fun DaeguMapScreen(
         else preset.routeBWaypoints
     }
 
-    // 우측 상단 플로팅 알람 카드용 이벤트 목록 조합 (최근 30분 이내 실측 이벤트만 표시, 최대 3개)
+    // 모든 실측 교통 이벤트 핀포인트 통합 (경로 이벤트 + 반경 3km/실측 WFS/레이더 이벤트 + 최근 알림)
+    val mergedPinpoints = remember(activeNav?.incidents, nearbyPinpoints, recentAlerts) {
+        val list = mutableListOf<LiveItsIncident>()
+        activeNav?.incidents?.let { list.addAll(it) }
+        list.addAll(nearbyPinpoints)
+        recentAlerts.take(12).forEach { al ->
+            if (al.incidentLat != null && al.incidentLng != null) {
+                list.add(
+                    LiveItsIncident(
+                        title = al.incidentTitle ?: al.messageOneLine,
+                        category = al.alertType,
+                        locationText = al.incidentLocation ?: al.recommendedLeaveAt,
+                        lat = al.incidentLat,
+                        lng = al.incidentLng,
+                        isFullControl = al.grade == "DANGER",
+                        sourceName = "기록",
+                        timeRange = al.evaluatedAt.takeLast(8).take(5),
+                        severity = "",
+                    )
+                )
+            }
+        }
+        list.filter { it.lat != null && it.lng != null }
+            .distinctBy { "${it.locationText}_${it.category}" }
+            .take(30)
+    }
+
+    // 우측 상단 컴팩트 실시간 알림 카드 목록 (한 화면에 최대 4개)
     val refPos = userLatLng ?: DEFAULT_DAEGU
     val freshAlerts = remember(recentAlerts) {
         val nowMs = System.currentTimeMillis()
@@ -276,19 +311,21 @@ fun DaeguMapScreen(
             (nowMs - ts) in 0L..(30L * 60L * 1000L)
         }
     }
-    val eventCards = remember(activeNav?.incidents, freshAlerts, snapshot?.summaryOneLine, snapshot?.grade, dismissedCardIds, refPos) {
+    val eventCards = remember(mergedPinpoints, freshAlerts, snapshot?.summaryOneLine, snapshot?.grade, dismissedCardIds, refPos) {
         val list = mutableListOf<MapEventCardItem>()
-        freshAlerts.take(3).forEach { al ->
+        freshAlerts.take(4).forEach { al ->
             val g = TrafficGrade.fromRaw(al.grade)
             val color = when {
-                al.alertType.contains("CONGESTION") || g == TrafficGrade.WARNING -> Color(0xFFFF8C00)
+                al.alertType.contains("CONGESTION") || al.alertType.contains("SURGE") || g == TrafficGrade.WARNING -> Color(0xFFFF8C00)
                 g == TrafficGrade.DANGER -> Color(0xFFE10600)
                 else -> Color(0xFFF5B800)
             }
             val badge = when {
-                al.alertType.contains("CONGESTION") -> "급정체"
+                al.alertType.contains("SURGE") -> "급증"
+                al.alertType.contains("CONGESTION") || al.alertType.contains("DELAY") -> "정체"
+                al.alertType.contains("CONSTRUCTION") -> "공사"
                 g == TrafficGrade.DANGER -> "사고·통제"
-                else -> "공사·통제"
+                else -> "돌발"
             }
             list.add(
                 MapEventCardItem(
@@ -304,29 +341,31 @@ fun DaeguMapScreen(
                 )
             )
         }
-        activeNav?.incidents?.forEachIndexed { idx, inc ->
+        mergedPinpoints.forEachIndexed { idx, inc ->
             val cat = inc.category.uppercase()
-            val isAcc = cat == "ACCIDENT" || inc.title.contains("사고")
-            val isSurge = cat == "CONGESTION" || cat == "TRAFFIC_SURGE"
+            val isAcc = cat.contains("ACCIDENT") || inc.category.contains("사고") || inc.category.contains("통제") || inc.category.contains("정지")
+            val isSurge = cat.contains("CONGESTION") || cat.contains("SURGE") || inc.category.contains("정체") || inc.category.contains("급증")
             val color = when {
                 isAcc -> Color(0xFFE10600)
                 isSurge -> Color(0xFFFF8C00)
                 else -> Color(0xFFF5B800)
             }
             val badge = when {
-                isAcc -> "사고"
-                isSurge -> "급정체"
-                else -> "공사·통제"
+                inc.category.contains("정지") -> "정지차량"
+                isAcc -> "사고·통제"
+                inc.category.contains("급증") -> "급증"
+                isSurge -> "정체"
+                else -> "공사"
             }
             val sourceTag = buildString {
-                append(inc.sourceName.ifBlank { "대구교통센터" })
+                append(inc.sourceName.ifBlank { "대구실측" })
                 if (inc.timeRange.isNotBlank()) append(" ${inc.timeRange}")
             }
             list.add(
                 MapEventCardItem(
-                    id = "inc_${idx}_${inc.locationText}",
-                    badge = "$badge · ${inc.severity.ifBlank { "실측" }}",
-                    title = inc.locationText.ifBlank { "대구 구간 이벤트" },
+                    id = "inc_${idx}_${inc.locationText}_${inc.category}",
+                    badge = badge,
+                    title = inc.locationText.ifBlank { "대구 구간" },
                     message = "[$sourceTag] ${inc.title}",
                     accentColor = color,
                     distanceKm = mapDistanceKm(refPos, inc.lat, inc.lng),
@@ -340,7 +379,7 @@ fun DaeguMapScreen(
             list.add(
                 MapEventCardItem(
                     id = "snap_${snapshot.updatedAtLabel}",
-                    badge = "급정체",
+                    badge = "정체",
                     title = "${snapshot.routeAEstimatedMin}분 예상 (+${snapshot.deltaMin}분)",
                     message = snapshot.summaryOneLine,
                     accentColor = if (snapshot.grade == TrafficGrade.DANGER) Color(0xFFE10600) else Color(0xFFFF8C00),
@@ -351,7 +390,10 @@ fun DaeguMapScreen(
                 )
             )
         }
-        list.filterNot { dismissedCardIds.contains(it.id) }.take(3)
+        list.distinctBy { "${it.title}_${it.badge}" }
+            .filterNot { dismissedCardIds.contains(it.id) }
+            .sortedBy { it.distanceKm ?: 99.0 }
+            .take(4)
     }
 
     // 가장 오래된 카드 8초 후 자동 닫힘 (카드 터치 중에는 타이머 일시 정지)
@@ -363,7 +405,7 @@ fun DaeguMapScreen(
     }
 
     // WebView 지도에 경로·위치·이벤트·실시간 교통 레이어·반경 레이더 원 동기화
-    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, userBearingDeg, selectedRoute, routeAPoints, routeBPoints, activeNav?.incidents, autoFollow, focusedLatLng, viewMode, pointerStyle, fitRouteSeq, showTrafficLayer, mapTheme, nearbyEnabled, nearbyRadiusKm) {
+    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, userBearingDeg, selectedRoute, routeAPoints, routeBPoints, mergedPinpoints, autoFollow, focusedLatLng, viewMode, pointerStyle, fitRouteSeq, showTrafficLayer, mapTheme, nearbyEnabled, nearbyRadiusKm) {
         val wv = webViewRef ?: return@LaunchedEffect
         val activePts = if (selectedRoute == "ALT_B") routeBPoints else routeAPoints
         val u = userLatLng ?: activePts.firstOrNull() ?: DEFAULT_DAEGU
@@ -394,7 +436,7 @@ fun DaeguMapScreen(
                 put("focusLng", focusedLatLng?.lng)
             }
             put("incidents", JSONArray().apply {
-                activeNav?.incidents?.forEach { inc ->
+                mergedPinpoints.forEach { inc ->
                     if (inc.lat != null && inc.lng != null) {
                         put(JSONObject().apply {
                             put("lat", inc.lat)
@@ -407,20 +449,6 @@ fun DaeguMapScreen(
                             put("timeRange", inc.timeRange)
                         })
                     }
-                }
-                val sLat = snapshot?.incidentLat
-                val sLng = snapshot?.incidentLng
-                if (sLat != null && sLng != null) {
-                    put(JSONObject().apply {
-                        put("lat", sLat)
-                        put("lng", sLng)
-                        put("title", snapshot.incidentLocation ?: snapshot.incidentTitle ?: "돌발")
-                        put("detail", snapshot.incidentTitle ?: "")
-                        put("category", "돌발")
-                        put("severity", "")
-                        put("sourceName", "대구교통센터")
-                        put("timeRange", snapshot.updatedAtLabel)
-                    })
                 }
             })
         }
@@ -539,7 +567,18 @@ fun DaeguMapScreen(
                     modifier = Modifier
                         .border(1.dp, T800Colors.BorderMetal, RectangleShape)
                         .clickable { onBack() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                )
+                Text(
+                    text = if (showHistoryLog) "기록 닫기" else "기록(${recentAlerts.size + mergedPinpoints.size})",
+                    color = if (showHistoryLog) T800Colors.BgPrimary else T800Colors.HudAmber,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .background(if (showHistoryLog) T800Colors.HudAmber else T800Colors.BgPrimary)
+                        .border(1.dp, T800Colors.HudAmber, RectangleShape)
+                        .clickable { showHistoryLog = !showHistoryLog }
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -564,37 +603,150 @@ fun DaeguMapScreen(
             )
         }
 
-        // 3) 우측 상단: 메뉴 카드 박스 없이 깔끔한 실시간 알림 문구만 표시 (탭 시 해당 지점 포커스)
+        // 3) 우측 상단: 크기를 줄인 컴팩트 실시간 알림 미니 카드 (한 화면 최대 4개, 탭 시 핀포인트 이동)
         if (eventCards.isNotEmpty()) {
             Column(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 12.dp, end = 12.dp)
-                    .widthIn(max = 220.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(top = 10.dp, end = 10.dp)
+                    .widthIn(max = 192.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 eventCards.forEach { card ->
                     val distText = card.distanceKm?.let { " ${it}km" } ?: ""
-                    Text(
-                        text = "[${card.badge}$distText] ${card.message}",
-                        color = card.accentColor.copy(alpha = cardBorderAlpha),
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.Bold,
-                            shadow = Shadow(
-                                color = Color(0xFF000000),
-                                offset = Offset(1.5f, 1.5f),
-                                blurRadius = 4f,
-                            ),
-                        ),
-                        modifier = Modifier.clickable {
-                            if (card.lat != null && card.lng != null) {
-                                autoFollow = false
-                                focusedLatLng = WaypointLatLng(card.lat, card.lng)
-                            } else {
-                                dismissedCardIds = dismissedCardIds + card.id
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xD90B0E14))
+                            .border(1.dp, card.accentColor.copy(alpha = cardBorderAlpha), RectangleShape)
+                            .clickable {
+                                if (card.lat != null && card.lng != null) {
+                                    autoFollow = false
+                                    focusedLatLng = WaypointLatLng(card.lat, card.lng)
+                                }
                             }
-                        },
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${card.badge}$distText · ${card.occurredLabel}",
+                                color = card.accentColor,
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "✕",
+                                color = T800Colors.TextMuted,
+                                fontSize = 10.sp,
+                                modifier = Modifier.clickable { dismissedCardIds = dismissedCardIds + card.id },
+                            )
+                        }
+                        Text(
+                            text = card.message,
+                            color = T800Colors.TextPrimary,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3.5) 실시간 현황 기록 패널 ([기록] 버튼 탭 시 최근 알림·감지 이력을 한눈에 확인하고 탭으로 핀포인트 이동)
+        if (showHistoryLog) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 10.dp, end = 10.dp, bottom = 108.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = 210.dp)
+                    .background(Color(0xF00B0E14))
+                    .border(1.dp, T800Colors.HudAmber, RectangleShape)
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "실시간 교통 현황 기록 (핀포인트 ${mergedPinpoints.size}건 · 알림 ${recentAlerts.size}건)",
+                        color = T800Colors.HudAmber,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
                     )
+                    Text(
+                        text = "닫기 ✕",
+                        color = T800Colors.TextMuted,
+                        fontSize = 11.sp,
+                        modifier = Modifier.clickable { showHistoryLog = false },
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (recentAlerts.isEmpty() && mergedPinpoints.isEmpty()) {
+                        Text(
+                            text = "현재 기록된 교통 이벤트가 없습니다. (소통 원활)",
+                            color = T800Colors.TextMuted,
+                            fontSize = 11.sp,
+                        )
+                    } else {
+                        recentAlerts.take(12).forEach { al ->
+                            val dKm = mapDistanceKm(refPos, al.incidentLat, al.incidentLng)?.let { " · ${it}km" } ?: ""
+                            Text(
+                                text = "[${al.evaluatedAt.takeLast(8).take(5)}$dKm] ${al.messageOneLine}",
+                                color = T800Colors.TextPrimary,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF121822))
+                                    .clickable {
+                                        if (al.incidentLat != null && al.incidentLng != null) {
+                                            autoFollow = false
+                                            focusedLatLng = WaypointLatLng(al.incidentLat, al.incidentLng)
+                                            showHistoryLog = false
+                                        }
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                        }
+                        mergedPinpoints.take(12).forEach { inc ->
+                            val dKm = mapDistanceKm(refPos, inc.lat, inc.lng)?.let { " · ${it}km" } ?: ""
+                            Text(
+                                text = "[${inc.category} · ${inc.sourceName} ${inc.timeRange}$dKm] ${inc.title}",
+                                color = Color(0xFFDCE4EF),
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF10151E))
+                                    .clickable {
+                                        if (inc.lat != null && inc.lng != null) {
+                                            autoFollow = false
+                                            focusedLatLng = WaypointLatLng(inc.lat, inc.lng)
+                                            showHistoryLog = false
+                                        }
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
