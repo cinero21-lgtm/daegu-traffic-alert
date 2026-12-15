@@ -122,6 +122,19 @@ object StandaloneTrafficEngine {
         "서대구" to (35.8814 to 128.5401),
         "안심" to (35.8750 to 128.7200),
         "혁신도시" to (35.8825 to 128.7280),
+        "원대" to (35.8872 to 128.5795),
+        "학정" to (35.9455 to 128.5630),
+        "팔거" to (35.9360 to 128.5565),
+        "만촌" to (35.8625 to 128.6460),
+        "효목" to (35.8765 to 128.6435),
+        "태전" to (35.9235 to 128.5485),
+        "죽전" to (35.8575 to 128.5365),
+        "용산" to (35.8550 to 128.5250),
+        "이천" to (35.8558 to 128.5982),
+        "동덕" to (35.8693 to 128.6040),
+        "호국" to (35.9320 to 128.5620),
+        "시지" to (35.8405 to 128.7030),
+        "율하" to (35.8665 to 128.6935),
     )
 
     private fun resolveDaeguPinpoint(text: String): Pair<Double, Double>? {
@@ -236,14 +249,28 @@ object StandaloneTrafficEngine {
      * (WFS 정체 링크 + 레이더 돌발 + 공식 돌발·공사 + ITS)를 수집해 지도 핀포인트로 반환한다.
      */
     suspend fun fetchDaeguAllLivePinpoints(itsApiKey: String = ""): List<LiveItsIncident> = withContext(Dispatchers.IO) {
-        val (_, portalIncidents, _) = fetchDaeguPortalLive()
+        val (portalLinks, portalIncidents, _) = fetchDaeguPortalLive()
         val wfsCongested = fetchDaeguWfsCongestedLinks()
         val (_, itsIncidents, _) = if (itsApiKey.isNotBlank()) {
             fetchItsLive(itsApiKey)
         } else {
             Triple(emptyList(), emptyList(), false)
         }
-        (portalIncidents + itsIncidents + wfsCongested)
+        val portalDelayPins = portalLinks.filter { it.distKm >= 0.8 && it.speedKmh <= 18.0 }.mapNotNull { link ->
+            val pt = resolveDaeguPinpoint(link.roadName) ?: return@mapNotNull null
+            LiveItsIncident(
+                title = "${link.roadName} (${"%.1f".format(link.distKm)}km · ${link.speedKmh.roundToInt()}km/h 정체)",
+                category = "정체",
+                locationText = link.roadName,
+                lat = pt.first,
+                lng = pt.second,
+                isFullControl = false,
+                sourceName = "대구교통센터",
+                timeRange = currentHm(),
+                severity = "${link.speedKmh.roundToInt()}km/h",
+            )
+        }
+        (portalIncidents + itsIncidents + wfsCongested + portalDelayPins)
             .mapNotNull { inc ->
                 val lat = inc.lat ?: resolveDaeguPinpoint(inc.locationText)?.first ?: return@mapNotNull null
                 val lng = inc.lng ?: resolveDaeguPinpoint(inc.locationText)?.second ?: return@mapNotNull null

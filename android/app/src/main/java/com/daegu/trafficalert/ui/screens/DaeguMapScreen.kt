@@ -499,7 +499,7 @@ fun DaeguMapScreen(
             )
             val diagColor = when {
                 !hasLocationPermission -> T800Colors.HudDanger
-                activeMapEngine == "LEAFLET_DAEGU" -> T800Colors.HudCyan
+                activeMapEngine == "NATIVE_COMPOSE_GIS" || activeMapEngine == "LEAFLET_DAEGU" -> T800Colors.HudCyan
                 else -> T800Colors.HudAmber
             }
             val diagText = if (!hasLocationPermission) {
