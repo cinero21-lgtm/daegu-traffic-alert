@@ -232,6 +232,28 @@ object StandaloneTrafficEngine {
     }
 
     /**
+     * 경로 설정·GPS 유무·3km 범위와 무관하게 대구 전역의 실측 교통 이벤트
+     * (WFS 정체 링크 + 레이더 돌발 + 공식 돌발·공사 + ITS)를 수집해 지도 핀포인트로 반환한다.
+     */
+    suspend fun fetchDaeguAllLivePinpoints(itsApiKey: String = ""): List<LiveItsIncident> = withContext(Dispatchers.IO) {
+        val (_, portalIncidents, _) = fetchDaeguPortalLive()
+        val wfsCongested = fetchDaeguWfsCongestedLinks()
+        val (_, itsIncidents, _) = if (itsApiKey.isNotBlank()) {
+            fetchItsLive(itsApiKey)
+        } else {
+            Triple(emptyList(), emptyList(), false)
+        }
+        (portalIncidents + itsIncidents + wfsCongested)
+            .mapNotNull { inc ->
+                val lat = inc.lat ?: resolveDaeguPinpoint(inc.locationText)?.first ?: return@mapNotNull null
+                val lng = inc.lng ?: resolveDaeguPinpoint(inc.locationText)?.second ?: return@mapNotNull null
+                inc.copy(lat = lat, lng = lng)
+            }
+            .distinctBy { "${it.locationText}_${it.category}" }
+            .take(35)
+    }
+
+    /**
      * 내 현재 GPS 위치 기준 대구 반경 N km(기본 3km) 이내 실측 도로상황(사고·통제·공사·정체·급증)을
      * 평가하고, 신규 감지 지점에 대해 출처·거리·시각을 포함한 상태바 알림을 발송한다.
      */

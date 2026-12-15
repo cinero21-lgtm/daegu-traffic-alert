@@ -156,25 +156,23 @@ fun DaeguMapScreen(
     var selectedRoute by remember { mutableStateOf(snapshot?.recommendedRouteType ?: "PRIMARY_A") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var dismissedCardIds by remember { mutableStateOf(setOf<String>()) }
-    var autoFollow by remember { mutableStateOf(true) }
-    var viewMode by remember { mutableStateOf("NAVI") }
+    var autoFollow by remember { mutableStateOf(false) }
+    var viewMode by remember { mutableStateOf("MAP") }
     var pointerStyle by remember { mutableStateOf("ARROW") }
     var focusedLatLng by remember { mutableStateOf<WaypointLatLng?>(null) }
     var fitRouteSeq by remember { mutableIntStateOf(0) }
+    var fitPinsSeq by remember { mutableIntStateOf(0) }
     var showTrafficLayer by remember { mutableStateOf(true) }
-    var mapTheme by remember { mutableStateOf("DARK") }
+    var mapTheme by remember { mutableStateOf("LIGHT") }
     var showHistoryLog by remember { mutableStateOf(false) }
     var cardPaused by remember { mutableStateOf(false) }
-    var mapDiagnostic by remember(googleMapsKey, showTrafficLayer) {
+    var mapDiagnostic by remember(showTrafficLayer) {
         mutableStateOf(
-            when {
-                googleMapsKey.isNotBlank() -> "Google Maps + TrafficLayer 로딩 중..."
-                showTrafficLayer -> "대구교통센터 실시간 도로 소통 레이어(60초 갱신) 활성"
-                else -> "인앱 기본 도로 지도 (하단 [교통]으로 소통 색상 켜기)"
-            }
+            if (showTrafficLayer) "Leaflet 대구 실시간 교통지도(원활·서행·정체) 활성"
+            else "Leaflet 대구 기본 한글 지도 활성"
         )
     }
-    var activeMapEngine by remember { mutableStateOf(if (googleMapsKey.isBlank()) "DAEGU_WMS" else "LOADING") }
+    var activeMapEngine by remember { mutableStateOf("LEAFLET_DAEGU") }
 
     var hasLocationPermission by remember {
         mutableStateOf(
@@ -404,8 +402,8 @@ fun DaeguMapScreen(
         dismissedCardIds = dismissedCardIds + headCardId
     }
 
-    // WebView 지도에 경로·위치·이벤트·실시간 교통 레이어·반경 레이더 원 동기화
-    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, userBearingDeg, selectedRoute, routeAPoints, routeBPoints, mergedPinpoints, autoFollow, focusedLatLng, viewMode, pointerStyle, fitRouteSeq, showTrafficLayer, mapTheme, nearbyEnabled, nearbyRadiusKm) {
+    // WebView(Leaflet) 지도에 경로·위치·이벤트·실시간 교통 레이어·반경 레이더 원 동기화
+    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, userBearingDeg, selectedRoute, routeAPoints, routeBPoints, mergedPinpoints, autoFollow, focusedLatLng, viewMode, pointerStyle, fitRouteSeq, fitPinsSeq, showTrafficLayer, mapTheme, nearbyEnabled, nearbyRadiusKm) {
         val wv = webViewRef ?: return@LaunchedEffect
         val activePts = if (selectedRoute == "ALT_B") routeBPoints else routeAPoints
         val u = userLatLng ?: activePts.firstOrNull() ?: DEFAULT_DAEGU
@@ -427,6 +425,7 @@ fun DaeguMapScreen(
             put("viewMode", viewMode)
             put("pointerStyle", pointerStyle)
             put("fitSeq", fitRouteSeq)
+            put("fitPinsSeq", fitPinsSeq)
             put("showTraffic", showTrafficLayer)
             put("mapTheme", mapTheme)
             put("nearbyEnabled", nearbyEnabled)
@@ -463,14 +462,12 @@ fun DaeguMapScreen(
         label = "cardAlpha",
     )
 
-    val mapHtml = remember(googleMapsKey) { buildDrivingMapHtml(googleMapsKey) }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(T800Colors.BgPrimary),
     ) {
-        // 1) 앱 내부 실시간 교통지도 (대구교통센터 공식 GeoServer WMS atms3:moct_link 5-레이어)
+        // 1) 앱 내장 Leaflet 1.9.4 + 대구교통센터 공식 WMS(atms3:moct_link) + 인터랙티브 핀포인트 지도
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
@@ -479,22 +476,21 @@ fun DaeguMapScreen(
                     setLayerType(View.LAYER_TYPE_HARDWARE, null)
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.allowFileAccess = true
                     settings.setGeolocationEnabled(true)
                     settings.loadsImagesAutomatically = true
                     settings.setSupportZoom(true)
                     settings.builtInZoomControls = false
                     settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                    settings.userAgentString =
+                        "Mozilla/5.0 (Linux; Android 14; SM-S918N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
                     addJavascriptInterface(
                         AndroidMapJsBridge(
                             onDrag = { autoFollow = false },
                             onDiagnostic = { msg -> mapDiagnostic = msg },
                             onEngineReady = { eng ->
                                 activeMapEngine = eng
-                                mapDiagnostic = when (eng) {
-                                    "GOOGLE" -> "Google Maps + TrafficLayer 정상 구동 중"
-                                    "DAEGU_WMS" -> "대구교통센터 실시간 교통지도(원활·서행·정체) 구동 중"
-                                    else -> "인앱 실시간 교통지도 구동 중"
-                                }
+                                mapDiagnostic = "Leaflet 대구 교통지도 · 핀포인트 탭 시 상세 팝업"
                             },
                         ),
                         "AndroidMapBridge",
@@ -506,32 +502,13 @@ fun DaeguMapScreen(
                         ) {
                             callback?.invoke(origin, hasLocationPermission, false)
                         }
-
-                        override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
-                            val msg = cm?.message().orEmpty()
-                            if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR && msg.isNotBlank()) {
-                                if (msg.contains("RefererNotAllowedMapError")) {
-                                    mapDiagnostic = "Google Maps 도메인 제한 — 대구 실시간 교통지도로 자동 전환"
-                                } else if (msg.contains("InvalidKeyMapError")) {
-                                    mapDiagnostic = "Google Maps 키 오류 — 대구 실시간 교통지도로 자동 전환"
-                                }
-                            }
-                            return super.onConsoleMessage(cm)
-                        }
                     }
                     webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, url: String?) {
                             webViewRef = view
                         }
                     }
-                    tag = googleMapsKey
-                    loadDataWithBaseURL("https://car.daegu.go.kr/", mapHtml, "text/html", "UTF-8", null)
-                }
-            },
-            update = { wv ->
-                if ((wv.tag as? String) != googleMapsKey) {
-                    wv.tag = googleMapsKey
-                    wv.loadDataWithBaseURL("https://car.daegu.go.kr/", buildDrivingMapHtml(googleMapsKey), "text/html", "UTF-8", null)
+                    loadUrl("file:///android_asset/leaflet/daegu_map.html")
                 }
             },
         )
@@ -586,9 +563,15 @@ fun DaeguMapScreen(
                 Text("● 서행", color = Color(0xFFFFD600), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 Text("● 정체", color = Color(0xFFFF1744), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
             }
+            Text(
+                text = "핀포인트 ${mergedPinpoints.size}건 표시 중 · 탭하여 상세 확인",
+                color = if (mergedPinpoints.isNotEmpty()) T800Colors.HudAmber else T800Colors.TextMuted,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+            )
             val diagColor = when {
                 !hasLocationPermission -> T800Colors.HudDanger
-                activeMapEngine == "DAEGU_WMS" || activeMapEngine == "GOOGLE" -> T800Colors.HudCyan
+                activeMapEngine == "LEAFLET_DAEGU" -> T800Colors.HudCyan
                 else -> T800Colors.HudAmber
             }
             val diagText = if (!hasLocationPermission) {
@@ -819,10 +802,23 @@ fun DaeguMapScreen(
                             .padding(horizontal = 7.dp, vertical = 3.dp),
                     )
                     Text(
-                        text = "전체경로",
+                        text = "핀전체",
                         color = T800Colors.HudAmber,
                         modifier = Modifier
                             .border(1.dp, T800Colors.HudAmber, RectangleShape)
+                            .clickable {
+                                viewMode = "MAP"
+                                autoFollow = false
+                                focusedLatLng = null
+                                fitPinsSeq += 1
+                            }
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                    Text(
+                        text = "경로",
+                        color = T800Colors.HudCyan,
+                        modifier = Modifier
+                            .border(1.dp, T800Colors.HudCyan, RectangleShape)
                             .clickable {
                                 viewMode = "MAP"
                                 autoFollow = false

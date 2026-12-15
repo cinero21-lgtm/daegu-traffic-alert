@@ -1,7 +1,7 @@
 # HANDOFF — Daegu Traffic Alert (T-800 HUD)
 
 - **갱신 시각:** 2026-12-15
-- **기준 빌드:** Android **`B33`** (`DTA-b33.apk`, GitHub Release `b33`)
+- **기준 빌드:** Android **`B34`** (`DTA-b34.apk`, GitHub Release `b34`)
 - **저장소:** https://github.com/cinero21-lgtm/daegu-traffic-alert (private, default branch: `main`)
 
 ---
@@ -19,7 +19,8 @@
 | `B30` | **내 주변 반경 3km(1/3/5km 선택) 도로상황 레이더 감시 & 알림 완성**: 대구 권역 가드, Haversine 3km 필터, 주행 중 전방 `±60°` 우선 정렬, 이벤트 단위 30분 중복 차단(`NearbyRadiusEvaluator` + JUnit 테스트), 지도 위 실제 축척 반경 원 + 반경 내외 핀포인트 강약 구분, 대시보드 1탭 ON/OFF & `1km/3km/5km` 토글, `CommuteMonitorWorker` 백그라운드 연동 | `NearbyRadiusEvaluator.kt`, `NearbyRadiusEvaluatorTest.kt`, `StandaloneTrafficEngine.kt`, `CommuteMonitorWorker.kt`, `LocalStorage.kt`, `DaeguMapScreen.kt`, `DashboardScreen.kt`, `MainActivity.kt` |
 | `B31` | **T-800 눈동자 레이저 픽셀 정밀 정렬 + 반경 3km 30초 실시간 수신/알림 + 알람 메뉴 카드 제거(문구만 표시)**: 1080×607 각 드로어블(`bg_dashboard_t800`, `card_normal_hud`, `card_danger_eye`)의 실제 붉은 눈동자 픽셀 좌표에 맞춰 레이저·크로스헤어 1:1 정렬, 포그라운드 30초 주기 반경 3km 자동 수신·알림, 지도/대시보드 알람 메뉴 카드 제거 후 문구만 깔끔하게 표시 | `DashboardScreen.kt`, `DaeguMapScreen.kt`, `MainActivity.kt` |
 | `B32` | **알림 일시중지 & 원탭 재개 메뉴 완성**: 대시보드 상단 `⏸ 알림 일시중지` (`지금 중지 / 30분 / 1시간 / 2시간`) 및 `▶ 알림 다시 받기` 1탭 버튼, 지도 하단 `알림중지/알림재개` 즉시 토글, `NotificationPolicy.pausedUntilEpochMs` 영구 저장 및 JUnit 단위 테스트 통과 | `NotificationPolicy.kt`, `NotificationPolicyTest.kt`, `LocalStorage.kt`, `DashboardScreen.kt`, `DaeguMapScreen.kt`, `MainActivity.kt` |
-| **`B33`** | **대구 실측 WFS(`atms3:moct_link`)+레이더 돌발(`getCenterOutbrk/`) 연동 + 한 화면 컴팩트 알림 카드 + 현황 기록 패널 + 지도 핀포인트 시각화**: 지도 색상과 100% 동일한 원본 WFS 실측 정체 링크(실제 GPS+속도)와 실시간 레이더 돌발을 수집해 경로 미설정 상태에서도 지도 핀포인트로 즉시 시각화, 우측 상단 초소형 실시간 알림 카드(최대 4개), 좌측 상단 `기록(N)` 토글로 현황 이력 조회 및 핀포인트 이동 | `StandaloneTrafficEngine.kt`, `DaeguMapScreen.kt`, `MainActivity.kt` |
+| `B33` | **대구 실측 WFS(`atms3:moct_link`)+레이더 돌발(`getCenterOutbrk/`) 연동 + 한 화면 컴팩트 알림 카드 + 현황 기록 패널 + 지도 핀포인트 시각화**: 지도 색상과 100% 동일한 원본 WFS 실측 정체 링크(실제 GPS+속도)와 실시간 레이더 돌발을 수집해 경로 미설정 상태에서도 지도 핀포인트로 즉시 시각화, 우측 상단 초소형 실시간 알림 카드(최대 4개), 좌측 상단 `기록(N)` 토글로 현황 이력 조회 및 핀포인트 이동 | `StandaloneTrafficEngine.kt`, `DaeguMapScreen.kt`, `MainActivity.kt` |
+| **`B34`** | **구글맵 대체 정식 인앱 GIS 엔진(Leaflet 1.9.4 로컬 번들) 전면 교체 + 대구 전역 핀포인트 항시 표시**: 기존 `<canvas>` 제거, `assets/leaflet/daegu_map.html` + 한글 주간 OSM 기본 + 대구 WMS(`atms3:moct_link`) + `fetchDaeguAllLivePinpoints()`로 3km/경로 여부와 무관하게 대구 전역 실측 이벤트 최대 35건 발광 핀포인트 마커(탭 시 상세 팝업) + 초기 줌 `13` + `[핀전체]` 버튼 | `assets/leaflet/*`, `StandaloneTrafficEngine.kt`, `DaeguMapScreen.kt`, `MainActivity.kt` |
 
 ---
 

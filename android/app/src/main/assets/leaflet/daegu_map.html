@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<link rel="stylesheet" href="leaflet.css" />
+<style>
+  html, body, #map { margin: 0; padding: 0; width: 100%; height: 100%; height: 100dvh; background: #0b0e14; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+  .leaflet-control-attribution { font-size: 9px !important; background: rgba(11,14,20,0.72) !important; color: #94a3b8 !important; }
+  .leaflet-control-attribution a { color: #38bdf8 !important; }
+  .leaflet-popup-content-wrapper { background: rgba(11,14,20,0.95) !important; color: #f1f5f9 !important; border: 1px solid #00f5ff !important; border-radius: 4px !important; }
+  .leaflet-popup-tip { background: #00f5ff !important; }
+  .leaflet-popup-content { margin: 8px 10px !important; font-size: 12px !important; line-height: 1.45 !important; }
+
+  .pin-wrap { position: relative; width: 34px; height: 40px; }
+  .pin-pulse { position: absolute; left: 5px; top: 14px; width: 24px; height: 24px; border-radius: 50%; animation: pinPulse 1.3s ease-out infinite; pointer-events: none; }
+  @keyframes pinPulse {
+    0% { transform: scale(0.6); opacity: 0.85; }
+    100% { transform: scale(2.1); opacity: 0; }
+  }
+  .pin-tag {
+    position: absolute; left: 30px; top: 2px; white-space: nowrap;
+    background: rgba(11,14,20,0.90); color: #ffffff;
+    font-size: 10px; font-weight: 700; padding: 2px 5px;
+    border: 1px solid currentColor; border-radius: 2px;
+    pointer-events: none; box-shadow: 0 1px 4px rgba(0,0,0,0.65);
+  }
+  .user-beacon { position: relative; width: 48px; height: 48px; }
+  .user-halo { position: absolute; left: 4px; top: 4px; width: 40px; height: 40px; border-radius: 50%; background: rgba(0,245,255,0.28); animation: userPulse 1.2s ease-in-out infinite; }
+  @keyframes userPulse {
+    0%, 100% { transform: scale(0.75); opacity: 0.9; }
+    50% { transform: scale(1.35); opacity: 0.15; }
+  }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<script src="leaflet.js"></script>
+<script>
+const DEFAULT_CENTER = [35.8714, 128.6014];
+const map = L.map("map", {
+  center: DEFAULT_CENTER,
+  zoom: 13,
+  zoomControl: false,
+  attributionControl: true
+});
+
+const lightBase = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19,
+  attribution: "© OSM · 대구교통센터"
+});
+const darkBase = L.tileLayer("https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png", {
+  maxZoom: 19,
+  attribution: "© Carto · 대구교통센터"
+});
+let currentTheme = "LIGHT";
+lightBase.addTo(map);
+
+// 대구교통센터 공식 실시간 교통소통 WMS 레이어 (초록=원활, 노랑=서행, 빨강=정체)
+let wmsLayer = null;
+function createWmsLayer() {
+  return L.tileLayer.wms("https://car.daegu.go.kr:8443/geoserver/atms3/wms", {
+    layers: "atms3:moct_link",
+    format: "image/png",
+    transparent: true,
+    version: "1.1.1",
+    opacity: 0.88,
+    _t: Math.floor(Date.now() / 60000)
+  });
+}
+wmsLayer = createWmsLayer().addTo(map);
+setInterval(() => {
+  if (wmsLayer && map.hasLayer(wmsLayer)) {
+    wmsLayer.setParams({ _t: Math.floor(Date.now() / 60000) });
+  }
+}, 60000);
+
+let routeCasing = null;
+let routeLine = null;
+let radiusCircle = null;
+let userMarker = null;
+const pinLayerGroup = L.layerGroup().addTo(map);
+let pinMarkersByCoord = [];
+
+let lastFitRouteSeq = 0;
+let lastFitPinsSeq = 0;
+let lastViewMode = "MAP";
+let hasCenteredOnce = false;
+
+map.on("dragstart", () => {
+  window.AndroidMapBridge && window.AndroidMapBridge.onUserDrag && window.AndroidMapBridge.onUserDrag();
+});
+
+function escHtml(s) {
+  return String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+}
+
+function distKm(lat1, lng1, lat2, lng2) {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+}
+
+function buildUserIcon(style, deg) {
+  const r = Math.round(deg || 0);
+  const svg = style === "CAR"
+    ? '<svg width="48" height="48" viewBox="0 0 48 48"><g transform="rotate(' + r + ' 24 24)"><rect x="16" y="11" width="16" height="26" rx="4" fill="#00f5ff" stroke="#ffffff" stroke-width="2"/><polygon points="24,5 29,11 19,11" fill="#ffe66d"/></g></svg>'
+    : '<svg width="48" height="48" viewBox="0 0 48 48"><g transform="rotate(' + r + ' 24 24)"><polygon points="24,6 35,34 24,28 13,34" fill="#00f5ff" stroke="#ffffff" stroke-width="2.5" stroke-linejoin="round"/></g></svg>';
+  return L.divIcon({
+    className: "",
+    iconSize: [48, 48],
+    iconAnchor: [24, 24],
+    html: '<div class="user-beacon"><div class="user-halo"></div>' + svg + '</div>'
+  });
+}
+
+function buildPinIcon(color, badge, shortTitle, inRadius) {
+  const op = inRadius ? 1.0 : 0.72;
+  const pulseHtml = inRadius ? '<div class="pin-pulse" style="background:' + color + ';"></div>' : '';
+  const svg = '<svg width="34" height="40" viewBox="0 0 34 40" style="position:relative;z-index:2;filter:drop-shadow(0 2px 3px rgba(0,0,0,0.7));">'
+    + '<path d="M17 38 C17 38 4 24 4 14 A13 13 0 1 1 30 14 C30 24 17 38 17 38 Z" fill="' + color + '" stroke="#ffffff" stroke-width="2.2"/>'
+    + '<circle cx="17" cy="14" r="5" fill="#ffffff"/>'
+    + '</svg>';
+  return L.divIcon({
+    className: "",
+    iconSize: [34, 40],
+    iconAnchor: [17, 38],
+    popupAnchor: [0, -34],
+    html: '<div class="pin-wrap" style="opacity:' + op + '">' + pulseHtml + svg
+      + '<div class="pin-tag" style="color:' + color + '">[' + escHtml(badge) + '] ' + escHtml(shortTitle) + '</div></div>'
+  });
+}
+
+window.updateDriveState = function(state) {
+  if (!state) return;
+
+  // 1) 배경 지도 테마 (주간 한글 OSM / 야간 다크)
+  const theme = state.mapTheme || "LIGHT";
+  if (theme !== currentTheme) {
+    currentTheme = theme;
+    if (theme === "DARK") {
+      if (map.hasLayer(lightBase)) map.removeLayer(lightBase);
+      darkBase.addTo(map);
+    } else {
+      if (map.hasLayer(darkBase)) map.removeLayer(darkBase);
+      lightBase.addTo(map);
+    }
+    if (wmsLayer && map.hasLayer(wmsLayer)) wmsLayer.bringToFront();
+  }
+
+  // 2) 대구 실시간 도로 소통 WMS ON/OFF
+  const showTraffic = state.showTraffic !== false;
+  if (showTraffic && !map.hasLayer(wmsLayer)) {
+    wmsLayer.addTo(map).bringToFront();
+  } else if (!showTraffic && map.hasLayer(wmsLayer)) {
+    map.removeLayer(wmsLayer);
+  }
+
+  // 3) OSRM 주행 경로선
+  if (routeCasing) { map.removeLayer(routeCasing); routeCasing = null; }
+  if (routeLine) { map.removeLayer(routeLine); routeLine = null; }
+  if (state.route && state.route.length >= 2) {
+    const latlngs = state.route.map(p => [p.lat, p.lng]);
+    routeCasing = L.polyline(latlngs, { color: "#051018", weight: 9, opacity: 0.85 }).addTo(map);
+    routeLine = L.polyline(latlngs, { color: "#00f5ff", weight: 4.5, opacity: 0.95 }).addTo(map);
+  }
+
+  // 4) 내 위치 마커 & 3km 레이더 원
+  const uLat = state.userLat || DEFAULT_CENTER[0];
+  const uLng = state.userLng || DEFAULT_CENTER[1];
+  const uIcon = buildUserIcon(state.pointerStyle || "ARROW", state.bearingDeg || 0);
+  if (!userMarker) {
+    userMarker = L.marker([uLat, uLng], { icon: uIcon, zIndexOffset: 1000 }).addTo(map);
+  } else {
+    userMarker.setLatLng([uLat, uLng]);
+    userMarker.setIcon(uIcon);
+  }
+
+  const radKm = Number(state.nearbyRadiusKm || 3);
+  if (state.nearbyEnabled !== false && radKm > 0) {
+    if (!radiusCircle) {
+      radiusCircle = L.circle([uLat, uLng], {
+        radius: radKm * 1000,
+        color: "#00f5ff",
+        weight: 2,
+        dashArray: "7 6",
+        fillColor: "#00f5ff",
+        fillOpacity: 0.06,
+        interactive: false
+      }).addTo(map);
+    } else {
+      radiusCircle.setLatLng([uLat, uLng]);
+      radiusCircle.setRadius(radKm * 1000);
+    }
+  } else if (radiusCircle) {
+    map.removeLayer(radiusCircle);
+    radiusCircle = null;
+  }
+
+  // 5) 실시간 교통 이벤트 핀포인트 마커 (대구 전역 표시 + 탭 상세 팝업)
+  pinLayerGroup.clearLayers();
+  pinMarkersByCoord = [];
+  const incs = state.incidents || [];
+  const pinLatLngs = [];
+
+  for (const inc of incs) {
+    if (inc.lat == null || inc.lng == null) continue;
+    const dKm = distKm(uLat, uLng, inc.lat, inc.lng);
+    const inRadius = state.nearbyEnabled === false || dKm <= radKm;
+    const cat = String(inc.category || "");
+    const det = String(inc.detail || inc.title || "");
+    const isStopped = cat.includes("정지");
+    const isAcc = cat.includes("사고") || cat.includes("통제") || det.includes("사고") || det.includes("통제");
+    const isCong = cat.includes("정체") || cat.includes("급증") || cat.includes("CONGESTION") || cat.includes("SURGE");
+    const color = isAcc ? "#e10600" : (isStopped ? "#d946ef" : (isCong ? "#ff8c00" : "#f5b800"));
+    const badge = isAcc ? "사고·통제" : (isStopped ? "정지차량" : (cat.includes("급증") ? "급증" : (isCong ? "정체" : "공사")));
+    const shortTitle = (inc.title || "지점").slice(0, 10) + (inc.severity ? " " + inc.severity : "");
+
+    const popupHtml =
+      '<div style="min-width:170px;">' +
+      '<div style="color:' + color + ';font-weight:700;margin-bottom:3px;">[' + escHtml(badge) + '] ' + escHtml(inc.title || "대구 구간") + '</div>' +
+      '<div style="color:#f8fafc;margin-bottom:4px;">' + escHtml(det) + '</div>' +
+      '<div style="color:#94a3b8;font-size:11px;">출처: ' + escHtml(inc.sourceName || "대구교통센터") +
+      (inc.timeRange ? ' · ' + escHtml(inc.timeRange) : '') +
+      ' · 내 위치에서 ' + dKm.toFixed(1) + 'km</div>' +
+      '</div>';
+
+    const m = L.marker([inc.lat, inc.lng], {
+      icon: buildPinIcon(color, badge, shortTitle, inRadius),
+      zIndexOffset: inRadius ? 700 : 400
+    }).bindPopup(popupHtml);
+    m.addTo(pinLayerGroup);
+    pinMarkersByCoord.push({ lat: inc.lat, lng: inc.lng, marker: m });
+    pinLatLngs.push([inc.lat, inc.lng]);
+  }
+
+  // 6) 카메라 이동 제어 (핀전체 / 경로전체 / 카드 포커스 / 내비모드 자동추적)
+  if ((state.fitPinsSeq || 0) > lastFitPinsSeq) {
+    lastFitPinsSeq = state.fitPinsSeq;
+    if (pinLatLngs.length > 0) {
+      const b = L.latLngBounds(pinLatLngs);
+      b.extend([uLat, uLng]);
+      map.fitBounds(b, { padding: [54, 54], maxZoom: 15 });
+    } else {
+      map.setView([uLat, uLng], 13);
+    }
+  } else if ((state.fitSeq || 0) > lastFitRouteSeq) {
+    lastFitRouteSeq = state.fitSeq;
+    if (state.route && state.route.length >= 2) {
+      const b = L.latLngBounds(state.route.map(p => [p.lat, p.lng]));
+      b.extend([uLat, uLng]);
+      map.fitBounds(b, { padding: [54, 54], maxZoom: 15 });
+    }
+  } else if (state.focusLat != null && state.focusLng != null) {
+    map.flyTo([state.focusLat, state.focusLng], 15, { duration: 0.45 });
+    const target = pinMarkersByCoord.find(p => Math.abs(p.lat - state.focusLat) < 0.0005 && Math.abs(p.lng - state.focusLng) < 0.0005);
+    if (target) target.marker.openPopup();
+  } else if ((state.viewMode || "MAP") !== lastViewMode) {
+    lastViewMode = state.viewMode || "MAP";
+    map.setView([uLat, uLng], lastViewMode === "NAVI" ? 15 : 13);
+  } else if (!hasCenteredOnce) {
+    hasCenteredOnce = true;
+    map.setView([uLat, uLng], 13);
+  } else if (state.autoFollow === true) {
+    map.panTo([uLat, uLng], { animate: true, duration: 0.35 });
+  }
+};
+
+window.AndroidMapBridge && window.AndroidMapBridge.onMapEngineReady && window.AndroidMapBridge.onMapEngineReady("LEAFLET_DAEGU");
+</script>
+</body>
+</html>

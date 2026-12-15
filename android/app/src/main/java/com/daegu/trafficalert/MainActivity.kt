@@ -106,14 +106,27 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // 앱 실행 중 반경 3km 실시간 대구 도로상황을 30초마다 수신해 핀포인트 갱신 + 신규 이벤트 즉시 알림
+                // 대구 전역 실시간 교통 핀포인트(WFS 정체 + 레이더 돌발 + 공식 공사/사고) 30초마다 상시 수집
+                LaunchedEffect(itsKey) {
+                    while (true) {
+                        runCatching {
+                            val allLive = StandaloneTrafficEngine.fetchDaeguAllLivePinpoints(itsKey)
+                            if (allLive.isNotEmpty()) {
+                                nearbyPinpoints = allLive
+                            }
+                        }
+                        delay(30_000)
+                    }
+                }
+
+                // 앱 실행 중 반경 3km 실시간 대구 도로상황을 30초마다 수신해 신규 이벤트 즉시 알림
                 LaunchedEffect(nearbyEnabled, nearbyRadiusKm, itsKey) {
                     if (!nearbyEnabled) return@LaunchedEffect
                     while (true) {
                         runCatching {
                             val gps = readLastKnownGps()
                             if (gps != null) {
-                                val matches = StandaloneTrafficEngine.evaluateNearbyRadius(
+                                StandaloneTrafficEngine.evaluateNearbyRadius(
                                     context = this@MainActivity,
                                     userLat = gps.first,
                                     userLng = gps.second,
@@ -121,19 +134,6 @@ class MainActivity : ComponentActivity() {
                                     itsApiKey = itsKey,
                                     fireAlertIfNeeded = true,
                                 )
-                                nearbyPinpoints = matches.map { m ->
-                                    LiveItsIncident(
-                                        title = m.event.title,
-                                        category = m.event.category,
-                                        locationText = m.event.locationText,
-                                        lat = m.event.lat,
-                                        lng = m.event.lng,
-                                        isFullControl = m.event.isFullControl,
-                                        sourceName = m.event.sourceName,
-                                        timeRange = m.event.timeRange,
-                                        severity = m.event.severity,
-                                    )
-                                }
                             } else {
                                 prefs.saveNearbySummary("GPS 위치 수신 대기 중 — 위치 권한을 허용해 주세요", 0)
                             }
@@ -257,7 +257,9 @@ class MainActivity : ComponentActivity() {
                         onScanNearby = { lat, lng, bearing, speed ->
                             scope.launch {
                                 runCatching {
-                                    val matches = StandaloneTrafficEngine.evaluateNearbyRadius(
+                                    val allLive = StandaloneTrafficEngine.fetchDaeguAllLivePinpoints(itsKey)
+                                    if (allLive.isNotEmpty()) nearbyPinpoints = allLive
+                                    StandaloneTrafficEngine.evaluateNearbyRadius(
                                         context = this@MainActivity,
                                         userLat = lat,
                                         userLng = lng,
@@ -267,19 +269,6 @@ class MainActivity : ComponentActivity() {
                                         itsApiKey = itsKey,
                                         fireAlertIfNeeded = true,
                                     )
-                                    nearbyPinpoints = matches.map { m ->
-                                        LiveItsIncident(
-                                            title = m.event.title,
-                                            category = m.event.category,
-                                            locationText = m.event.locationText,
-                                            lat = m.event.lat,
-                                            lng = m.event.lng,
-                                            isFullControl = m.event.isFullControl,
-                                            sourceName = m.event.sourceName,
-                                            timeRange = m.event.timeRange,
-                                            severity = m.event.severity,
-                                        )
-                                    }
                                 }
                             }
                         },
