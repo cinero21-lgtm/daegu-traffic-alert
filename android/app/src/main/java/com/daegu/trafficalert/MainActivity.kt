@@ -35,6 +35,7 @@ import com.daegu.trafficalert.data.StandaloneTrafficEngine
 import com.daegu.trafficalert.data.TrafficDatabase
 import com.daegu.trafficalert.data.TrafficPreferencesStore
 import com.daegu.trafficalert.domain.NotificationPolicy
+import com.daegu.trafficalert.domain.WaypointLatLng
 import com.daegu.trafficalert.ui.screens.AlertDetailScreen
 import com.daegu.trafficalert.ui.screens.DaeguMapScreen
 import com.daegu.trafficalert.ui.screens.DashboardScreen
@@ -165,6 +166,10 @@ class MainActivity : ComponentActivity() {
                         nearbyRadiusKm = nearbyRadiusKm,
                         nearbySummary = nearbySummary,
                         nearbyCount = nearbyCount,
+                        livePinpoints = nearbyPinpoints,
+                        recentAlerts = alerts,
+                        activeNav = activeNav,
+                        userLatLng = readLastKnownGps()?.let { WaypointLatLng(it.first, it.second) },
                         onToggleNearby = { enabled ->
                             scope.launch {
                                 prefs.setNearby3kmEnabled(enabled)

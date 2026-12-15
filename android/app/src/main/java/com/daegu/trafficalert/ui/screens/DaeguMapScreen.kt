@@ -72,6 +72,7 @@ import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
 import com.daegu.trafficalert.domain.WaypointLatLng
 import com.daegu.trafficalert.navigation.NaviLauncher
+import com.daegu.trafficalert.ui.components.LeafletTrafficMapView
 import com.daegu.trafficalert.ui.theme.T800Colors
 import kotlinx.coroutines.delay
 import org.json.JSONArray
@@ -154,7 +155,6 @@ fun DaeguMapScreen(
 ) {
     val context = LocalContext.current
     var selectedRoute by remember { mutableStateOf(snapshot?.recommendedRouteType ?: "PRIMARY_A") }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var dismissedCardIds by remember { mutableStateOf(setOf<String>()) }
     var autoFollow by remember { mutableStateOf(false) }
     var viewMode by remember { mutableStateOf("MAP") }
@@ -402,58 +402,6 @@ fun DaeguMapScreen(
         dismissedCardIds = dismissedCardIds + headCardId
     }
 
-    // WebView(Leaflet) 지도에 경로·위치·이벤트·실시간 교통 레이어·반경 레이더 원 동기화
-    LaunchedEffect(webViewRef, userLatLng, userSpeedKmh, userBearingDeg, selectedRoute, routeAPoints, routeBPoints, mergedPinpoints, autoFollow, focusedLatLng, viewMode, pointerStyle, fitRouteSeq, fitPinsSeq, showTrafficLayer, mapTheme, nearbyEnabled, nearbyRadiusKm) {
-        val wv = webViewRef ?: return@LaunchedEffect
-        val activePts = if (selectedRoute == "ALT_B") routeBPoints else routeAPoints
-        val u = userLatLng ?: activePts.firstOrNull() ?: DEFAULT_DAEGU
-        val destPt = activePts.lastOrNull() ?: WaypointLatLng(35.9080, 128.5830)
-        val stateJson = JSONObject().apply {
-            put("route", JSONArray().apply {
-                activePts.forEach { pt ->
-                    put(JSONObject().apply { put("lat", pt.lat); put("lng", pt.lng) })
-                }
-            })
-            put("userLat", u.lat)
-            put("userLng", u.lng)
-            put("destLat", destPt.lat)
-            put("destLng", destPt.lng)
-            put("hasGps", userLatLng != null)
-            put("speedKmh", userSpeedKmh ?: 0)
-            put("bearingDeg", userBearingDeg)
-            put("autoFollow", autoFollow)
-            put("viewMode", viewMode)
-            put("pointerStyle", pointerStyle)
-            put("fitSeq", fitRouteSeq)
-            put("fitPinsSeq", fitPinsSeq)
-            put("showTraffic", showTrafficLayer)
-            put("mapTheme", mapTheme)
-            put("nearbyEnabled", nearbyEnabled)
-            put("nearbyRadiusKm", nearbyRadiusKm)
-            if (focusedLatLng != null) {
-                put("focusLat", focusedLatLng?.lat)
-                put("focusLng", focusedLatLng?.lng)
-            }
-            put("incidents", JSONArray().apply {
-                mergedPinpoints.forEach { inc ->
-                    if (inc.lat != null && inc.lng != null) {
-                        put(JSONObject().apply {
-                            put("lat", inc.lat)
-                            put("lng", inc.lng)
-                            put("title", inc.locationText.ifBlank { inc.title })
-                            put("detail", inc.title)
-                            put("category", inc.category)
-                            put("severity", inc.severity)
-                            put("sourceName", inc.sourceName)
-                            put("timeRange", inc.timeRange)
-                        })
-                    }
-                }
-            })
-        }
-        wv.evaluateJavascript("window.updateDriveState && window.updateDriveState($stateJson);", null)
-    }
-
     val pulseTransition = rememberInfiniteTransition(label = "cardPulse")
     val cardBorderAlpha by pulseTransition.animateFloat(
         initialValue = 0.55f,
@@ -468,48 +416,28 @@ fun DaeguMapScreen(
             .background(T800Colors.BgPrimary),
     ) {
         // 1) 앱 내장 Leaflet 1.9.4 + 대구교통센터 공식 WMS(atms3:moct_link) + 인터랙티브 핀포인트 지도
-        AndroidView(
+        LeafletTrafficMapView(
             modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                WebView.setWebContentsDebuggingEnabled(true)
-                WebView(ctx).apply {
-                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.allowFileAccess = true
-                    settings.setGeolocationEnabled(true)
-                    settings.loadsImagesAutomatically = true
-                    settings.setSupportZoom(true)
-                    settings.builtInZoomControls = false
-                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                    settings.userAgentString =
-                        "Mozilla/5.0 (Linux; Android 14; SM-S918N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-                    addJavascriptInterface(
-                        AndroidMapJsBridge(
-                            onDrag = { autoFollow = false },
-                            onDiagnostic = { msg -> mapDiagnostic = msg },
-                            onEngineReady = { eng ->
-                                activeMapEngine = eng
-                                mapDiagnostic = "Leaflet 대구 교통지도 · 핀포인트 탭 시 상세 팝업"
-                            },
-                        ),
-                        "AndroidMapBridge",
-                    )
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onGeolocationPermissionsShowPrompt(
-                            origin: String?,
-                            callback: GeolocationPermissions.Callback?,
-                        ) {
-                            callback?.invoke(origin, hasLocationPermission, false)
-                        }
-                    }
-                    webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            webViewRef = view
-                        }
-                    }
-                    loadUrl("file:///android_asset/leaflet/daegu_map.html")
-                }
+            routePoints = if (selectedRoute == "ALT_B") routeBPoints else routeAPoints,
+            pinpoints = mergedPinpoints,
+            userLatLng = userLatLng,
+            speedKmh = userSpeedKmh,
+            bearingDeg = userBearingDeg,
+            autoFollow = autoFollow,
+            viewMode = viewMode,
+            pointerStyle = pointerStyle,
+            fitRouteSeq = fitRouteSeq,
+            fitPinsSeq = fitPinsSeq,
+            focusedLatLng = focusedLatLng,
+            showTrafficLayer = showTrafficLayer,
+            mapTheme = mapTheme,
+            nearbyEnabled = nearbyEnabled,
+            nearbyRadiusKm = nearbyRadiusKm,
+            hasLocationPermission = hasLocationPermission,
+            onUserDrag = { autoFollow = false },
+            onEngineReady = { eng ->
+                activeMapEngine = eng
+                mapDiagnostic = "Leaflet 대구 교통지도 · 핀포인트 탭 시 상세 팝업"
             },
         )
 

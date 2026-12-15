@@ -1,5 +1,7 @@
 package com.daegu.trafficalert.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -35,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,15 +45,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.daegu.trafficalert.R
+import com.daegu.trafficalert.data.ActiveNavigationSession
+import com.daegu.trafficalert.data.CachedAlertEntity
+import com.daegu.trafficalert.data.LiveItsIncident
 import com.daegu.trafficalert.domain.FreshnessState
 import com.daegu.trafficalert.domain.NotificationPolicy
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
+import com.daegu.trafficalert.domain.WaypointLatLng
+import com.daegu.trafficalert.ui.components.LeafletTrafficMapView
 import com.daegu.trafficalert.ui.theme.T800Colors
 import com.daegu.trafficalert.ui.theme.T800HudPanel
 
@@ -69,6 +80,10 @@ fun DashboardScreen(
     nearbyRadiusKm: Int = 3,
     nearbySummary: String = "내 주변 3km 도로상황 감시 대기 중",
     nearbyCount: Int = 0,
+    livePinpoints: List<LiveItsIncident> = emptyList(),
+    recentAlerts: List<CachedAlertEntity> = emptyList(),
+    activeNav: ActiveNavigationSession? = null,
+    userLatLng: WaypointLatLng? = null,
     onToggleNearby: (Boolean) -> Unit = {},
     onSelectNearbyRadius: (Int) -> Unit = {},
     onToggleNotifications: (Boolean) -> Unit = {},
@@ -91,6 +106,40 @@ fun DashboardScreen(
     ) {
         var showPauseMenu by remember { mutableStateOf(false) }
         val isNotifPaused = !notificationPolicy.enabled || notificationPolicy.isPaused()
+        val context = LocalContext.current
+        val hasLocPerm = remember {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        }
+        var dashFitPinsSeq by remember { mutableIntStateOf(0) }
+        var dashTheme by remember { mutableStateOf("LIGHT") }
+        var dashFocused by remember { mutableStateOf<WaypointLatLng?>(null) }
+
+        val dashPinpoints = remember(activeNav?.incidents, livePinpoints, recentAlerts) {
+            val list = mutableListOf<LiveItsIncident>()
+            activeNav?.incidents?.let { list.addAll(it) }
+            list.addAll(livePinpoints)
+            recentAlerts.take(10).forEach { al ->
+                if (al.incidentLat != null && al.incidentLng != null) {
+                    list.add(
+                        LiveItsIncident(
+                            title = al.incidentTitle ?: al.messageOneLine,
+                            category = al.alertType,
+                            locationText = al.incidentLocation ?: al.recommendedLeaveAt,
+                            lat = al.incidentLat,
+                            lng = al.incidentLng,
+                            isFullControl = al.grade == "DANGER",
+                            sourceName = "기록",
+                            timeRange = al.evaluatedAt.takeLast(8).take(5),
+                            severity = "",
+                        )
+                    )
+                }
+            }
+            list.filter { it.lat != null && it.lng != null }
+                .distinctBy { "${it.locationText}_${it.category}" }
+                .take(30)
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -185,14 +234,137 @@ fun DashboardScreen(
                 }
             }
         }
-        QuickNavMiniBar(
-            busy = navBusy,
-            errorMsg = navError,
-            onStartImmediateDrive = onStartImmediateDrive,
-            onOpenScheduleSetup = onOpenSetup,
-        )
+        // 대시보드 내장 실시간 교통 이벤트 핀포인트 지도 (앱 첫 화면에서 즉시 지도 + 핀포인트 표시)
+        T800HudPanel(
+            modifier = Modifier.fillMaxWidth(),
+            accentColor = if (dashPinpoints.isNotEmpty()) T800Colors.HudAmber else T800Colors.HudCyan,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "실시간 교통 지도 · 핀포인트 ${dashPinpoints.size}건",
+                        color = T800Colors.HudCyan,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            text = "핀전체",
+                            color = T800Colors.HudAmber,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .border(1.dp, T800Colors.HudAmber, RectangleShape)
+                                .clickable {
+                                    dashFocused = null
+                                    dashFitPinsSeq += 1
+                                }
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                        )
+                        Text(
+                            text = if (dashTheme == "LIGHT") "주간" else "다크",
+                            color = T800Colors.HudCyan,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier
+                                .border(1.dp, T800Colors.HudCyan, RectangleShape)
+                                .clickable { dashTheme = if (dashTheme == "LIGHT") "DARK" else "LIGHT" }
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                        )
+                        Text(
+                            text = "전체화면",
+                            color = T800Colors.BgPrimary,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .background(T800Colors.HudCyan)
+                                .clickable { onOpenMap() }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        )
+                    }
+                }
 
-        // 내 주변 반경 3km 실시간 도로상황 문구 (메뉴 카드 없이 깔끔한 문구만 표시, 탭 시 지도 이동)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(290.dp)
+                        .border(1.dp, T800Colors.BorderMetal, RectangleShape),
+                ) {
+                    LeafletTrafficMapView(
+                        modifier = Modifier.fillMaxSize(),
+                        routePoints = activeNav?.routeAWaypoints ?: emptyList(),
+                        pinpoints = dashPinpoints,
+                        userLatLng = userLatLng,
+                        autoFollow = false,
+                        viewMode = "MAP",
+                        fitPinsSeq = dashFitPinsSeq,
+                        focusedLatLng = dashFocused,
+                        showTrafficLayer = true,
+                        mapTheme = dashTheme,
+                        nearbyEnabled = nearbyEnabled,
+                        nearbyRadiusKm = nearbyRadiusKm,
+                        hasLocationPermission = hasLocPerm,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("● 사고·통제", color = Color(0xFFE10600), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text("● 정체·급증", color = Color(0xFFFF8C00), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text("● 공사", color = Color(0xFFF5B800), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        text = "핀 탭 시 상세 확인",
+                        color = T800Colors.TextMuted,
+                        fontSize = 10.sp,
+                    )
+                }
+
+                if (dashPinpoints.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        dashPinpoints.take(3).forEach { inc ->
+                            val badgeColor = when {
+                                inc.category.contains("사고") || inc.category.contains("통제") || inc.category.contains("정지") -> Color(0xFFE10600)
+                                inc.category.contains("정체") || inc.category.contains("급증") -> Color(0xFFFF8C00)
+                                else -> Color(0xFFF5B800)
+                            }
+                            Text(
+                                text = "▶ [${inc.category} · ${inc.sourceName} ${inc.timeRange}] ${inc.title}",
+                                color = badgeColor,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF0E141D))
+                                    .clickable {
+                                        if (inc.lat != null && inc.lng != null) {
+                                            dashFocused = WaypointLatLng(inc.lat, inc.lng)
+                                        }
+                                    }
+                                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "대구 실측 교통 이벤트 수집 중... (소통 원활)",
+                        color = T800Colors.TextMuted,
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+        }
+
+        // 내 주변 반경 3km 실시간 도로상황 문구 (메뉴 카드 없이 깔끔한 문구만 표시, 탭 시 전체 지도 이동)
         Text(
             text = if (nearbyEnabled) nearbySummary else "내 주변 ${nearbyRadiusKm}km 감시 꺼짐 (설정에서 켜기)",
             color = if (nearbyCount > 0 && nearbyEnabled) T800Colors.HudAmber else T800Colors.HudCyan,
@@ -202,6 +374,13 @@ fun DashboardScreen(
                 .fillMaxWidth()
                 .clickable { onOpenMap() }
                 .padding(vertical = 2.dp),
+        )
+
+        QuickNavMiniBar(
+            busy = navBusy,
+            errorMsg = navError,
+            onStartImmediateDrive = onStartImmediateDrive,
+            onOpenScheduleSetup = onOpenSetup,
         )
 
         if (notificationDenied) {
