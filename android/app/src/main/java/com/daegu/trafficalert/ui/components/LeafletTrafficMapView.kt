@@ -1,9 +1,18 @@
 package com.daegu.trafficalert.ui.components
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.util.LruCache
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -14,8 +23,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,11 +38,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,12 +62,16 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.daegu.trafficalert.data.LiveItsIncident
 import com.daegu.trafficalert.domain.WaypointLatLng
 import com.daegu.trafficalert.ui.theme.T800Colors
@@ -63,8 +79,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -72,24 +90,30 @@ import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.ln
+import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 private val DEFAULT_DAEGU_CENTER = WaypointLatLng(35.8714, 128.6014)
 private const val MERC_ORIGIN = 20037508.342789244
+private const val MIN_ZOOM_FLOAT = 10.0f
+private const val MAX_ZOOM_FLOAT = 20.5f
+private const val MAX_TILE_Z = 19
+private const val BASE_TILE_PX = 384f
 private const val APP_USER_AGENT =
     "DaeguTrafficAlert/1.0 (Android 14; NativeComposeMap; +https://github.com/cinero21-lgtm/daegu-traffic-alert)"
 
 /**
  * WebView를 완전히 제거한 100% 네이티브 Kotlin 타일 다운로더 + 메모리 캐시.
- * - OSM 한글 도로 타일(차단/실패 시 Carto Voyager 자동 폴백) 및 다크 타일 지원
- * - 대구교통센터 공식 GeoServer WMS(atms3:moct_link) 실시간 도로 소통 투명 PNG 타일(60초 갱신) 지원
+ * - Z8~Z19 고배율 OSM 한글 도로 타일(차단/실패 시 Carto Voyager 자동 폴백) 및 다크 타일 지원
+ * - 대구교통센터 공식 GeoServer WMS(atms3:moct_link) 실시간 도로 소통 투명 PNG 타일(Z10~Z19, 60초 갱신) 지원
  */
 private object NativeTileStore {
-    private val cache = object : LruCache<String, ImageBitmap>(220) {}
+    private val cache = object : LruCache<String, ImageBitmap>(280) {}
     private val inFlight = Collections.synchronizedSet(HashSet<String>())
     private val pool = Executors.newFixedThreadPool(6)
     val versionFlow = MutableStateFlow(0)
@@ -102,7 +126,7 @@ private object NativeTileStore {
 
     fun getBaseTile(z: Int, x: Int, y: Int, dark: Boolean): ImageBitmap? {
         val maxIdx = (1 shl z) - 1
-        if (z !in 8..18 || x !in 0..maxIdx || y !in 0..maxIdx) return null
+        if (z !in 8..MAX_TILE_Z || x !in 0..maxIdx || y !in 0..maxIdx) return null
         val mode = if (dark) "D" else "L"
         val key = "BASE_${mode}_${z}_${x}_$y"
         synchronized(cache) { cache.get(key)?.let { return it } }
@@ -124,7 +148,6 @@ private object NativeTileStore {
                 }
                 for (u in urls) {
                     val bytes = downloadBytes(u) ?: continue
-                    // OSM 418 차단 플레이스홀더(6672 bytes) 감지 시 즉시 Voyager 폴백
                     if (bytes.size == 6672 && u.contains("openstreetmap")) continue
                     val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: continue
                     val img = bmp.asImageBitmap()
@@ -142,13 +165,12 @@ private object NativeTileStore {
     }
 
     fun getDaeguWmsTile(z: Int, x: Int, y: Int): ImageBitmap? {
-        if (z !in 10..18) return null
+        if (z !in 10..MAX_TILE_Z) return null
         val span = (2.0 * MERC_ORIGIN) / (1 shl z)
         val minX = -MERC_ORIGIN + x * span
         val maxX = minX + span
         val maxY = MERC_ORIGIN - y * span
         val minY = maxY - span
-        // 대구 광역 EPSG:3857 범위 밖은 불필요한 WMS 호출 생략
         if (maxX < 14282000 || minX > 14350000 || maxY < 4252000 || minY > 4308000) return null
 
         val minuteBucket = System.currentTimeMillis() / 60_000L
@@ -201,17 +223,11 @@ private object NativeTileStore {
     }
 }
 
-// 오프라인/타일 로딩 전 0ms 즉시 표시용 대구 핵심 간선도로 및 지명 스켈레톤
 private val DAEGU_VECTOR_ROADS = listOf(
-    // 달구벌대로 (성서 -> 두류 -> 반월당 -> 범어 -> 시지)
     listOf(35.8520 to 128.5100, 35.8570 to 128.5560, 35.8648 to 128.5933, 35.8590 to 128.6260, 35.8430 to 128.6800),
-    // 신천대로 (상동 -> 중동 -> 수성교 -> 경대교 -> 침산교 -> 팔달교)
     listOf(35.8280 to 128.6120, 35.8580 to 128.6105, 35.8730 to 128.6095, 35.8860 to 128.6115, 35.8942 to 128.5910, 35.9025 to 128.5565),
-    // 동대구로 (수성못/두산오거리 -> 황금 -> 범어 -> 동대구역 -> 복현 -> 엑스코)
     listOf(35.8280 to 128.6180, 35.8475 to 128.6245, 35.8590 to 128.6260, 35.8778 to 128.6285, 35.8995 to 128.6235, 35.9069 to 128.6119),
-    // 앞산순환로·상인~수성 축
     listOf(35.8190 to 128.5370, 35.8415 to 128.5830, 35.8330 to 128.6225),
-    // 칠곡중앙대로 (팔달교 -> 태전 -> 칠곡)
     listOf(35.9025 to 128.5565, 35.9220 to 128.5520, 35.9390 to 128.5560),
 )
 
@@ -227,21 +243,30 @@ private val DAEGU_LANDMARKS = listOf(
     Triple("상인", 35.8190, 128.5370),
 )
 
-private fun latLngToWorldPx(lat: Double, lng: Double, zoom: Int, tilePx: Float): Pair<Double, Double> {
+private fun zoomParams(zoomFloat: Float): Pair<Int, Float> {
+    val clamped = zoomFloat.coerceIn(MIN_ZOOM_FLOAT, MAX_ZOOM_FLOAT)
+    val baseZ = min(MAX_TILE_Z, floor(clamped).toInt().coerceAtLeast(10))
+    val subScale = 2.0.pow((clamped - baseZ).toDouble()).toFloat()
+    return baseZ to (BASE_TILE_PX * subScale)
+}
+
+private fun latLngToWorldPx(lat: Double, lng: Double, zoomFloat: Float): Pair<Double, Double> {
+    val (baseZ, tilePx) = zoomParams(zoomFloat)
     val clampedLat = lat.coerceIn(-85.0511, 85.0511)
     val sinY = sin(clampedLat * PI / 180.0).coerceIn(-0.9999, 0.9999)
-    val scale = tilePx.toDouble() * (1 shl zoom)
+    val scale = tilePx.toDouble() * (1 shl baseZ)
     val wx = ((lng + 180.0) / 360.0) * scale
     val wy = (0.5 - ln((1.0 + sinY) / (1.0 - sinY)) / (4.0 * PI)) * scale
     return wx to wy
 }
 
-private fun worldPxToLatLng(wx: Double, wy: Double, zoom: Int, tilePx: Float): WaypointLatLng {
-    val scale = tilePx.toDouble() * (1 shl zoom)
+private fun worldPxToLatLng(wx: Double, wy: Double, zoomFloat: Float): WaypointLatLng {
+    val (baseZ, tilePx) = zoomParams(zoomFloat)
+    val scale = tilePx.toDouble() * (1 shl baseZ)
     val lng = (wx / scale) * 360.0 - 180.0
     val n = PI - (2.0 * PI * wy) / scale
     val lat = (180.0 / PI) * atan(0.5 * (exp(n) - exp(-n)))
-    return WaypointLatLng(lat.coerceIn(35.50, 36.20), lng.coerceIn(128.20, 129.05))
+    return WaypointLatLng(lat.coerceIn(35.45, 36.25), lng.coerceIn(128.15, 129.10))
 }
 
 private fun haversineKmMap(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
@@ -263,9 +288,11 @@ private data class DrawnPinScreenPos(
 )
 
 /**
- * WebView를 전혀 사용하지 않는 100% 순수 Jetpack Compose 네이티브 실시간 교통 핀포인트 지도!
- * - 삼성폰 WebView 검은 화면 문제를 구조적으로 영구 제거.
- * - 0ms 즉시 대구 벡터 간선도로/지명 베이스 표시 + 실시간 OSM/Carto 도로 타일 + 대구교통센터 WMS 소통 색상 + 발광 핀포인트 렌더링.
+ * 대시보드 내장 지도 및 전체화면 지도가 100% 동일하게 공유하는 순수 네이티브 Compose GIS 지도.
+ * 1) [◎ 내 위치] 원클릭 내 위치 즉시 이동 (권한 미허용 시 즉시 권한 요청 후 이동)
+ * 2) 두 손가락 벌리기/좁히기(Pinch-to-Zoom) 60fps 연속 확대·축소 (손가락 중심점 기준 정밀 줌)
+ * 3) Z10.0 ~ Z20.5 초고배율(교차로·차로·건물 수준) 확대 지원
+ * 4) 대시보드와 전체화면 양쪽 모두 동일한 터치·버튼·핀포인트 팝업 동작 보장
  */
 @Composable
 fun LeafletTrafficMapView(
@@ -280,57 +307,159 @@ fun LeafletTrafficMapView(
     pointerStyle: String = "ARROW",
     fitRouteSeq: Int = 0,
     fitPinsSeq: Int = 0,
+    centerMyLocationSeq: Int = 0,
     focusedLatLng: WaypointLatLng? = null,
     showTrafficLayer: Boolean = true,
     mapTheme: String = "LIGHT",
     nearbyEnabled: Boolean = true,
     nearbyRadiusKm: Int = 3,
     hasLocationPermission: Boolean = false,
+    controlsBottomPadding: Dp = 8.dp,
     onUserDrag: () -> Unit = {},
+    onMyLocationClicked: () -> Unit = {},
     onEngineReady: (String) -> Unit = {},
 ) {
+    val context = LocalContext.current
     val tileVersion by NativeTileStore.versionFlow.collectAsState()
     var canvasSize by remember { mutableStateOf(IntSize(800, 600)) }
-    var zoom by remember { mutableIntStateOf(if (viewMode == "NAVI") 15 else 12) }
-    var centerLat by remember { mutableStateOf(userLatLng?.lat ?: DEFAULT_DAEGU_CENTER.lat) }
-    var centerLng by remember { mutableStateOf(userLatLng?.lng ?: DEFAULT_DAEGU_CENTER.lng) }
+    var zoomFloat by remember { mutableFloatStateOf(if (viewMode == "NAVI") 16.0f else 12.5f) }
+    var liveGps by remember { mutableStateOf<WaypointLatLng?>(null) }
+    var liveBearing by remember { mutableFloatStateOf(0f) }
+
+    var localLocPerm by remember(hasLocationPermission) {
+        mutableStateOf(
+            hasLocationPermission ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var pendingMoveToMyLoc by remember { mutableStateOf(false) }
+
+    val effectiveUserPos = userLatLng ?: liveGps
+    val effectiveBearing = if (bearingDeg != 0f) bearingDeg else liveBearing
+
+    var centerLat by remember { mutableStateOf(effectiveUserPos?.lat ?: DEFAULT_DAEGU_CENTER.lat) }
+    var centerLng by remember { mutableStateOf(effectiveUserPos?.lng ?: DEFAULT_DAEGU_CENTER.lng) }
     var selectedPin by remember { mutableStateOf<DrawnPinScreenPos?>(null) }
     var hasAutoFittedInitialPins by remember { mutableStateOf(false) }
-    val renderedPins = remember { java.util.concurrent.CopyOnWriteArrayList<DrawnPinScreenPos>() }
+    val renderedPins = remember { CopyOnWriteArrayList<DrawnPinScreenPos>() }
 
-    // 고해상도 모바일 화면에서 글씨가 선명하도록 1타일 = 384px 스케일 렌더링
-    val tileRenderPx = 384f
+    val locPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { res ->
+        val granted = res[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            res[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        localLocPerm = granted
+        if (granted) {
+            pendingMoveToMyLoc = true
+        }
+    }
+
+    // 대시보드 및 전체화면 어디서든 실시간 내 위치(GPS/네트워크) 능동 수신
+    @SuppressLint("MissingPermission")
+    DisposableEffect(localLocPerm) {
+        val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val listener = object : LocationListener {
+            override fun onLocationChanged(loc: Location) {
+                val next = WaypointLatLng(loc.latitude, loc.longitude)
+                liveGps = next
+                if (loc.hasBearing()) liveBearing = loc.bearing
+                if (pendingMoveToMyLoc) {
+                    pendingMoveToMyLoc = false
+                    centerLat = next.lat
+                    centerLng = next.lng
+                    zoomFloat = max(zoomFloat, 16.5f)
+                }
+            }
+            override fun onProviderEnabled(provider: String) {}
+            override fun onProviderDisabled(provider: String) {}
+        }
+        if (localLocPerm && manager != null) {
+            runCatching {
+                val initial = manager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                    ?: manager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                if (initial != null) {
+                    liveGps = WaypointLatLng(initial.latitude, initial.longitude)
+                    if (pendingMoveToMyLoc) {
+                        pendingMoveToMyLoc = false
+                        centerLat = initial.latitude
+                        centerLng = initial.longitude
+                        zoomFloat = max(zoomFloat, 16.5f)
+                    }
+                }
+                if (manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 3f, listener)
+                }
+                if (manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                    manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3500L, 6f, listener)
+                }
+            }
+        }
+        onDispose {
+            if (manager != null) {
+                runCatching { manager.removeUpdates(listener) }
+            }
+        }
+    }
+
+    fun jumpToMyLocation() {
+        onMyLocationClicked()
+        selectedPin = null
+        if (!localLocPerm) {
+            pendingMoveToMyLoc = true
+            locPermLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                )
+            )
+            return
+        }
+        val target = userLatLng ?: liveGps
+        if (target != null) {
+            centerLat = target.lat
+            centerLng = target.lng
+            zoomFloat = max(zoomFloat, 16.5f)
+        } else {
+            pendingMoveToMyLoc = true
+        }
+    }
 
     LaunchedEffect(Unit) {
         onEngineReady("NATIVE_COMPOSE_GIS")
     }
 
     LaunchedEffect(viewMode) {
-        zoom = if (viewMode == "NAVI") 15 else 12
+        zoomFloat = if (viewMode == "NAVI") max(zoomFloat, 16.5f) else min(zoomFloat, 13.0f)
     }
 
-    LaunchedEffect(userLatLng, autoFollow) {
-        if (autoFollow && userLatLng != null) {
-            centerLat = userLatLng.lat
-            centerLng = userLatLng.lng
+    LaunchedEffect(effectiveUserPos, autoFollow) {
+        if (autoFollow && effectiveUserPos != null) {
+            centerLat = effectiveUserPos.lat
+            centerLng = effectiveUserPos.lng
         }
     }
 
-    // 최초 핀포인트 로드 시 대구 핀포인트들이 한 화면에 보이도록 자동 중심 맞춤
+    LaunchedEffect(centerMyLocationSeq) {
+        if (centerMyLocationSeq > 0) {
+            jumpToMyLocation()
+        }
+    }
+
     LaunchedEffect(pinpoints.size) {
         if (!hasAutoFittedInitialPins && pinpoints.isNotEmpty() && !autoFollow) {
             hasAutoFittedInitialPins = true
-            val lats = pinpoints.mapNotNull { it.lat } + listOfNotNull(userLatLng?.lat)
-            val lngs = pinpoints.mapNotNull { it.lng } + listOfNotNull(userLatLng?.lng)
+            val lats = pinpoints.mapNotNull { it.lat } + listOfNotNull(effectiveUserPos?.lat)
+            val lngs = pinpoints.mapNotNull { it.lng } + listOfNotNull(effectiveUserPos?.lng)
             if (lats.isNotEmpty() && lngs.isNotEmpty()) {
                 centerLat = (lats.min() + lats.max()) / 2.0
                 centerLng = (lngs.min() + lngs.max()) / 2.0
                 val spanDeg = max(lats.max() - lats.min(), lngs.max() - lngs.min())
-                zoom = when {
-                    spanDeg > 0.14 -> 11
-                    spanDeg > 0.07 -> 12
-                    spanDeg > 0.03 -> 13
-                    else -> 14
+                zoomFloat = when {
+                    spanDeg > 0.14 -> 11.4f
+                    spanDeg > 0.07 -> 12.3f
+                    spanDeg > 0.03 -> 13.3f
+                    else -> 14.3f
                 }
             }
         }
@@ -338,17 +467,17 @@ fun LeafletTrafficMapView(
 
     LaunchedEffect(fitPinsSeq) {
         if (fitPinsSeq > 0 && pinpoints.isNotEmpty()) {
-            val lats = pinpoints.mapNotNull { it.lat } + listOfNotNull(userLatLng?.lat)
-            val lngs = pinpoints.mapNotNull { it.lng } + listOfNotNull(userLatLng?.lng)
+            val lats = pinpoints.mapNotNull { it.lat } + listOfNotNull(effectiveUserPos?.lat)
+            val lngs = pinpoints.mapNotNull { it.lng } + listOfNotNull(effectiveUserPos?.lng)
             if (lats.isNotEmpty() && lngs.isNotEmpty()) {
                 centerLat = (lats.min() + lats.max()) / 2.0
                 centerLng = (lngs.min() + lngs.max()) / 2.0
                 val spanDeg = max(lats.max() - lats.min(), lngs.max() - lngs.min())
-                zoom = when {
-                    spanDeg > 0.14 -> 11
-                    spanDeg > 0.07 -> 12
-                    spanDeg > 0.03 -> 13
-                    else -> 14
+                zoomFloat = when {
+                    spanDeg > 0.14 -> 11.4f
+                    spanDeg > 0.07 -> 12.3f
+                    spanDeg > 0.03 -> 13.3f
+                    else -> 14.3f
                 }
             }
         }
@@ -361,7 +490,7 @@ fun LeafletTrafficMapView(
             centerLat = (lats.min() + lats.max()) / 2.0
             centerLng = (lngs.min() + lngs.max()) / 2.0
             val spanDeg = max(lats.max() - lats.min(), lngs.max() - lngs.min())
-            zoom = if (spanDeg > 0.08) 12 else 13
+            zoomFloat = if (spanDeg > 0.08) 12.2f else 13.4f
         }
     }
 
@@ -369,14 +498,14 @@ fun LeafletTrafficMapView(
         val target = focusedLatLng ?: return@LaunchedEffect
         centerLat = target.lat
         centerLng = target.lng
-        zoom = 15
+        zoomFloat = max(zoomFloat, 16.0f)
         val matched = pinpoints.firstOrNull {
             it.lat != null && it.lng != null &&
-                kotlin.math.abs(it.lat - target.lat) < 0.0008 &&
-                kotlin.math.abs(it.lng - target.lng) < 0.0008
+                abs(it.lat - target.lat) < 0.0008 &&
+                abs(it.lng - target.lng) < 0.0008
         }
         if (matched != null) {
-            val u = userLatLng ?: DEFAULT_DAEGU_CENTER
+            val u = effectiveUserPos ?: DEFAULT_DAEGU_CENTER
             val cat = matched.category
             val isAcc = cat.contains("사고") || cat.contains("통제")
             val isStop = cat.contains("정지")
@@ -409,7 +538,7 @@ fun LeafletTrafficMapView(
     }
     val landmarkPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.parseColor("#475569")
+            color = android.graphics.Color.parseColor("#64748B")
             textSize = 24f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
@@ -423,34 +552,90 @@ fun LeafletTrafficMapView(
             .background(bgPaper)
             .clipToBounds()
             .onSizeChanged { if (it.width > 0 && it.height > 0) canvasSize = it }
-            .pointerInput(zoom) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    onUserDrag()
-                    val (cwx, cwy) = latLngToWorldPx(centerLat, centerLng, zoom, tileRenderPx)
-                    val next = worldPxToLatLng(cwx - dragAmount.x, cwy - dragAmount.y, zoom, tileRenderPx)
-                    centerLat = next.lat
-                    centerLng = next.lng
-                }
-            }
+            // 단일 멀티터치 제스처 루프: 핀 탭 + 한 손가락 드래그 이동 + 두 손가락 벌리기/좁히기(Pinch Zoom) 완벽 통합
             .pointerInput(Unit) {
-                detectTapGestures { tapOffset ->
-                    val snapshotPins = renderedPins.toList()
-                    val hit = snapshotPins.minByOrNull { hypot((it.x - tapOffset.x).toDouble(), (it.y - tapOffset.y).toDouble()) }
-                    if (hit != null && hypot((hit.x - tapOffset.x).toDouble(), (hit.y - tapOffset.y).toDouble()) <= 72.0) {
-                        selectedPin = hit
-                        if (hit.incident.lat != null && hit.incident.lng != null) {
-                            centerLat = hit.incident.lat
-                            centerLng = hit.incident.lng
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var totalMovePx = 0f
+                    var maxPointers = 1
+                    val tapStart = down.position
+
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        if (pressedCount > maxPointers) maxPointers = pressedCount
+
+                        val zoomChange = event.calculateZoom()
+                        val panChange = event.calculatePan()
+                        val centroid = event.calculateCentroid(useCurrent = true)
+
+                        val movedEnough = abs(zoomChange - 1f) > 0.004f || panChange.getDistance() > 1.5f
+                        if (movedEnough) {
+                            totalMovePx += panChange.getDistance() + abs(zoomChange - 1f) * 300f
+                            onUserDrag()
+
+                            val cw = max(1, canvasSize.width).toDouble()
+                            val ch = max(1, canvasSize.height).toDouble()
+                            val oldZoom = zoomFloat
+
+                            if (pressedCount >= 2 && centroid != Offset.Unspecified && abs(zoomChange - 1f) > 0.002f) {
+                                // 두 손가락 핀치 줌: 손가락 중심점(centroid)의 실제 지리 좌표를 유지하며 연속 확대·축소
+                                val (oldCwx, oldCwy) = latLngToWorldPx(centerLat, centerLng, oldZoom)
+                                val focalDx = centroid.x.toDouble() - cw / 2.0
+                                val focalDy = centroid.y.toDouble() - ch / 2.0
+                                val focalLatLng = worldPxToLatLng(oldCwx + focalDx, oldCwy + focalDy, oldZoom)
+
+                                val nextZoom = (oldZoom + log2(zoomChange.coerceIn(0.5f, 2.0f)))
+                                    .coerceIn(MIN_ZOOM_FLOAT, MAX_ZOOM_FLOAT)
+                                val (newFocalWx, newFocalWy) = latLngToWorldPx(focalLatLng.lat, focalLatLng.lng, nextZoom)
+                                val newCenter = worldPxToLatLng(
+                                    newFocalWx - focalDx - panChange.x.toDouble(),
+                                    newFocalWy - focalDy - panChange.y.toDouble(),
+                                    nextZoom,
+                                )
+                                zoomFloat = nextZoom
+                                centerLat = newCenter.lat
+                                centerLng = newCenter.lng
+                            } else if (panChange != Offset.Zero) {
+                                // 한 손가락 드래그 이동
+                                val (cwx, cwy) = latLngToWorldPx(centerLat, centerLng, oldZoom)
+                                val next = worldPxToLatLng(
+                                    cwx - panChange.x.toDouble(),
+                                    cwy - panChange.y.toDouble(),
+                                    oldZoom,
+                                )
+                                centerLat = next.lat
+                                centerLng = next.lng
+                            }
+
+                            event.changes.forEach { change ->
+                                if (change.positionChanged()) {
+                                    change.consume()
+                                }
+                            }
                         }
-                    } else {
-                        selectedPin = null
+                    } while (event.changes.any { it.pressed })
+
+                    // 움직임이 거의 없는 단일 터치였다면 핀포인트 탭(Hit-test)으로 처리
+                    if (maxPointers == 1 && totalMovePx < 22f) {
+                        val snapshotPins = renderedPins.toList()
+                        val hit = snapshotPins.minByOrNull {
+                            hypot((it.x - tapStart.x).toDouble(), (it.y - tapStart.y).toDouble())
+                        }
+                        if (hit != null && hypot((hit.x - tapStart.x).toDouble(), (hit.y - tapStart.y).toDouble()) <= 74.0) {
+                            selectedPin = hit
+                            if (hit.incident.lat != null && hit.incident.lng != null) {
+                                centerLat = hit.incident.lat
+                                centerLng = hit.incident.lng
+                            }
+                        } else {
+                            selectedPin = null
+                        }
                     }
                 }
             },
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            // tileVersion 읽기로 타일 다운로드 완료 시 즉시 재렌더링 트리거
             @Suppress("UNUSED_VARIABLE")
             val vTick = tileVersion
 
@@ -458,16 +643,17 @@ fun LeafletTrafficMapView(
             val h = size.height
             drawRect(color = bgPaper)
 
-            val (cwx, cwy) = latLngToWorldPx(centerLat, centerLng, zoom, tileRenderPx)
+            val (baseZ, tileRenderPx) = zoomParams(zoomFloat)
+            val (cwx, cwy) = latLngToWorldPx(centerLat, centerLng, zoomFloat)
             val topLeftX = cwx - w / 2.0
             val topLeftY = cwy - h / 2.0
 
             fun project(lat: Double, lng: Double): Offset {
-                val (wx, wy) = latLngToWorldPx(lat, lng, zoom, tileRenderPx)
+                val (wx, wy) = latLngToWorldPx(lat, lng, zoomFloat)
                 return Offset((wx - topLeftX).toFloat(), (wy - topLeftY).toFloat())
             }
 
-            // 1) 오프라인/초기 0ms 대구 벡터 간선도로 & 지명 스켈레톤 (절대 검은 화면이 뜨지 않도록 보장)
+            // 1) 오프라인/초기 0ms 대구 벡터 간선도로 & 지명 스켈레톤
             val skeletonRoadColor = if (isDark) Color(0xFF263547) else Color(0xFFCBD5E1)
             DAEGU_VECTOR_ROADS.forEach { poly ->
                 for (i in 0 until poly.lastIndex) {
@@ -476,7 +662,6 @@ fun LeafletTrafficMapView(
                     drawLine(color = skeletonRoadColor, start = p1, end = p2, strokeWidth = 8f)
                 }
             }
-            landmarkPaint.color = if (isDark) android.graphics.Color.parseColor("#64748B") else android.graphics.Color.parseColor("#64748B")
             DAEGU_LANDMARKS.forEach { (name, lat, lng) ->
                 val p = project(lat, lng)
                 if (p.x in -60f..(w + 60f) && p.y in -30f..(h + 30f)) {
@@ -485,18 +670,18 @@ fun LeafletTrafficMapView(
                 }
             }
 
-            // 2) 실시간 OSM/Carto 도로 타일 + 대구교통센터 공식 WMS 소통 타일(초록·노랑·빨강)
+            // 2) 실시간 OSM/Carto 도로 타일 + 대구교통센터 공식 WMS 소통 타일 (연속 핀치 줌 스케일 적용)
             val minTx = floor(topLeftX / tileRenderPx).toInt()
             val maxTx = floor((topLeftX + w) / tileRenderPx).toInt()
             val minTy = floor(topLeftY / tileRenderPx).toInt()
             val maxTy = floor((topLeftY + h) / tileRenderPx).toInt()
-            val tInt = tileRenderPx.roundToInt() + 1
+            val tInt = tileRenderPx.roundToInt() + 2
 
             for (tx in minTx..maxTx) {
                 for (ty in minTy..maxTy) {
                     val dx = (tx * tileRenderPx - topLeftX).roundToInt()
                     val dy = (ty * tileRenderPx - topLeftY).roundToInt()
-                    val baseBmp = NativeTileStore.getBaseTile(zoom, tx, ty, isDark)
+                    val baseBmp = NativeTileStore.getBaseTile(baseZ, tx, ty, isDark)
                     if (baseBmp != null) {
                         drawImage(
                             image = baseBmp,
@@ -505,7 +690,7 @@ fun LeafletTrafficMapView(
                         )
                     }
                     if (showTrafficLayer) {
-                        val wmsBmp = NativeTileStore.getDaeguWmsTile(zoom, tx, ty)
+                        val wmsBmp = NativeTileStore.getDaeguWmsTile(baseZ, tx, ty)
                         if (wmsBmp != null) {
                             drawImage(
                                 image = wmsBmp,
@@ -530,15 +715,15 @@ fun LeafletTrafficMapView(
             }
 
             // 4) 내 위치 기준 반경 N km(기본 3km) 점선 레이더 원
-            val uPos = userLatLng ?: DEFAULT_DAEGU_CENTER
+            val uPos = effectiveUserPos ?: DEFAULT_DAEGU_CENTER
             val meScreen = project(uPos.lat, uPos.lng)
             if (nearbyEnabled && nearbyRadiusKm > 0) {
                 val edgeLat = uPos.lat + (nearbyRadiusKm / 111.32)
                 val edgeScreen = project(edgeLat, uPos.lng)
-                val radPx = kotlin.math.abs(meScreen.y - edgeScreen.y)
-                if (radPx in 12f..3500f) {
+                val radPx = abs(meScreen.y - edgeScreen.y)
+                if (radPx in 12f..6000f) {
                     drawCircle(
-                        color = Color(0x1800A8FF),
+                        color = Color(0x1400A8FF),
                         radius = radPx,
                         center = meScreen,
                     )
@@ -578,15 +763,13 @@ fun LeafletTrafficMapView(
                     else -> "공사"
                 }
 
-                if (p.x in -120f..(w + 120f) && p.y in -120f..(h + 120f)) {
-                    // 발광 파동 링
+                if (p.x in -140f..(w + 140f) && p.y in -140f..(h + 140f)) {
                     drawCircle(
                         color = pinColor.copy(alpha = (1f - pulse) * (if (inRad) 0.65f else 0.35f)),
                         radius = 16f + pulse * 30f,
                         center = Offset(p.x, p.y - 20f),
                         style = Stroke(width = 4f),
                     )
-                    // 물방울 핀 본체
                     val pinPath = Path().apply {
                         moveTo(p.x, p.y)
                         cubicTo(p.x - 22f, p.y - 20f, p.x - 24f, p.y - 46f, p.x, p.y - 46f)
@@ -597,7 +780,6 @@ fun LeafletTrafficMapView(
                     drawPath(path = pinPath, color = Color.White, style = Stroke(width = 3.5f))
                     drawCircle(color = Color.White, radius = 7.5f, center = Offset(p.x, p.y - 28f))
 
-                    // 핀 옆 한글 라벨 박스
                     val shortTitle = inc.locationText.ifBlank { inc.title }.take(9)
                     val sev = if (inc.severity.isNotBlank()) " ${inc.severity}" else ""
                     val label = "[$badge] $shortTitle$sev"
@@ -640,7 +822,7 @@ fun LeafletTrafficMapView(
                 radius = 22f + pulse * 18f,
                 center = meScreen,
             )
-            rotate(degrees = bearingDeg, pivot = meScreen) {
+            rotate(degrees = effectiveBearing, pivot = meScreen) {
                 if (pointerStyle == "CAR") {
                     drawRoundRect(
                         color = Color(0xFF00E5FF),
@@ -669,46 +851,58 @@ fun LeafletTrafficMapView(
             }
         }
 
-        // 우측 하단 네이티브 확대/축소 [+] [-] 컨트롤
+        // 우측 하단: 원클릭 [◎ 내 위치] + 초고배율 [＋] [－] 컨트롤 (대시보드 & 전체화면 공통)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .padding(end = 8.dp, bottom = controlsBottomPadding),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
+            Text(
+                text = if (effectiveUserPos != null) "◎ 내 위치" else "◎ 내 위치 찾기",
+                color = T800Colors.BgPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier
+                    .background(T800Colors.HudCyan)
+                    .border(1.dp, Color.White, RectangleShape)
+                    .clickable { jumpToMyLocation() }
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+            )
             Text(
                 text = "＋",
                 color = T800Colors.HudCyan,
-                fontSize = 16.sp,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.ExtraBold,
                 modifier = Modifier
-                    .background(Color(0xE60B0E14))
+                    .background(Color(0xEB0B0E14))
                     .border(1.dp, T800Colors.HudCyan, RectangleShape)
-                    .clickable { zoom = min(17, zoom + 1) }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .clickable { zoomFloat = min(MAX_ZOOM_FLOAT, zoomFloat + 0.85f) }
+                    .padding(horizontal = 11.dp, vertical = 5.dp),
             )
             Text(
                 text = "－",
                 color = T800Colors.HudCyan,
-                fontSize = 16.sp,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.ExtraBold,
                 modifier = Modifier
-                    .background(Color(0xE60B0E14))
+                    .background(Color(0xEB0B0E14))
                     .border(1.dp, T800Colors.HudCyan, RectangleShape)
-                    .clickable { zoom = max(10, zoom - 1) }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .clickable { zoomFloat = max(MIN_ZOOM_FLOAT, zoomFloat - 0.85f) }
+                    .padding(horizontal = 11.dp, vertical = 5.dp),
             )
         }
 
         // 좌측 하단 실시간 네이티브 지도 상태 배지
         Text(
-            text = "네이티브GIS Z$zoom · 타일${NativeTileStore.loadedBaseTilesCount} · 소통${NativeTileStore.loadedWmsTilesCount} · 핀${pinpoints.size}",
+            text = "Z${"%.1f".format(zoomFloat)} · 핀${pinpoints.size}${if (effectiveUserPos != null) " · GPS수신" else ""}",
             color = T800Colors.HudCyan,
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(6.dp)
+                .padding(start = 6.dp, bottom = controlsBottomPadding)
                 .background(Color(0xD90B0E14))
                 .border(1.dp, T800Colors.BorderMetal, RectangleShape)
                 .padding(horizontal = 6.dp, vertical = 3.dp),

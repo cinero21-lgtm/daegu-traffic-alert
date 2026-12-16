@@ -1,7 +1,7 @@
 # HANDOFF — Daegu Traffic Alert (T-800 HUD)
 
-- **갱신 시각:** 2026-12-15
-- **기준 빌드:** Android **`B37`** (`DTA-b37.apk`, GitHub Release `b37`)
+- **갱신 시각:** 2026-12-16
+- **기준 빌드:** Android **`B38`** (`DTA-b38.apk`, GitHub Release `b38`)
 - **저장소:** https://github.com/cinero21-lgtm/daegu-traffic-alert (private, default branch: `main`)
 
 ---
@@ -23,7 +23,8 @@
 | `B34` | **구글맵 대체 정식 인앱 GIS 엔진(Leaflet 1.9.4 로컬 번들) 전면 교체 + 대구 전역 핀포인트 항시 표시**: 기존 `<canvas>` 제거, `assets/leaflet/daegu_map.html` + 한글 주간 OSM 기본 + 대구 WMS(`atms3:moct_link`) + `fetchDaeguAllLivePinpoints()`로 3km/경로 여부와 무관하게 대구 전역 실측 이벤트 최대 35건 발광 핀포인트 마커(탭 시 상세 팝업) + 초기 줌 `13` + `[핀전체]` 버튼 | `assets/leaflet/*`, `StandaloneTrafficEngine.kt`, `DaeguMapScreen.kt`, `MainActivity.kt` |
 | `B35` | **대시보드 내장 실시간 교통 핀포인트 지도 중심 구동 전환**: 앱 첫 화면(교통이벤트 알림 현황 대시보드) 최상단 핵심 영역에 실시간 Leaflet 핀포인트 지도 직접 배치 (`LeafletTrafficMapView` 공통 컴포넌트 분리, `requestDisallowInterceptTouchEvent`로 스크롤-지도 터치 충돌 방지, `mapReady` 타이밍 보강), 지도 아래 실시간 이벤트 문구 탭 시 대시보드 지도에서 즉시 핀포인트 포커스+팝업, `[전체화면]` 1탭 확장 | `LeafletTrafficMapView.kt`, `DashboardScreen.kt`, `DaeguMapScreen.kt`, `MainActivity.kt` |
 | `B36` | **대시보드 검은 화면(지도 미표현) 4중 원인 완벽 복구 (WebView 시도)** | `LeafletTrafficMapView.kt`, `daegu_map.html` |
-| **`B37`** | **WebView 완전 폐기 → 100% 순수 네이티브 Jetpack Compose GIS 지도 엔진 전면 전환(Pivot)**: 삼성폰에서 `AndroidView(WebView)` 자체가 검은 화면으로 실패하던 근본 원인을 완전히 제거. T-800 그래픽에서 실기기 렌더링이 이미 검증된 **순수 Compose `Canvas` + Kotlin `HttpURLConnection`/`BitmapFactory` + `LruCache`**로 아키텍처 전면 전환. ① 0ms 즉시 대구 벡터 간선도로·한글 지명 베이스 표시(절대 검은 화면 불가), ② 네이티브 HTTP 타일 로더(OSM 한글 타일 + Voyager 폴백 + 대구교통센터 공식 WMS 소통 투명 PNG 타일), ③ 한글 라벨 발광 핀포인트 + 네이티브 탭 팝업 카드 + `[+]/[-]` 줌 & 드래그 | `LeafletTrafficMapView.kt`, `StandaloneTrafficEngine.kt`, `DaeguMapScreen.kt` |
+| `B37` | **WebView 완전 폐기 → 100% 순수 네이티브 Jetpack Compose GIS 지도 엔진 전면 전환(Pivot)**: 삼성폰에서 `AndroidView(WebView)` 자체가 검은 화면으로 실패하던 근본 원인을 완전히 제거. T-800 그래픽에서 실기기 렌더링이 이미 검증된 **순수 Compose `Canvas` + Kotlin `HttpURLConnection`/`BitmapFactory` + `LruCache`**로 아키텍처 전면 전환. ① 0ms 즉시 대구 벡터 간선도로·한글 지명 베이스 표시(절대 검은 화면 불가), ② 네이티브 HTTP 타일 로더(OSM 한글 타일 + Voyager 폴백 + 대구교통센터 공식 WMS 소통 투명 PNG 타일), ③ 한글 라벨 발광 핀포인트 + 네이티브 탭 팝업 카드 + `[+]/[-]` 줌 & 드래그 | `LeafletTrafficMapView.kt`, `StandaloneTrafficEngine.kt`, `DaeguMapScreen.kt` |
+| **`B38`** | **원클릭 `[◎ 내 위치]` 이동 + 두 손가락 핀치 줌(Pinch-to-Zoom) + `Z20.5` 초고배율 확대 (대시보드 & 전체화면 공통)**: 단일 `awaitEachGesture` 멀티터치 루프로 핀 탭·1손 드래그·2손 손가락 중심점 기준 60fps 연속 확대/축소 통합, 타일 `Z19` + 연속 오버줌 `Z20.5` 지원, 대시보드·전체화면 양쪽 모두 `[◎ 내 위치]` 원클릭 이동 및 하단 컨트롤 여백(`controlsBottomPadding=116.dp`) 정렬 | `LeafletTrafficMapView.kt`, `DaeguMapScreen.kt`, `DashboardScreen.kt` |
 
 ---
 

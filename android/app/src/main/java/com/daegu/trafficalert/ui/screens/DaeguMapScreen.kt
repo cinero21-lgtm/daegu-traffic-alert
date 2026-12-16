@@ -162,6 +162,7 @@ fun DaeguMapScreen(
     var focusedLatLng by remember { mutableStateOf<WaypointLatLng?>(null) }
     var fitRouteSeq by remember { mutableIntStateOf(0) }
     var fitPinsSeq by remember { mutableIntStateOf(0) }
+    var centerMyLocSeq by remember { mutableIntStateOf(0) }
     var showTrafficLayer by remember { mutableStateOf(true) }
     var mapTheme by remember { mutableStateOf("LIGHT") }
     var showHistoryLog by remember { mutableStateOf(false) }
@@ -428,16 +429,22 @@ fun DaeguMapScreen(
             pointerStyle = pointerStyle,
             fitRouteSeq = fitRouteSeq,
             fitPinsSeq = fitPinsSeq,
+            centerMyLocationSeq = centerMyLocSeq,
             focusedLatLng = focusedLatLng,
             showTrafficLayer = showTrafficLayer,
             mapTheme = mapTheme,
             nearbyEnabled = nearbyEnabled,
             nearbyRadiusKm = nearbyRadiusKm,
             hasLocationPermission = hasLocationPermission,
+            controlsBottomPadding = 116.dp,
             onUserDrag = { autoFollow = false },
+            onMyLocationClicked = {
+                autoFollow = true
+                focusedLatLng = null
+            },
             onEngineReady = { eng ->
                 activeMapEngine = eng
-                mapDiagnostic = "Leaflet 대구 교통지도 · 핀포인트 탭 시 상세 팝업"
+                mapDiagnostic = "두 손가락 핀치 줌(최대 Z20.5) · [◎ 내 위치] 지원"
             },
         )
 
@@ -659,23 +666,6 @@ fun DaeguMapScreen(
                         }
                     }
                 }
-            }
-        }
-
-        // 내 위치로 복귀 플로팅 버튼 (지도 드래그 또는 이벤트 포커스 시 노출)
-        if (!autoFollow) {
-            Button(
-                onClick = {
-                    autoFollow = true
-                    focusedLatLng = null
-                },
-                shape = RectangleShape,
-                colors = ButtonDefaults.buttonColors(containerColor = T800Colors.HudCyan),
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 12.dp, bottom = 110.dp),
-            ) {
-                Text("내 위치로 복귀", color = T800Colors.BgPrimary, fontWeight = FontWeight.Bold)
             }
         }
 

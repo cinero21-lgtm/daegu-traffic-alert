@@ -112,6 +112,7 @@ fun DashboardScreen(
                 ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         }
         var dashFitPinsSeq by remember { mutableIntStateOf(0) }
+        var dashMyLocSeq by remember { mutableIntStateOf(0) }
         var dashTheme by remember { mutableStateOf("LIGHT") }
         var dashFocused by remember { mutableStateOf<WaypointLatLng?>(null) }
 
@@ -253,6 +254,19 @@ fun DashboardScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(
+                            text = "내위치",
+                            color = T800Colors.BgPrimary,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .background(Color(0xFF00E676))
+                                .clickable {
+                                    dashFocused = null
+                                    dashMyLocSeq += 1
+                                }
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                        )
+                        Text(
                             text = "핀전체",
                             color = T800Colors.HudAmber,
                             style = MaterialTheme.typography.labelSmall,
@@ -301,6 +315,7 @@ fun DashboardScreen(
                         autoFollow = false,
                         viewMode = "MAP",
                         fitPinsSeq = dashFitPinsSeq,
+                        centerMyLocationSeq = dashMyLocSeq,
                         focusedLatLng = dashFocused,
                         showTrafficLayer = true,
                         mapTheme = dashTheme,
