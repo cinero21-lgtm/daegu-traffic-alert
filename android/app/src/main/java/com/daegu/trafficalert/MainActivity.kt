@@ -42,6 +42,7 @@ import com.daegu.trafficalert.ui.screens.DaeguMapScreen
 import com.daegu.trafficalert.ui.screens.DashboardScreen
 import com.daegu.trafficalert.ui.screens.IncidentListScreen
 import com.daegu.trafficalert.ui.screens.ProfileSetupScreen
+import com.daegu.trafficalert.data.AlertActivationGateStore
 import com.daegu.trafficalert.ui.screens.SplashScreen
 import com.daegu.trafficalert.ui.theme.T800Theme
 import kotlinx.coroutines.delay
@@ -66,8 +67,19 @@ class MainActivity : ComponentActivity() {
     private val requestLocationLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ -> }
 
+    override fun onResume() {
+        super.onResume()
+        AlertActivationGateStore.recordUserAppLaunch(this)
+    }
+
+    override fun onPause() {
+        AlertActivationGateStore.markAppPaused()
+        super.onPause()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AlertActivationGateStore.recordUserAppLaunch(this)
         // Android 15(targetSdk 35)는 edge-to-edge 강제 → 상태바/제스처바/노치 인셋을 직접 반영해야 메뉴가 화면 밖으로 밀리지 않음
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),

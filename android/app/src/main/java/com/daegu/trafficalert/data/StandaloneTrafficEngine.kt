@@ -502,8 +502,8 @@ object StandaloneTrafficEngine {
                 runCatching { prefs.updatePlaceHourBaseline(place.id, isWeekday, hourOfDay, obsSpeed) }
             }
 
-            // 정체 예상(60점+) / 정체 임박(80점+) 시 상태바 알림 발송
-            if (fireAlertIfNeeded && policyAllows && forecast.level.rank >= ForecastLevel.LIKELY.rank) {
+            // 허위 반복 알림 원천 차단: 즐겨찾기 지점 예측은 지도 UI 배지 갱신만 수행하고 상태바 푸시는 발송하지 않는다.
+            if (false && fireAlertIfNeeded && policyAllows && forecast.level.rank >= ForecastLevel.LIKELY.rank) {
                 if (prefs.canFireForecastAlert(place.id, nowMs)) {
                     prefs.recordForecastAlertFired(place.id, nowMs)
                     val grade = if (forecast.level == ForecastLevel.IMMINENT) TrafficGrade.DANGER else TrafficGrade.WARNING
@@ -706,7 +706,7 @@ object StandaloneTrafficEngine {
                 evaluatedAt = currentIso(),
             )
             TrafficDatabase.get(context).alertDao().upsert(alertEntity)
-            TrafficNotifier.show(context, grade, 0, "${match.directionLabel} ${match.distanceKm}km", msg)
+            // 허위 반복 알림 차단: 반경 스캔은 인앱 목록/지도 핀포인트만 갱신하고 상태바 푸시는 단일 LiveRoadControlEngine만 담당한다.
             sentKeys.add(match.dedupKey)
         }
         prefs.recordNearbyCooldowns(sentKeys, nowMs)
@@ -991,7 +991,7 @@ object StandaloneTrafficEngine {
             )
             TrafficDatabase.get(context).alertDao().upsert(alertEntity)
             prefs.recordAlertSent(notifyGrade)
-            TrafficNotifier.show(context, notifyGrade, snap.deltaMin, snap.recommendedLeaveAt, snap.summaryOneLine)
+            // 허위 반복 알림 차단: 경로 스냅샷 갱신 시 상태바 자동 푸시 중단 (단일 LiveRoadControlEngine만 발송)
         }
     }
 
@@ -1230,14 +1230,7 @@ object StandaloneTrafficEngine {
             val cooldownMs = warning.cooldownMin * 60_000L
             if (allowed && (nowMs - lastFired) >= cooldownMs) {
                 forwardCooldowns[warning.cooldownKey] = nowMs
-                TrafficNotifier.show(
-                    context = context,
-                    grade = TrafficGrade.WARNING,
-                    deltaMin = 0,
-                    recommendedLeaveAt = warning.mode.badgeKo,
-                    messageOneLine = "⚠️ ${warning.headline} · ${warning.detailOneLine}",
-                )
-                // V2 단일 음성 관제 원칙: 음성 발화는 TrafficMonitorService(LiveRoadControlEngine)만 전담한다.
+                // V2 단일 관제 원칙: 상태바 푸시 및 음성 발화는 TrafficMonitorService(LiveRoadControlEngine)만 전담한다.
             }
         }
     }
@@ -1316,15 +1309,7 @@ object StandaloneTrafficEngine {
             )
             if (allowed && canFire) {
                 corridorCooldowns[alert.cooldownKey] = nowMs to alert.escalationRank
-                val grade = if (alert.certainty == AlertCertainty.CONFIRMED_INCIDENT) TrafficGrade.DANGER else TrafficGrade.WARNING
-                TrafficNotifier.show(
-                    context = context,
-                    grade = grade,
-                    deltaMin = 0,
-                    recommendedLeaveAt = alert.certainty.badgeKo,
-                    messageOneLine = "${alert.headline} · ${alert.detailOneLine}",
-                )
-                // V2 단일 음성 관제 원칙: 중복 발화 방지를 위해 여기서는 상태바 알림만 표시한다.
+                // V2 단일 관제 원칙: 중복 알림 방지를 위해 인앱 배너 상태만 갱신한다.
             }
         }
     }

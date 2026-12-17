@@ -21,11 +21,13 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.daegu.trafficalert.MainActivity
 import com.daegu.trafficalert.R
+import com.daegu.trafficalert.data.AlertActivationGateStore
 import com.daegu.trafficalert.data.LiveItsIncident
 import com.daegu.trafficalert.data.RouteLearningRepository
 import com.daegu.trafficalert.data.StandaloneTrafficEngine
 import com.daegu.trafficalert.data.TrafficDatabase
 import com.daegu.trafficalert.data.TrafficPreferencesStore
+import com.daegu.trafficalert.domain.AlertGateBlockReason
 import com.daegu.trafficalert.domain.ApproachDetector
 import com.daegu.trafficalert.domain.ApproachState
 import com.daegu.trafficalert.domain.CongestionLevel
@@ -488,7 +490,14 @@ class TrafficMonitorService : Service() {
         lastLiveDecisionReason = liveSnap.decisionReason
 
         val liveNarration = liveSnap.spokenNarration
-        if (liveSnap.activeRule != ControlRuleId.NONE && !liveNarration.isNullOrBlank()) {
+        // 다음날 1회 첫 실행 게이트 & 야간(22~06시) 사용자 직접 구동 전용 게이트 검증
+        val alertGate = AlertActivationGateStore.evaluateNow(applicationContext, userStartedMonitorSession = true)
+        if (alertGate == AlertGateBlockReason.NOT_LAUNCHED_TODAY && !_uiState.value.mockSimulationActive) {
+            // 자정이 지나 다음날이 되었고 아직 사용자가 앱을 1회 구동하지 않았다면 관제 자동 대기(종료)
+            stopSelf()
+            return
+        }
+        if (alertGate == AlertGateBlockReason.ALLOWED && liveSnap.activeRule != ControlRuleId.NONE && !liveNarration.isNullOrBlank()) {
             lastPreemptiveHeadline = liveSnap.headline
             lastPreemptiveDetail = "${liveSnap.decisionReason} · 전방 ${liveSnap.forwardLinkCount}링크"
             val trigger = when (liveSnap.activeRule) {

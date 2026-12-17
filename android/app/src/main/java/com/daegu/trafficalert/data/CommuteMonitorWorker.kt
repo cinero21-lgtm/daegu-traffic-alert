@@ -13,6 +13,7 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.daegu.trafficalert.domain.AlertGateBlockReason
 import com.daegu.trafficalert.domain.CommuteProfile
 import com.daegu.trafficalert.domain.DepartureCalculator
 import kotlinx.coroutines.flow.first
@@ -29,12 +30,18 @@ class CommuteMonitorWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        // 다음날 앱 1회 첫 실행 전이거나 야간(22~06시)에는 백그라운드 자동 동작·알림을 전면 차단한다.
+        val gate = AlertActivationGateStore.evaluateNow(applicationContext, userStartedMonitorSession = false)
+        if (gate != AlertGateBlockReason.ALLOWED) {
+            return Result.success()
+        }
+
         val prefs = TrafficPreferencesStore(applicationContext)
         val itsKey = prefs.itsApiKeyFlow.first()
         val googleKey = prefs.googleMapsKeyFlow.first()
         val serverUrl = prefs.customServerUrlFlow.first()
 
-        // 1) 내 주변 반경 N km(기본 3km) 도로상황 감시가 켜져 있으면 최근 GPS 위치 기준 실측 점검
+        // 백그라운드 워커는 화면 캐시 갱신만 조용히 수행하며, 허위 반복 알림을 절대 발송하지 않는다(fireAlertIfNeeded = false).
         val nearbyEnabled = prefs.nearby3kmEnabledFlow.first()
         if (nearbyEnabled) {
             val radiusKm = prefs.nearbyRadiusKmFlow.first().toDouble()
@@ -54,7 +61,7 @@ class CommuteMonitorWorker(
                         userLng = lastLoc.second,
                         radiusKm = radiusKm,
                         itsApiKey = itsKey,
-                        fireAlertIfNeeded = true,
+                        fireAlertIfNeeded = false,
                     )
                     val places = prefs.frequentPlacesFlow.first()
                     val corridors = prefs.frequentCorridorsFlow.first()
@@ -67,20 +74,19 @@ class CommuteMonitorWorker(
                         context = applicationContext,
                         places = places,
                         livePinpoints = livePins,
-                        fireAlertIfNeeded = true,
+                        fireAlertIfNeeded = false,
                     )
                 }
             }
         }
 
-        // 2) 등록된 출퇴근/주행 프로필 감시
+        // 2) 등록된 출퇴근/주행 프로필 캐시 갱신 (백그라운드 자동 푸시 차단)
         val profile = prefs.getSavedProfile() ?: return Result.success()
 
         if (!isWithinWatchWindow(profile)) {
             return Result.success()
         }
 
-        // 원격 서버 주소가 설정돼 있으면 먼저 시도, 아니면 독립 ITS/Google 수집 실행
         if (serverUrl.isNotBlank()) {
             val remoteOk = TrafficApiClient(serverUrl).fetchDashboard(profile.profileId).getOrNull()
             if (remoteOk != null) {
@@ -94,7 +100,7 @@ class CommuteMonitorWorker(
             profile = profile,
             itsApiKey = itsKey,
             googleMapsKey = googleKey,
-            fireAlertIfNeeded = true,
+            fireAlertIfNeeded = false,
         )
         // [중간 수정] 공공데이터 수집 실패(OUTAGE)인데도 성공으로 보고해 WorkManager 재시도가 동작하지 않았다
         return if (snapshot.apiStatus == "OUTAGE") Result.retry() else Result.success()

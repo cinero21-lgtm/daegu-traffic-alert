@@ -11,6 +11,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.daegu.trafficalert.data.AlertActivationGateStore
+import com.daegu.trafficalert.domain.AlertGateBlockReason
 
 /**
  * 등록된 내 차 블루투스 연결/해제를 감지해 관제를 무조작(Zero-Touch) 자동 시작·종료한다.
@@ -41,7 +43,10 @@ class CarBluetoothReceiver : BroadcastReceiver() {
         if (devName.isBlank() || !devName.equals(savedCar, ignoreCase = true)) return
 
         if (action == BluetoothDevice.ACTION_ACL_CONNECTED) {
-            TrafficMonitorService.startWithAutoGreeting(context)
+            // 다음날 첫 구동 전이거나 야간(22~06시)에는 블루투스 자동 시작도 차단 (오직 앱 직접 구동 시에만 개시)
+            if (AlertActivationGateStore.evaluateNow(context, userStartedMonitorSession = false) == AlertGateBlockReason.ALLOWED) {
+                TrafficMonitorService.startWithAutoGreeting(context)
+            }
         } else {
             TrafficMonitorService.stop(context)
         }
