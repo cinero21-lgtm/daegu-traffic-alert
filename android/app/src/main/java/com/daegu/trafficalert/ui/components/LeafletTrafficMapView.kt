@@ -412,6 +412,7 @@ fun LeafletTrafficMapView(
     customAlertImagePath: String? = null,
     onAttachAlertImage: () -> Unit = {},
     onPinCurrentLocation: (Double, Double) -> Unit = { _, _ -> },
+    onMapTouchingChange: (Boolean) -> Unit = {},
     onUserDrag: () -> Unit = {},
     onMyLocationClicked: () -> Unit = {},
     onEngineReady: (String) -> Unit = {},
@@ -664,91 +665,118 @@ fun LeafletTrafficMapView(
         modifier = modifier
             .background(bgPaper)
             .clipToBounds()
-            .onSizeChanged { if (it.width > 0 && it.height > 0) canvasSize = it }
-            // 단일 멀티터치 제스처 루프: 핀 탭 + 한 손가락 드래그 이동 + 두 손가락 벌리기/좁히기(Pinch Zoom) 완벽 통합
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    var totalMovePx = 0f
-                    var maxPointers = 1
-                    val tapStart = down.position
+            .onSizeChanged { if (it.width > 0 && it.height > 0) canvasSize = it },
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                // 부모 스크롤(verticalScroll) 가로채기 원천 차단 + 두 손가락 거리 비율 직접 계산(Pinch Zoom) + 드래그 + 핀 탭
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        onMapTouchingChange(true)
+                        var totalMovePx = 0f
+                        var maxPointers = 1
+                        val tapStart = down.position
+                        var prevPinchDist = 0f
+                        var prevPinchMid: Offset? = null
+                        var prevSinglePos = down.position
 
-                    do {
-                        val event = awaitPointerEvent()
-                        val pressedCount = event.changes.count { it.pressed }
-                        if (pressedCount > maxPointers) maxPointers = pressedCount
+                        try {
+                            do {
+                                val event = awaitPointerEvent()
+                                val active = event.changes.filter { it.pressed }
+                                val pressedCount = active.size
+                                if (pressedCount > maxPointers) maxPointers = pressedCount
 
-                        val zoomChange = event.calculateZoom()
-                        val panChange = event.calculatePan()
-                        val centroid = event.calculateCentroid(useCurrent = true)
+                                val cw = max(1, canvasSize.width).toDouble()
+                                val ch = max(1, canvasSize.height).toDouble()
+                                val oldZoom = zoomFloat
 
-                        val movedEnough = abs(zoomChange - 1f) > 0.004f || panChange.getDistance() > 1.5f
-                        if (movedEnough) {
-                            totalMovePx += panChange.getDistance() + abs(zoomChange - 1f) * 300f
-                            onUserDrag()
+                                if (pressedCount >= 2) {
+                                    val p0 = active[0].position
+                                    val p1 = active[1].position
+                                    val currDist = hypot((p1.x - p0.x).toDouble(), (p1.y - p0.y).toDouble()).toFloat()
+                                    val currMid = Offset((p0.x + p1.x) / 2f, (p0.y + p1.y) / 2f)
 
-                            val cw = max(1, canvasSize.width).toDouble()
-                            val ch = max(1, canvasSize.height).toDouble()
-                            val oldZoom = zoomFloat
+                                    if (prevPinchDist > 10f && currDist > 10f && prevPinchMid != null) {
+                                        val scaleRatio = (currDist / prevPinchDist).coerceIn(0.5f, 2.0f)
+                                        val panDx = (currMid.x - prevPinchMid.x).toDouble()
+                                        val panDy = (currMid.y - prevPinchMid.y).toDouble()
+                                        if (abs(scaleRatio - 1f) > 0.002f || hypot(panDx, panDy) > 0.5) {
+                                            totalMovePx += 50f
+                                            onUserDrag()
+                                            val (oldCwx, oldCwy) = latLngToWorldPx(centerLat, centerLng, oldZoom)
+                                            val focalDx = currMid.x.toDouble() - cw / 2.0
+                                            val focalDy = currMid.y.toDouble() - ch / 2.0
+                                            val focalLatLng = worldPxToLatLng(oldCwx + focalDx, oldCwy + focalDy, oldZoom)
 
-                            if (pressedCount >= 2 && centroid != Offset.Unspecified && abs(zoomChange - 1f) > 0.002f) {
-                                // 두 손가락 핀치 줌: 손가락 중심점(centroid)의 실제 지리 좌표를 유지하며 연속 확대·축소
-                                val (oldCwx, oldCwy) = latLngToWorldPx(centerLat, centerLng, oldZoom)
-                                val focalDx = centroid.x.toDouble() - cw / 2.0
-                                val focalDy = centroid.y.toDouble() - ch / 2.0
-                                val focalLatLng = worldPxToLatLng(oldCwx + focalDx, oldCwy + focalDy, oldZoom)
-
-                                val nextZoom = (oldZoom + log2(zoomChange.coerceIn(0.5f, 2.0f)))
-                                    .coerceIn(MIN_ZOOM_FLOAT, MAX_ZOOM_FLOAT)
-                                val (newFocalWx, newFocalWy) = latLngToWorldPx(focalLatLng.lat, focalLatLng.lng, nextZoom)
-                                val newCenter = worldPxToLatLng(
-                                    newFocalWx - focalDx - panChange.x.toDouble(),
-                                    newFocalWy - focalDy - panChange.y.toDouble(),
-                                    nextZoom,
-                                )
-                                zoomFloat = nextZoom
-                                centerLat = newCenter.lat
-                                centerLng = newCenter.lng
-                            } else if (panChange != Offset.Zero) {
-                                // 한 손가락 드래그 이동
-                                val (cwx, cwy) = latLngToWorldPx(centerLat, centerLng, oldZoom)
-                                val next = worldPxToLatLng(
-                                    cwx - panChange.x.toDouble(),
-                                    cwy - panChange.y.toDouble(),
-                                    oldZoom,
-                                )
-                                centerLat = next.lat
-                                centerLng = next.lng
-                            }
-
-                            event.changes.forEach { change ->
-                                if (change.positionChanged()) {
-                                    change.consume()
+                                            val nextZoom = (oldZoom + log2(scaleRatio)).coerceIn(MIN_ZOOM_FLOAT, MAX_ZOOM_FLOAT)
+                                            val (newFocalWx, newFocalWy) = latLngToWorldPx(focalLatLng.lat, focalLatLng.lng, nextZoom)
+                                            val newCenter = worldPxToLatLng(
+                                                newFocalWx - focalDx - panDx,
+                                                newFocalWy - focalDy - panDy,
+                                                nextZoom,
+                                            )
+                                            zoomFloat = nextZoom
+                                            centerLat = newCenter.lat
+                                            centerLng = newCenter.lng
+                                        }
+                                    }
+                                    prevPinchDist = currDist
+                                    prevPinchMid = currMid
+                                    event.changes.forEach { it.consume() }
+                                } else if (pressedCount == 1) {
+                                    val curPos = active[0].position
+                                    if (prevPinchDist > 0f) {
+                                        // 2손가락→1손가락 전환 직후 좌표 점프 방지
+                                        prevPinchDist = 0f
+                                        prevPinchMid = null
+                                        prevSinglePos = curPos
+                                    } else {
+                                        val dx = curPos.x - prevSinglePos.x
+                                        val dy = curPos.y - prevSinglePos.y
+                                        val stepDist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                                        if (stepDist > 1.0f) {
+                                            totalMovePx += stepDist
+                                            onUserDrag()
+                                            val (cwx, cwy) = latLngToWorldPx(centerLat, centerLng, oldZoom)
+                                            val next = worldPxToLatLng(
+                                                cwx - dx.toDouble(),
+                                                cwy - dy.toDouble(),
+                                                oldZoom,
+                                            )
+                                            centerLat = next.lat
+                                            centerLng = next.lng
+                                            prevSinglePos = curPos
+                                        }
+                                    }
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
                                 }
-                            }
+                            } while (event.changes.any { it.pressed })
+                        } finally {
+                            onMapTouchingChange(false)
                         }
-                    } while (event.changes.any { it.pressed })
 
-                    // 움직임이 거의 없는 단일 터치였다면 핀포인트 탭(Hit-test)으로 처리
-                    if (maxPointers == 1 && totalMovePx < 22f) {
-                        val snapshotPins = renderedPins.toList()
-                        val hit = snapshotPins.minByOrNull {
-                            hypot((it.x - tapStart.x).toDouble(), (it.y - tapStart.y).toDouble())
-                        }
-                        if (hit != null && hypot((hit.x - tapStart.x).toDouble(), (hit.y - tapStart.y).toDouble()) <= 74.0) {
-                            selectedPin = hit
-                            if (hit.incident.lat != null && hit.incident.lng != null) {
-                                centerLat = hit.incident.lat
-                                centerLng = hit.incident.lng
+                        // 움직임이 거의 없는 단일 터치였다면 핀포인트 탭(Hit-test)으로 처리
+                        if (maxPointers == 1 && totalMovePx < 22f) {
+                            val snapshotPins = renderedPins.toList()
+                            val hit = snapshotPins.minByOrNull {
+                                hypot((it.x - tapStart.x).toDouble(), (it.y - tapStart.y).toDouble())
                             }
-                        } else {
-                            selectedPin = null
+                            if (hit != null && hypot((hit.x - tapStart.x).toDouble(), (hit.y - tapStart.y).toDouble()) <= 74.0) {
+                                selectedPin = hit
+                                if (hit.incident.lat != null && hit.incident.lng != null) {
+                                    centerLat = hit.incident.lat
+                                    centerLng = hit.incident.lng
+                                }
+                            } else {
+                                selectedPin = null
+                            }
                         }
                     }
-                }
-            },
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+                },
+        ) {
             @Suppress("UNUSED_VARIABLE")
             val vTick = tileVersion
 

@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity() {
                 val frequentPlaces by prefs.frequentPlacesFlow.collectAsState(initial = emptyList())
                 val frequentCorridors by prefs.frequentCorridorsFlow.collectAsState(initial = emptyList())
                 val customAlertImagePath by prefs.customAlertImagePathFlow.collectAsState(initial = null)
+                val sourceTelemetry by StandaloneTrafficEngine.telemetryFlow.collectAsState()
                 val alerts by alertDao.observeRecentAlerts().collectAsState(initial = emptyList())
                 val imagePickerLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.GetContent()
@@ -192,6 +193,7 @@ class MainActivity : ComponentActivity() {
                         frequentPlaces = frequentPlaces,
                         frequentCorridors = frequentCorridors,
                         customAlertImagePath = customAlertImagePath,
+                        sourceTelemetry = sourceTelemetry,
                         onAttachAlertImage = { imagePickerLauncher.launch("image/*") },
                         onPinCurrentLocation = { lat, lng ->
                             scope.launch {
@@ -359,6 +361,16 @@ class MainActivity : ComponentActivity() {
                         onSaveOutdoorConfig = { newIts, newGoogle, newUrl ->
                             scope.launch {
                                 prefs.saveOutdoorConfig(newIts, newGoogle, newUrl)
+                                val effectiveIts = newIts?.trim()?.ifBlank { itsKey } ?: itsKey
+                                runCatching {
+                                    StandaloneTrafficEngine.fetchDaeguCctvCatalog(effectiveIts, forceRefresh = true)
+                                    val refreshed = StandaloneTrafficEngine.fetchDaeguAllLivePinpoints(
+                                        itsApiKey = effectiveIts,
+                                        frequentPlaces = frequentPlaces,
+                                        frequentCorridors = frequentCorridors,
+                                    )
+                                    if (refreshed.isNotEmpty()) nearbyPinpoints = refreshed
+                                }
                             }
                         },
                         onSave = { profile ->

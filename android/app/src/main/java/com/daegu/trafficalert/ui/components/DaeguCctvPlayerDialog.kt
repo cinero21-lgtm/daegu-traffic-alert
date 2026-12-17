@@ -9,7 +9,12 @@ import android.view.TextureView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.positionChanged
+import kotlin.math.abs
+import kotlin.math.hypot
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -207,12 +212,7 @@ fun DaeguCctvPlayerDialog(
                     .background(Color.Black)
                     .border(1.dp, T800Colors.BorderMetal, RectangleShape)
                     .clipToBounds()
-                    .onSizeChanged { videoBoxSize = it }
-                    .pointerInput(current.node.streamUrl) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            applyZoom(zoomScale * zoom, pan.x, pan.y)
-                        }
-                    },
+                    .onSizeChanged { videoBoxSize = it },
                 contentAlignment = Alignment.Center,
             ) {
                 key(current.node.streamUrl, retrySeq) {
@@ -277,6 +277,56 @@ fun DaeguCctvPlayerDialog(
                         },
                     )
                 }
+
+                // TextureView 위에 투명 터치 캡처 레이어를 배치해 두 손가락 확대·축소와 드래그를 100% 수신
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(current.node.streamUrl) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                var prevDist = 0f
+                                var prevMid: Offset? = null
+                                var prevSingle = down.position
+                                do {
+                                    val ev = awaitPointerEvent()
+                                    val active = ev.changes.filter { it.pressed }
+                                    if (active.size >= 2) {
+                                        val p0 = active[0].position
+                                        val p1 = active[1].position
+                                        val dist = hypot((p1.x - p0.x).toDouble(), (p1.y - p0.y).toDouble()).toFloat()
+                                        val mid = Offset((p0.x + p1.x) / 2f, (p0.y + p1.y) / 2f)
+                                        if (prevDist > 10f && dist > 10f && prevMid != null) {
+                                            val ratio = (dist / prevDist).coerceIn(0.5f, 2.0f)
+                                            val dx = mid.x - prevMid.x
+                                            val dy = mid.y - prevMid.y
+                                            if (abs(ratio - 1f) > 0.002f || hypot(dx.toDouble(), dy.toDouble()) > 0.5) {
+                                                applyZoom(zoomScale * ratio, dx, dy)
+                                            }
+                                        }
+                                        prevDist = dist
+                                        prevMid = mid
+                                        ev.changes.forEach { it.consume() }
+                                    } else if (active.size == 1) {
+                                        val cur = active[0].position
+                                        if (prevDist > 0f) {
+                                            prevDist = 0f
+                                            prevMid = null
+                                            prevSingle = cur
+                                        } else if (zoomScale > 1.02f) {
+                                            val dx = cur.x - prevSingle.x
+                                            val dy = cur.y - prevSingle.y
+                                            if (hypot(dx.toDouble(), dy.toDouble()) > 1.0) {
+                                                applyZoom(zoomScale, dx, dy)
+                                                prevSingle = cur
+                                            }
+                                        }
+                                        ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    }
+                                } while (ev.changes.any { it.pressed })
+                            }
+                        },
+                )
 
                 if (isLoading && !hasError) {
                     Column(

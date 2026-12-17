@@ -57,6 +57,7 @@ import com.daegu.trafficalert.R
 import com.daegu.trafficalert.data.ActiveNavigationSession
 import com.daegu.trafficalert.data.CachedAlertEntity
 import com.daegu.trafficalert.data.LiveItsIncident
+import com.daegu.trafficalert.data.LiveSourceTelemetry
 import com.daegu.trafficalert.domain.CongestionLevel
 import com.daegu.trafficalert.domain.FrequentCorridor
 import com.daegu.trafficalert.domain.FrequentPlace
@@ -91,6 +92,7 @@ fun DashboardScreen(
     frequentPlaces: List<FrequentPlace> = emptyList(),
     frequentCorridors: List<FrequentCorridor> = emptyList(),
     customAlertImagePath: String? = null,
+    sourceTelemetry: LiveSourceTelemetry = LiveSourceTelemetry(),
     onAttachAlertImage: () -> Unit = {},
     onPinCurrentLocation: (Double, Double) -> Unit = { _, _ -> },
     onToggleNearby: (Boolean) -> Unit = {},
@@ -105,11 +107,12 @@ fun DashboardScreen(
     onOpenIncidents: () -> Unit,
     onRetrySync: () -> Unit,
 ) {
+    var isMapInteracting by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(T800Colors.BgPrimary)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(rememberScrollState(), enabled = !isMapInteracting)
             .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -359,8 +362,22 @@ fun DashboardScreen(
                     customAlertImagePath = customAlertImagePath,
                     onAttachAlertImage = onAttachAlertImage,
                     onPinCurrentLocation = onPinCurrentLocation,
+                    onMapTouchingChange = { isMapInteracting = it },
                 )
             }
+
+            // 실시간 ATMS + ITS 연결 상태 및 추가 수집 건수 1줄 표시
+            Text(
+                text = "📡 ${sourceTelemetry.itsStatusText}",
+                color = if (sourceTelemetry.itsCctvCount > 0 || sourceTelemetry.itsLinkCount > 0) Color(0xFF00E676) else T800Colors.TextMuted,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+            )
 
             // 5단계 정체등급 초간결 1줄 범례 (글자 안내 최소화)
             Row(

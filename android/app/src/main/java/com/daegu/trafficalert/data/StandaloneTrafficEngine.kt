@@ -23,6 +23,9 @@ import com.daegu.trafficalert.domain.TrafficGrade
 import com.daegu.trafficalert.domain.WaypointLatLng
 import com.daegu.trafficalert.fcm.TrafficNotifier
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -75,12 +78,22 @@ data class LiveItsIncident(
     val cctvCatalogLoaded: Boolean = false,
 )
 
+data class LiveSourceTelemetry(
+    val atmsCctvCount: Int = 0,
+    val itsCctvCount: Int = 0,
+    val itsLinkCount: Int = 0,
+    val itsIncidentCount: Int = 0,
+    val itsStatusText: String = "대구 ATMS 단독 (ITS 키 미입력)",
+)
+
 /**
  * 집 밖(LTE/5G) 환경에서 Mac/로컬 서버 연결 없이도 삼성폰 단독으로
  * ITS 국가교통정보센터 및 Google Maps 실시간 정체를 직접 조회하고 로컬 푸시 알림을 띄우는 독립 엔진.
  */
 object StandaloneTrafficEngine {
     private const val DAEGU_BBOX = "minX=128.450000&maxX=128.780000&minY=35.750000&maxY=35.980000"
+    private val _telemetryFlow = MutableStateFlow(LiveSourceTelemetry())
+    val telemetryFlow: StateFlow<LiveSourceTelemetry> = _telemetryFlow.asStateFlow()
     private val cctvFetchLock = Any()
     @Volatile
     private var cachedCctvCatalog: List<DaeguCctvNode> = emptyList()
@@ -280,11 +293,23 @@ object StandaloneTrafficEngine {
         val wfsCongested = fetchDaeguWfsCongestedLinks()
         val cctvCatalog = fetchDaeguCctvCatalog(itsApiKey = itsApiKey)
         val catalogLoaded = cctvCatalog.isNotEmpty()
-        val (_, itsIncidents, _) = if (itsApiKey.isNotBlank()) {
+        val (itsLinks, itsIncidents, itsOk) = if (itsApiKey.isNotBlank()) {
             fetchItsLive(itsApiKey)
         } else {
             Triple(emptyList(), emptyList(), false)
         }
+        val curTel = _telemetryFlow.value
+        val itsStatus = when {
+            itsApiKey.isBlank() -> "대구 ATMS ${curTel.atmsCctvCount}대 단독 (ITS 미입력)"
+            itsOk || curTel.itsCctvCount > 0 ->
+                "ITS 활성 · 고속/국도 CCTV +${curTel.itsCctvCount}대 · 소통 ${itsLinks.size}건 · 돌발 ${itsIncidents.size}건"
+            else -> "ITS 키 확인 필요 (응답 없음 · 대구 ATMS ${curTel.atmsCctvCount}대 동작 중)"
+        }
+        _telemetryFlow.value = curTel.copy(
+            itsLinkCount = itsLinks.size,
+            itsIncidentCount = itsIncidents.size,
+            itsStatusText = itsStatus,
+        )
         val portalDelayPins = portalLinks.filter { it.distKm >= 0.8 }.mapNotNull { link ->
             val assess = CongestionGradeEvaluator.evaluate(link.roadName, link.speedKmh)
             if (assess.level == CongestionLevel.FREE) return@mapNotNull null
@@ -1038,6 +1063,17 @@ object StandaloneTrafficEngine {
 
             val itsList = if (itsApiKey.isNotBlank()) fetchItsCctvCatalog(itsApiKey) else emptyList()
             val merged = CctvMatcher.mergeCatalogs(atmsList, itsList)
+            _telemetryFlow.value = _telemetryFlow.value.copy(
+                atmsCctvCount = atmsList.size,
+                itsCctvCount = itsList.size,
+                itsStatusText = if (itsApiKey.isBlank()) {
+                    "대구 ATMS ${atmsList.size}대 단독 (ITS 미입력)"
+                } else if (itsList.isNotEmpty()) {
+                    "ITS 활성 · 고속/국도 CCTV +${itsList.size}대 병합 (총 ${merged.size}대)"
+                } else {
+                    "ITS 연결됨 · 대구 ATMS ${atmsList.size}대 (ITS CCTV 0건)"
+                },
+            )
             if (merged.isNotEmpty()) {
                 cachedCctvCatalog = merged
                 cachedCctvFetchedAtMs = nowLocked
