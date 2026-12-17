@@ -91,9 +91,11 @@ import com.daegu.trafficalert.domain.NotificationPolicy
 import com.daegu.trafficalert.domain.PlaceCongestionForecast
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
+import com.daegu.trafficalert.domain.VoiceSignalTone
 import com.daegu.trafficalert.domain.WaypointLatLng
 import com.daegu.trafficalert.fcm.DrivingTtsAnnouncer
 import com.daegu.trafficalert.fcm.DrivingVoiceForegroundService
+import com.daegu.trafficalert.monitor.CarBluetoothHelper
 import com.daegu.trafficalert.monitor.TrafficMonitorService
 import com.daegu.trafficalert.ui.components.DaeguCctvPlayerDialog
 import com.daegu.trafficalert.ui.components.LeafletTrafficMapView
@@ -264,32 +266,49 @@ fun DashboardScreen(
             }
         }
 
-        // 스마트 교통 관제 패널 (대기/진입 감지/주행 관제 중 · 쿨다운 잔여 · 수동 음성 브리핑 · 실내 시뮬레이션)
+        // 직관적 신호등 컬러 대형 원터치 음성 관제 바 (0.4초 이어콘 · 3초 결론 화법 · 차량 블루투스 자동 시작)
         val monState by TrafficMonitorService.uiState.collectAsState()
+        var savedCarBt by remember { mutableStateOf(CarBluetoothHelper.getSavedCarName(context)) }
+        var showCarBtPicker by remember { mutableStateOf(false) }
         val cooldownLabel = if (monState.cooldownRemainingSec > 0) {
             val mm = monState.cooldownRemainingSec / 60
             val ss = monState.cooldownRemainingSec % 60
             "쿨다운 %02d:%02d".format(mm, ss)
         } else {
-            "브리핑 준비"
+            "즉시 브리핑 가능"
         }
-        val stateBadgeColor = when (monState.approachState) {
-            ApproachState.ON_ROUTE -> Color(0xFF00E676)
-            ApproachState.APPROACHING -> T800Colors.HudAmber
-            ApproachState.IDLE -> if (monState.isRunning) T800Colors.HudCyan else T800Colors.TextMuted
+        val signalColor = when (monState.activeTone) {
+            VoiceSignalTone.RED_DANGER -> T800Colors.HudDanger
+            VoiceSignalTone.AMBER_CAUTION -> T800Colors.HudAmber
+            VoiceSignalTone.GREEN_CLEAR -> Color(0xFF00E676)
         }
+        val signalBg = when {
+            monState.isSpeaking && monState.activeTone == VoiceSignalTone.RED_DANGER -> Color(0xFF330A0E)
+            monState.isSpeaking && monState.activeTone == VoiceSignalTone.AMBER_CAUTION -> Color(0xFF2E1E06)
+            monState.isSpeaking -> Color(0xFF0A2B1A)
+            monState.isRunning -> Color(0xFF0A1D24)
+            else -> T800Colors.BgPanel
+        }
+        val pulseTransition = rememberInfiniteTransition(label = "voice_wave")
+        val waveAlpha by pulseTransition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
+            label = "wave_alpha",
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 6.dp)
-                .background(if (monState.isRunning) Color(0xFF0A1D24) else T800Colors.BgPanel)
+                .background(signalBg)
                 .border(
-                    1.dp,
-                    if (monState.isRunning) stateBadgeColor else T800Colors.BorderMetal,
-                    RoundedCornerShape(8.dp),
+                    width = if (monState.isSpeaking) 2.dp else 1.dp,
+                    color = if (monState.isSpeaking || monState.isRunning) signalColor.copy(alpha = if (monState.isSpeaking) waveAlpha else 0.85f) else T800Colors.BorderMetal,
+                    shape = RoundedCornerShape(10.dp),
                 )
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+                .clickable { TrafficMonitorService.requestManualBriefing(context) }
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -298,40 +317,45 @@ fun DashboardScreen(
             ) {
                 Column(
                     modifier = Modifier.weight(1f).padding(end = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    val routeText = monState.activeRouteName.ifBlank { "학습경로 ${monState.confirmedRouteCount} · 후보 ${monState.candidateRouteCount}" }
+                    val trafficDot = when (monState.activeTone) {
+                        VoiceSignalTone.RED_DANGER -> "🔴"
+                        VoiceSignalTone.AMBER_CAUTION -> "🟡"
+                        VoiceSignalTone.GREEN_CLEAR -> "🟢"
+                    }
+                    val speakingTag = if (monState.isSpeaking) " ılılı 음성 브리핑 중" else " · $cooldownLabel"
                     Text(
-                        text = "🎙 관제 [${monState.approachState.labelKo}] · $cooldownLabel",
-                        color = stateBadgeColor,
-                        fontSize = 12.sp,
+                        text = "$trafficDot 직관 관제 [${monState.approachState.labelKo}]$speakingTag",
+                        color = signalColor,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = monState.mockStepLabel.ifBlank {
-                            monState.lastBriefingText.ifBlank { "$routeText · 백그라운드 음성 브리핑" }
+                            monState.lastBriefingText.ifBlank { "여기를 누르면 앞길 상황을 3초 음성으로 바로 알려드립니다" }
                         },
-                        color = T800Colors.TextMuted,
-                        fontSize = 10.sp,
+                        color = T800Colors.TextPrimary,
+                        fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "🎙 듣기",
-                        color = T800Colors.HudCyan,
+                        text = if (savedCarBt.isNotBlank()) "🚗BT" else "🚗연동",
+                        color = if (savedCarBt.isNotBlank()) Color(0xFF00E676) else T800Colors.HudCyan,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
                             .clip(RoundedCornerShape(6.dp))
                             .background(T800Colors.BgPrimary)
-                            .border(1.dp, T800Colors.HudCyan, RoundedCornerShape(6.dp))
+                            .border(1.dp, if (savedCarBt.isNotBlank()) Color(0xFF00E676) else T800Colors.HudCyan, RoundedCornerShape(6.dp))
                             .semantics { role = Role.Button }
-                            .clickable { TrafficMonitorService.requestManualBriefing(context) }
+                            .clickable { showCarBtPicker = true }
                             .padding(horizontal = 7.dp, vertical = 6.dp),
                     )
                     Text(
@@ -362,7 +386,7 @@ fun DashboardScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (monState.mockSimulationActive) "🧪 시뮬레이션 중지" else "🧪 신천대로 실내 시뮬레이션",
+                        text = if (monState.mockSimulationActive) "🧪 시뮬레이션 중지" else "🧪 신천대로 3초 음성 시뮬레이션",
                         color = if (monState.mockSimulationActive) Color(0xFF09090B) else T800Colors.HudAmber,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -377,7 +401,7 @@ fun DashboardScreen(
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                     Text(
-                        text = "⚠ 강제 정체 주입",
+                        text = "🔴 긴급 정체 테스트",
                         color = T800Colors.HudDanger,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -389,6 +413,89 @@ fun DashboardScreen(
                             .clickable { TrafficMonitorService.forceCongestionMock(context) }
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
+                }
+            }
+        }
+
+        if (showCarBtPicker) {
+            val paired = remember(showCarBtPicker) { CarBluetoothHelper.listPairedDeviceNames(context) }
+            Dialog(onDismissRequest = { showCarBtPicker = false }) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(T800Colors.BgPanel, RoundedCornerShape(12.dp))
+                        .border(1.dp, T800Colors.HudCyan, RoundedCornerShape(12.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "🚗 내 차 블루투스 자동 시작 연동",
+                        color = T800Colors.HudCyan,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                    Text(
+                        text = if (savedCarBt.isNotBlank()) "현재 등록: $savedCarBt (시동 ON 자동 관제 · OFF 자동 종료)"
+                        else "페어링된 차량 오디오를 선택하면 차에 탈 때 무조작으로 음성 관제가 자동 시작됩니다.",
+                        color = T800Colors.TextMuted,
+                        fontSize = 11.sp,
+                    )
+                    if (paired.isEmpty()) {
+                        Text(
+                            text = "페어링된 기기를 읽을 수 없습니다. 삼성 설정 → 앱 → 권한에서 '근처 기기'를 허용해 주세요.",
+                            color = T800Colors.HudAmber,
+                            fontSize = 11.sp,
+                        )
+                    } else {
+                        paired.take(8).forEach { name ->
+                            val selected = name.equals(savedCarBt, ignoreCase = true)
+                            Text(
+                                text = if (selected) "✓ $name (등록됨)" else "○ $name",
+                                color = if (selected) Color(0xFF00E676) else T800Colors.TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(T800Colors.BgPrimary, RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        CarBluetoothHelper.saveCarName(context, name)
+                                        savedCarBt = name
+                                        showCarBtPicker = false
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        if (savedCarBt.isNotBlank()) {
+                            Text(
+                                text = "연동 해제",
+                                color = T800Colors.HudDanger,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clickable {
+                                        CarBluetoothHelper.saveCarName(context, "")
+                                        savedCarBt = ""
+                                        showCarBtPicker = false
+                                    }
+                                    .padding(6.dp),
+                            )
+                        } else {
+                            Spacer(Modifier.size(1.dp))
+                        }
+                        Text(
+                            text = "닫기",
+                            color = T800Colors.TextMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier
+                                .clickable { showCarBtPicker = false }
+                                .padding(6.dp),
+                        )
+                    }
                 }
             }
         }

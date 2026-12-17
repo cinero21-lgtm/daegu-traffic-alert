@@ -4,10 +4,18 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import com.daegu.trafficalert.domain.IntuitiveBriefing
+import com.daegu.trafficalert.domain.VoiceSignalTone
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -19,11 +27,12 @@ enum class BriefingTrigger {
 }
 
 /**
- * 주행 관제 전용 음성 브리핑(TTS) 매니저.
- * - Android 기본 TextToSpeech(Locale.KOREAN) + 로컬 고품질 신경망 보이스 자동 선택
+ * 직관적 주행 관제 전용 음성 브리핑(TTS + 0.4초 이어콘 신호등 차임) 매니저.
+ * - 말하기 직전 0.3~0.4초 신호음(초록 1음 / 주황 2음 / 빨강 3음)으로 언어 해석 전 위험도 즉각 인지
+ * - Android TextToSpeech(Locale.KOREAN) + 오프라인 로컬 신경망 보이스 자동 선택
  * - AudioFocusRequest(USAGE_ASSISTANCE_NAVIGATION_GUIDANCE, AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
  *   요청 후 발화 종료/오류 시 반드시 abandonAudioFocusRequest 수행
- * - 통화 중 차단, 정차 중(0~5km/h) 자동 반복 억제, 동일 구간·등급 쿨다운(기본 5분, 설정 가능) 관리
+ * - 통화 중 차단, 정차(0~5km/h) 억제, 5분 쿨다운 관리
  */
 class VoiceBriefingManager(
     context: Context,
@@ -31,9 +40,16 @@ class VoiceBriefingManager(
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val cooldownMap = ConcurrentHashMap<String, Long>()
-    private val pendingQueue = ArrayDeque<Pair<String, Int>>()
+    private val pendingQueue = ArrayDeque<Triple<String, Int, VoiceSignalTone>>()
     private val initLock = Any()
+
+    private val _isSpeaking = MutableStateFlow(false)
+    val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+
+    private val _activeTone = MutableStateFlow(VoiceSignalTone.GREEN_CLEAR)
+    val activeTone: StateFlow<VoiceSignalTone> = _activeTone.asStateFlow()
 
     @Volatile
     private var tts: TextToSpeech? = null
@@ -89,19 +105,24 @@ class VoiceBriefingManager(
         runCatching {
             engine.setAudioAttributes(navAudioAttributes)
             engine.language = Locale.KOREAN
-            engine.setSpeechRate(1.02f)
+            engine.setSpeechRate(1.04f)
             engine.setPitch(1.0f)
             pickBestLocalKoreanVoice(engine)?.let { engine.voice = it }
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {}
+                override fun onStart(utteranceId: String?) {
+                    _isSpeaking.value = true
+                }
                 override fun onDone(utteranceId: String?) {
+                    _isSpeaking.value = false
                     abandonAudioFocus()
                 }
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
+                    _isSpeaking.value = false
                     abandonAudioFocus()
                 }
                 override fun onError(utteranceId: String?, errorCode: Int) {
+                    _isSpeaking.value = false
                     abandonAudioFocus()
                 }
             })
@@ -129,10 +150,28 @@ class VoiceBriefingManager(
         return (remainMs / 1000L).toInt().coerceAtLeast(0)
     }
 
+    fun speakBriefingIfAllowed(
+        trigger: BriefingTrigger,
+        dedupKey: String,
+        briefing: IntuitiveBriefing,
+        speedKmh: Double,
+        stationaryDurationMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean = speakIfAllowed(
+        trigger = trigger,
+        dedupKey = dedupKey,
+        message = briefing.spokenText,
+        tone = briefing.tone,
+        speedKmh = speedKmh,
+        stationaryDurationMs = stationaryDurationMs,
+        nowMs = nowMs,
+    )
+
     fun speakIfAllowed(
         trigger: BriefingTrigger,
         dedupKey: String,
         message: String,
+        tone: VoiceSignalTone = VoiceSignalTone.AMBER_CAUTION,
         speedKmh: Double,
         stationaryDurationMs: Long,
         nowMs: Long = System.currentTimeMillis(),
@@ -166,48 +205,74 @@ class VoiceBriefingManager(
         }
 
         lastBriefingText = message
-        enqueueOrSpeak(message, queueMode)
+        _activeTone.value = tone
+        enqueueOrSpeak(message, queueMode, tone)
         return true
     }
 
-    fun buildApproachText(
-        roadName: String,
-        directionKo: String,
-        spotHint: String,
-        gradeKo: String,
-        speedKmh: Int?,
-    ): String {
-        val spdText = if (speedKmh != null && speedKmh > 0) " 현재 시속 ${speedKmh}킬로미터입니다." else ""
-        return "잠시 후 진입 예정인 $roadName $directionKo 방향, $spotHint $gradeKo 중입니다.$spdText"
+    /**
+     * 귀로 듣는 신호등 (0.3~0.4초 이어콘 차임) 재생 후 TTS 발화.
+     */
+    private fun playEarconAndSpeak(engine: TextToSpeech, text: String, queueMode: Int, tone: VoiceSignalTone) {
+        if (!requestAudioFocus()) return
+        _isSpeaking.value = true
+        val delayMs = when (tone) {
+            VoiceSignalTone.GREEN_CLEAR -> {
+                playToneSequence(listOf(ToneGenerator.TONE_PROP_BEEP to 140))
+                220L
+            }
+            VoiceSignalTone.AMBER_CAUTION -> {
+                playToneSequence(listOf(ToneGenerator.TONE_PROP_BEEP2 to 220))
+                300L
+            }
+            VoiceSignalTone.RED_DANGER -> {
+                playToneSequence(
+                    listOf(
+                        ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD to 140,
+                        ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD to 140,
+                    )
+                )
+                380L
+            }
+        }
+        mainHandler.postDelayed({
+            runCatching {
+                engine.speak(text, queueMode, null, "vbm_${System.currentTimeMillis()}")
+            }.onFailure {
+                _isSpeaking.value = false
+                abandonAudioFocus()
+            }
+        }, delayMs)
     }
 
-    fun buildGradeWorsenedText(
-        roadName: String,
-        prevGradeKo: String,
-        newGradeKo: String,
-        speedKmh: Int?,
-    ): String {
-        val spdText = if (speedKmh != null && speedKmh > 0) " 현재 시속 ${speedKmh}킬로미터입니다." else ""
-        return "$roadName 전방 구간이 $prevGradeKo 에서 $newGradeKo 상태로 악화되었습니다.$spdText"
+    private fun playToneSequence(beeps: List<Pair<Int, Int>>) {
+        runCatching {
+            val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 80)
+            var offsetMs = 0L
+            for ((toneType, durMs) in beeps) {
+                mainHandler.postDelayed({
+                    runCatching { tg.startTone(toneType, durMs) }
+                }, offsetMs)
+                offsetMs += durMs + 60L
+            }
+            mainHandler.postDelayed({
+                runCatching { tg.release() }
+            }, offsetMs + 150L)
+        }
     }
 
-    private fun enqueueOrSpeak(text: String, queueMode: Int) {
+    private fun enqueueOrSpeak(text: String, queueMode: Int, tone: VoiceSignalTone) {
         val engine = tts
         if (engine == null || !isReady) {
             synchronized(pendingQueue) {
                 if (queueMode == TextToSpeech.QUEUE_FLUSH) pendingQueue.clear()
                 if (pendingQueue.size >= 3) pendingQueue.removeFirst()
-                pendingQueue.addLast(text to queueMode)
+                pendingQueue.addLast(Triple(text, queueMode, tone))
             }
             if (engine == null) initTts()
             return
         }
-        if (!requestAudioFocus()) return
-        runCatching {
-            engine.speak(text, queueMode, null, "vbm_${System.currentTimeMillis()}")
-        }.onFailure {
-            abandonAudioFocus()
-        }
+        playEarconAndSpeak(engine, text, queueMode, tone)
     }
 
     private fun flushPendingQueue() {
@@ -216,8 +281,8 @@ class VoiceBriefingManager(
             pendingQueue.clear()
             copy
         }
-        for ((text, mode) in items) {
-            enqueueOrSpeak(text, mode)
+        for ((text, mode, tone) in items) {
+            enqueueOrSpeak(text, mode, tone)
         }
     }
 
@@ -254,6 +319,7 @@ class VoiceBriefingManager(
     }
 
     fun release() {
+        _isSpeaking.value = false
         abandonAudioFocus()
         runCatching {
             tts?.stop()
