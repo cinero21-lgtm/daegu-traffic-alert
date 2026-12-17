@@ -56,6 +56,19 @@ class CommuteMonitorWorker(
                         itsApiKey = itsKey,
                         fireAlertIfNeeded = true,
                     )
+                    val places = prefs.frequentPlacesFlow.first()
+                    val corridors = prefs.frequentCorridorsFlow.first()
+                    val livePins = StandaloneTrafficEngine.fetchDaeguAllLivePinpoints(
+                        itsApiKey = itsKey,
+                        frequentPlaces = places,
+                        frequentCorridors = corridors,
+                    )
+                    StandaloneTrafficEngine.evaluateRegisteredPlaceForecasts(
+                        context = applicationContext,
+                        places = places,
+                        livePinpoints = livePins,
+                        fireAlertIfNeeded = true,
+                    )
                 }
             }
         }

@@ -1,7 +1,7 @@
 # HANDOFF — Daegu Traffic Alert (T-800 HUD)
 
 - **갱신 시각:** 2026-12-17
-- **기준 빌드:** Android **`B51`** (`DTA-b51.apk`, GitHub Release `b51`) — 지도 우측 상단 `[◎ 내위치]` 버튼 복구 + Android 11+ `getCurrentLocation` 능동 실시간 GPS 즉시 이동 보강
+- **기준 빌드:** Android **`B52`** (`DTA-b52.apk`, GitHub Release `b52`) — `[★ 위치등록]` 스마트 등록 팝업(지도 중심/GPS 선택 + 이름/프리셋) + 지도 위 5각 황금 `★` 별 마커·이름 라벨·탭 시 정체예상/실시간 CCTV 직결 카드 + 4신호 종합 단기 정체예상 엔진(`CongestionForecastEngine`, 속도 급락 추세·2.5km 인접 돌발 전파·온디바이스 요일×시간대 EMA 기준선·코어 저속) 및 포그라운드/백그라운드 `⚠️ 정체 예상` 푸시 알림 구현
 - **현재 작업 브랜치:** `handoff/ui-cctv-fixes` (기준 `main` = `b9eab2b`, 이 브랜치 빌드 번호 = **`B49`**)
 - **저장소:** https://github.com/cinero21-lgtm/daegu-traffic-alert (public open-source, MIT License, default branch: `main`)
 

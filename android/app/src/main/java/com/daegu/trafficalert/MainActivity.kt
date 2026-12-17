@@ -97,6 +97,7 @@ class MainActivity : ComponentActivity() {
                 val customAlertImagePath by prefs.customAlertImagePathFlow.collectAsState(initial = null)
                 val sourceTelemetry by StandaloneTrafficEngine.telemetryFlow.collectAsState()
                 val cctvCatalog by StandaloneTrafficEngine.cctvCatalogFlow.collectAsState()
+                val placeForecasts by StandaloneTrafficEngine.placeForecastsFlow.collectAsState()
                 val alerts by alertDao.observeRecentAlerts().collectAsState(initial = emptyList())
                 val imagePickerLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.GetContent()
@@ -149,6 +150,12 @@ class MainActivity : ComponentActivity() {
                             if (allLive.isNotEmpty()) {
                                 nearbyPinpoints = allLive
                             }
+                            StandaloneTrafficEngine.evaluateRegisteredPlaceForecasts(
+                                context = this@MainActivity,
+                                places = frequentPlaces,
+                                livePinpoints = nearbyPinpoints,
+                                fireAlertIfNeeded = true,
+                            )
                         }
                         delay(30_000)
                     }
@@ -208,6 +215,7 @@ class MainActivity : ComponentActivity() {
                         userLatLng = userGps?.let { WaypointLatLng(it.first, it.second) },
                         frequentPlaces = frequentPlaces,
                         frequentCorridors = frequentCorridors,
+                        placeForecasts = placeForecasts,
                         cctvCatalog = cctvCatalog,
                         customAlertImagePath = customAlertImagePath,
                         sourceTelemetry = sourceTelemetry,
@@ -217,6 +225,11 @@ class MainActivity : ComponentActivity() {
                             scope.launch {
                                 val label = StandaloneTrafficEngine.nearestDaeguLocationLabel(lat, lng)
                                 prefs.recordGpsForFrequentLearning(lat, lng, label, pinnedByUser = true)
+                            }
+                        },
+                        onRegisterPlace = { name, lat, lng ->
+                            scope.launch {
+                                prefs.recordGpsForFrequentLearning(lat, lng, name, pinnedByUser = true)
                             }
                         },
                         onConfirmFrequentPlace = { id ->
@@ -320,6 +333,7 @@ class MainActivity : ComponentActivity() {
                         notificationsPaused = !notificationPolicy.enabled || notificationPolicy.isPaused(),
                         frequentPlaces = frequentPlaces,
                         frequentCorridors = frequentCorridors,
+                        placeForecasts = placeForecasts,
                         cctvCatalog = cctvCatalog,
                         customAlertImagePath = customAlertImagePath,
                         onAttachAlertImage = { imagePickerLauncher.launch("image/*") },
@@ -328,6 +342,14 @@ class MainActivity : ComponentActivity() {
                                 val label = StandaloneTrafficEngine.nearestDaeguLocationLabel(lat, lng)
                                 prefs.recordGpsForFrequentLearning(lat, lng, label, pinnedByUser = true)
                             }
+                        },
+                        onRegisterPlace = { name, lat, lng ->
+                            scope.launch {
+                                prefs.recordGpsForFrequentLearning(lat, lng, name, pinnedByUser = true)
+                            }
+                        },
+                        onDeletePlace = { id ->
+                            scope.launch { prefs.deleteFrequentPlace(id) }
                         },
                         onTogglePauseNotifications = {
                             scope.launch {

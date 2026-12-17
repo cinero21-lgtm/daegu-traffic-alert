@@ -80,6 +80,7 @@ import com.daegu.trafficalert.domain.FrequentPlace
 import com.daegu.trafficalert.domain.FreshnessState
 import com.daegu.trafficalert.domain.IsoTimeLabel
 import com.daegu.trafficalert.domain.NotificationPolicy
+import com.daegu.trafficalert.domain.PlaceCongestionForecast
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
 import com.daegu.trafficalert.domain.WaypointLatLng
@@ -108,6 +109,7 @@ fun DashboardScreen(
     userLatLng: WaypointLatLng? = null,
     frequentPlaces: List<FrequentPlace> = emptyList(),
     frequentCorridors: List<FrequentCorridor> = emptyList(),
+    placeForecasts: Map<String, PlaceCongestionForecast> = emptyMap(),
     cctvCatalog: List<DaeguCctvNode> = emptyList(),
     customAlertImagePath: String? = null,
     sourceTelemetry: LiveSourceTelemetry = LiveSourceTelemetry(),
@@ -115,6 +117,7 @@ fun DashboardScreen(
     hasSavedProfile: Boolean? = null,
     onAttachAlertImage: () -> Unit = {},
     onPinCurrentLocation: (Double, Double) -> Unit = { _, _ -> },
+    onRegisterPlace: (String, Double, Double) -> Unit = { _, _, _ -> },
     onConfirmFrequentPlace: (String) -> Unit = {},
     onDeleteFrequentPlace: (String) -> Unit = {},
     onDeleteFrequentCorridor: (String) -> Unit = {},
@@ -325,10 +328,13 @@ fun DashboardScreen(
                     hasLocationPermission = hasLocPerm,
                     frequentPlaces = frequentPlaces,
                     frequentCorridors = frequentCorridors,
+                    placeForecasts = placeForecasts,
                     cctvCatalog = cctvCatalog,
                     customAlertImagePath = customAlertImagePath,
                     onAttachAlertImage = onAttachAlertImage,
                     onPinCurrentLocation = onPinCurrentLocation,
+                    onRegisterPlace = onRegisterPlace,
+                    onDeletePlace = onDeleteFrequentPlace,
                     onMapTouchingChange = { isMapInteracting = it },
                 )
 

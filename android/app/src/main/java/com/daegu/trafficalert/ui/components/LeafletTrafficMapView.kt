@@ -50,7 +50,13 @@ import com.daegu.trafficalert.domain.DaeguCctvNode
 import com.daegu.trafficalert.domain.FrequentCorridor
 import com.daegu.trafficalert.domain.FrequentPlace
 import com.daegu.trafficalert.domain.MatchedCctv
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.daegu.trafficalert.domain.ForecastLevel
+import com.daegu.trafficalert.domain.PlaceCongestionForecast
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -429,10 +435,13 @@ fun LeafletTrafficMapView(
     controlsBottomPadding: Dp = 8.dp,
     frequentPlaces: List<FrequentPlace> = emptyList(),
     frequentCorridors: List<FrequentCorridor> = emptyList(),
+    placeForecasts: Map<String, PlaceCongestionForecast> = emptyMap(),
     cctvCatalog: List<DaeguCctvNode> = emptyList(),
     customAlertImagePath: String? = null,
     onAttachAlertImage: () -> Unit = {},
     onPinCurrentLocation: (Double, Double) -> Unit = { _, _ -> },
+    onRegisterPlace: (String, Double, Double) -> Unit = { _, _, _ -> },
+    onDeletePlace: (String) -> Unit = {},
     onMapTouchingChange: (Boolean) -> Unit = {},
     onUserDrag: () -> Unit = {},
     /**
@@ -465,11 +474,24 @@ fun LeafletTrafficMapView(
     var centerLat by remember { mutableStateOf(effectiveUserPos?.lat ?: DEFAULT_DAEGU_CENTER.lat) }
     var centerLng by remember { mutableStateOf(effectiveUserPos?.lng ?: DEFAULT_DAEGU_CENTER.lng) }
     var selectedPin by remember { mutableStateOf<DrawnPinScreenPos?>(null) }
+    var selectedStarPlace by remember { mutableStateOf<FrequentPlace?>(null) }
+    var showRegisterPlaceDialog by remember { mutableStateOf(false) }
+    var registerUseGps by remember { mutableStateOf(false) }
+    var registerNameInput by remember { mutableStateOf("") }
+    var toastBanner by remember { mutableStateOf<String?>(null) }
     var activeCctvDialogTitle by remember { mutableStateOf<String?>(null) }
     var activeCctvDialogList by remember { mutableStateOf<List<MatchedCctv>>(emptyList()) }
     var hasAutoFittedInitialPins by remember { mutableStateOf(false) }
     val renderedPins = remember { CopyOnWriteArrayList<DrawnPinScreenPos>() }
+    val renderedStarPlaces = remember { CopyOnWriteArrayList<Triple<FrequentPlace, Float, Float>>() }
     val renderedCctvDots = remember { CopyOnWriteArrayList<Triple<DaeguCctvNode, Float, Float>>() }
+
+    LaunchedEffect(toastBanner) {
+        if (toastBanner != null) {
+            delay(3200)
+            toastBanner = null
+        }
+    }
 
     val locPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -873,27 +895,41 @@ fun LeafletTrafficMapView(
                             }
                             if (hit != null && hypot((hit.x - tapStart.x).toDouble(), (hit.y - tapStart.y).toDouble()) <= pinHitRadiusPx) {
                                 selectedPin = hit
+                                selectedStarPlace = null
                                 if (hit.incident.lat != null && hit.incident.lng != null) {
                                     centerLat = hit.incident.lat
                                     centerLng = hit.incident.lng
                                 }
                             } else {
-                                // 지도 위 파란 CCTV 카메라 아이콘 직접 탭 시 실시간 CCTV 즉시 열기
-                                val cctvHit = renderedCctvDots.toList().minByOrNull {
+                                // 등록된 ★ 별 마커 탭 시 정체예상 + 인근 실시간 CCTV 카드 열기
+                                val starHit = renderedStarPlaces.toList().minByOrNull {
                                     hypot((it.second - tapStart.x).toDouble(), (it.third - tapStart.y).toDouble())
                                 }
-                                if (cctvHit != null && hypot((cctvHit.second - tapStart.x).toDouble(), (cctvHit.third - tapStart.y).toDouble()) <= cctvHitRadiusPx) {
-                                    val node = cctvHit.first
-                                    val nearList = CctvMatcher.findNearby(node.lat, node.lng, cctvCatalog, maxRadiusKm = 1.5, maxCount = 3)
-                                        .ifEmpty { listOf(MatchedCctv(node, 0.0)) }
-                                    activeCctvDialogTitle = node.name
-                                    activeCctvDialogList = nearList
+                                if (starHit != null && hypot((starHit.second - tapStart.x).toDouble(), (starHit.third - tapStart.y).toDouble()) <= pinHitRadiusPx) {
+                                    selectedStarPlace = starHit.first
                                     selectedPin = null
+                                    centerLat = starHit.first.lat
+                                    centerLng = starHit.first.lng
                                 } else {
-                                    // [신규] 핀도 CCTV 점도 아닌 지도를 탭하면 탭한 좌표를 알린다.
-                                    selectedPin = null
-                                    val tapped = tapToLatLng.value(tapStart.x, tapStart.y)
-                                    if (tapped != null) onMapTapState.value(tapped.lat, tapped.lng)
+                                    // 지도 위 CCTV 카메라 아이콘 직접 탭 시 실시간 CCTV 즉시 열기
+                                    val cctvHit = renderedCctvDots.toList().minByOrNull {
+                                        hypot((it.second - tapStart.x).toDouble(), (it.third - tapStart.y).toDouble())
+                                    }
+                                    if (cctvHit != null && hypot((cctvHit.second - tapStart.x).toDouble(), (cctvHit.third - tapStart.y).toDouble()) <= cctvHitRadiusPx) {
+                                        val node = cctvHit.first
+                                        val nearList = CctvMatcher.findNearby(node.lat, node.lng, cctvCatalog, maxRadiusKm = 1.5, maxCount = 3)
+                                            .ifEmpty { listOf(MatchedCctv(node, 0.0)) }
+                                        activeCctvDialogTitle = node.name
+                                        activeCctvDialogList = nearList
+                                        selectedPin = null
+                                        selectedStarPlace = null
+                                    } else {
+                                        // [신규] 핀도 ★도 CCTV도 아닌 지도를 탭하면 탭한 좌표를 알린다.
+                                        selectedPin = null
+                                        selectedStarPlace = null
+                                        val tapped = tapToLatLng.value(tapStart.x, tapStart.y)
+                                        if (tapped != null) onMapTapState.value(tapped.lat, tapped.lng)
+                                    }
                                 }
                             }
                         }
@@ -990,20 +1026,75 @@ fun LeafletTrafficMapView(
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f),
                 )
             }
-            frequentPlaces.forEach { fp ->
+            val newStarPlaces = mutableListOf<Triple<FrequentPlace, Float, Float>>()
+            frequentPlaces.filter { it.isConfirmed }.forEach { fp ->
                 val p = project(fp.lat, fp.lng)
-                if (p.x in -80f..(w + 80f) && p.y in -40f..(h + 40f)) {
-                    val diamond = Path().apply {
-                        moveTo(p.x, p.y - 13f)
-                        lineTo(p.x + 11f, p.y)
-                        lineTo(p.x, p.y + 13f)
-                        lineTo(p.x - 11f, p.y)
+                if (p.x in -80f..(w + 80f) && p.y in -60f..(h + 60f)) {
+                    val fc = placeForecasts[fp.id]
+                    val fcLevel = fc?.level ?: ForecastLevel.CLEAR
+                    // 정체 조짐/예상/임박 시 별 마커 주변에 발광 경고 링 표시
+                    if (fcLevel.rank >= ForecastLevel.WATCH.rank) {
+                        val haloColor = when (fcLevel) {
+                            ForecastLevel.IMMINENT -> Color(0xFFFF1744)
+                            ForecastLevel.LIKELY -> Color(0xFFFF9100)
+                            else -> Color(0xFFFFD54F)
+                        }
+                        drawCircle(
+                            color = haloColor.copy(alpha = (1f - pulse) * 0.75f),
+                            radius = 22f + pulse * 30f,
+                            center = p,
+                            style = Stroke(width = 4.5f),
+                        )
+                    }
+                    // 5각 황금 별(★) 벡터 마커 + 그림자
+                    drawCircle(color = Color(0x66000000), radius = 22f, center = Offset(p.x + 2f, p.y + 3f))
+                    drawCircle(color = Color(0xF00B1220), radius = 21f, center = p)
+                    drawCircle(color = Color(0xFFFFD54F), radius = 21f, center = p, style = Stroke(width = 3f))
+                    val starPath = Path().apply {
+                        val outerR = 14.5f
+                        val innerR = 6.5f
+                        for (i in 0 until 10) {
+                            val angle = Math.toRadians(-90.0 + i * 36.0)
+                            val r = if (i % 2 == 0) outerR else innerR
+                            val sx = p.x + (r * cos(angle)).toFloat()
+                            val sy = p.y + (r * sin(angle)).toFloat()
+                            if (i == 0) moveTo(sx, sy) else lineTo(sx, sy)
+                        }
                         close()
                     }
-                    drawPath(path = diamond, color = Color(0xFFFFD54F))
-                    drawPath(path = diamond, color = Color(0xFF09090B), style = Stroke(width = 2.5f))
+                    drawPath(path = starPath, color = Color(0xFFFFD54F))
+                    drawPath(path = starPath, color = Color(0xFF09090B), style = Stroke(width = 1.5f))
+
+                    // 등록 위치 이름 + 정체 예상 라벨 알약
+                    val fcTag = if (fcLevel.rank >= ForecastLevel.WATCH.rank) " · ${fcLevel.shortBadge}" else ""
+                    val starLabel = "★ ${fp.name.take(8)}$fcTag"
+                    val tw = labelPaint.measureText(starLabel)
+                    val lx = (p.x - tw / 2f - 10f).coerceIn(4f, (w - tw - 24f).coerceAtLeast(4f))
+                    val ly = p.y + 24f
+                    val borderC = when (fcLevel) {
+                        ForecastLevel.IMMINENT -> Color(0xFFFF1744)
+                        ForecastLevel.LIKELY -> Color(0xFFFF9100)
+                        else -> Color(0xFFFFD54F)
+                    }
+                    drawRoundRect(
+                        color = Color(0xEC090D16),
+                        topLeft = Offset(lx, ly),
+                        size = Size(tw + 20f, 36f),
+                        cornerRadius = CornerRadius(8f, 8f),
+                    )
+                    drawRoundRect(
+                        color = borderC,
+                        topLeft = Offset(lx, ly),
+                        size = Size(tw + 20f, 36f),
+                        cornerRadius = CornerRadius(8f, 8f),
+                        style = Stroke(width = 2.2f),
+                    )
+                    drawContext.canvas.nativeCanvas.drawText(starLabel, lx + 10f, ly + 26f, labelPaint)
+                    newStarPlaces.add(Triple(fp, p.x, p.y))
                 }
             }
+            renderedStarPlaces.clear()
+            renderedStarPlaces.addAll(newStarPlaces)
 
             // 4) 내 위치 기준 반경 N km(기본 3km) 점선 레이더 원
             val uPos = effectiveUserPos ?: DEFAULT_DAEGU_CENTER
@@ -1319,12 +1410,9 @@ fun LeafletTrafficMapView(
                     .clip(pillShape)
                     .background(Color(0xF0FFD54F))
                     .clickable {
-                        val pos = effectiveUserPos
-                        if (pos != null) {
-                            onPinCurrentLocation(pos.lat, pos.lng)
-                        } else {
-                            jumpToMyLocation()
-                        }
+                        registerUseGps = false
+                        registerNameInput = centerAreaLabel.replace(" 인근", "")
+                        showRegisterPlaceDialog = true
                     }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
             )
@@ -1544,6 +1632,282 @@ fun LeafletTrafficMapView(
                             .clickable { selectedPin = null }
                             .padding(horizontal = 8.dp, vertical = 5.dp),
                     )
+                }
+            }
+        }
+
+        // 등록 완료 토스트 배너
+        val banner = toastBanner
+        if (banner != null) {
+            Text(
+                text = banner,
+                color = Color(0xFF09090B),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 60.dp, start = 16.dp, end = 16.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xF5FFD54F))
+                    .border(1.5.dp, Color.White, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        }
+
+        // ★ 등록 위치 탭 시 나타나는 스마트 정체예상 + 인근 실시간 CCTV 직결 카드
+        val starSel = selectedStarPlace
+        if (starSel != null) {
+            val fc = placeForecasts[starSel.id]
+            val fcLevel = fc?.level ?: ForecastLevel.CLEAR
+            val fcColor = when (fcLevel) {
+                ForecastLevel.IMMINENT -> Color(0xFFFF1744)
+                ForecastLevel.LIKELY -> Color(0xFFFF9100)
+                ForecastLevel.WATCH -> Color(0xFFFFD54F)
+                ForecastLevel.CLEAR -> Color(0xFF00E676)
+            }
+            val starCctvs = remember(starSel.id, cctvCatalog) {
+                CctvMatcher.findNearby(starSel.lat, starSel.lng, cctvCatalog, maxRadiusKm = 2.5, maxCount = 3)
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 56.dp, start = 12.dp, end = 12.dp)
+                    .widthIn(max = 320.dp)
+                    .clip(cardShape)
+                    .background(Color(0xF6090D16))
+                    .border(2.dp, fcColor, cardShape)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "★ ${starSel.name} · ${fcLevel.labelKo}${if (fc != null) " (${fc.riskScore}점)" else ""}",
+                        color = fcColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "✕",
+                        color = T800Colors.TextMuted,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)
+                            .clickable { selectedStarPlace = null },
+                    )
+                }
+                val avgSpd = fc?.currentAvgSpeedKmh
+                Text(
+                    text = "예측: ${fcLevel.etaKo}${if (avgSpd != null) " · 주변 평균 ${avgSpd.roundToInt()}km/h" else ""}",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (fc != null && fc.reasons.isNotEmpty()) {
+                    fc.reasons.take(3).forEach { r ->
+                        Text(
+                            text = "• $r",
+                            color = Color(0xFFFFE082),
+                            fontSize = 11.sp,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "• 반경 2.5km 내 속도 급락·돌발 유입 징후 없음",
+                        color = T800Colors.TextMuted,
+                        fontSize = 11.sp,
+                    )
+                }
+                if (starCctvs.isNotEmpty()) {
+                    val c0 = starCctvs.first()
+                    Text(
+                        text = "📹 이 위치 실시간 CCTV 보기 · ${c0.node.name} (${c0.distanceKm}km)",
+                        color = T800Colors.BgPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF00E5FF))
+                            .clickable {
+                                activeCctvDialogTitle = "★ ${starSel.name}"
+                                activeCctvDialogList = starCctvs
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    )
+                } else {
+                    Text(
+                        text = "⚪ 반경 2.5km 내 연결 가능한 공개 CCTV가 없습니다.",
+                        color = T800Colors.TextMuted,
+                        fontSize = 11.sp,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "🗑 이 위치 삭제",
+                        color = Color(0xFFFF5252),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .border(1.dp, Color(0xFFFF5252), RoundedCornerShape(7.dp))
+                            .clickable {
+                                onDeletePlace(starSel.id)
+                                selectedStarPlace = null
+                                toastBanner = "★ '${starSel.name}' 위치를 삭제했습니다"
+                            }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    )
+                    Text(
+                        text = "닫기",
+                        color = T800Colors.TextMuted,
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .border(1.dp, T800Colors.BorderMetal, RoundedCornerShape(7.dp))
+                            .clickable { selectedStarPlace = null }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    )
+                }
+            }
+        }
+
+        // [★ 위치등록] 스마트 등록 팝업 (지도 중심 또는 현재 GPS 선택 + 이름/프리셋 지정)
+        if (showRegisterPlaceDialog) {
+            val targetLat = if (registerUseGps && effectiveUserPos != null) effectiveUserPos.lat else centerLat
+            val targetLng = if (registerUseGps && effectiveUserPos != null) effectiveUserPos.lng else centerLng
+            val targetAreaHint = StandaloneTrafficEngine.nearestDaeguLocationLabel(targetLat, targetLng)
+            Dialog(
+                onDismissRequest = { showRegisterPlaceDialog = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFA090D16))
+                        .border(1.5.dp, Color(0xFFFFD54F), RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "★ 자주 가는 위치 등록 (정체예상 · CCTV 감시)",
+                        color = Color(0xFFFFD54F),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "📍 현재 지도 중심",
+                            color = if (!registerUseGps) Color(0xFF09090B) else Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (!registerUseGps) Color(0xFFFFD54F) else Color(0xFF1E293B))
+                                .clickable {
+                                    registerUseGps = false
+                                    registerNameInput = StandaloneTrafficEngine.nearestDaeguLocationLabel(centerLat, centerLng).replace(" 인근", "")
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                        )
+                        Text(
+                            text = if (effectiveUserPos != null) "◎ 내 현재 GPS" else "◎ GPS 대기중",
+                            color = if (registerUseGps) Color(0xFF09090B) else Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (registerUseGps) Color(0xFF00E676) else Color(0xFF1E293B))
+                                .clickable {
+                                    if (effectiveUserPos != null) {
+                                        registerUseGps = true
+                                        registerNameInput = StandaloneTrafficEngine.nearestDaeguLocationLabel(effectiveUserPos.lat, effectiveUserPos.lng).replace(" 인근", "")
+                                    } else {
+                                        jumpToMyLocation()
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                        )
+                    }
+                    Text(
+                        text = "선택 좌표: $targetAreaHint (${"%.4f".format(targetLat)}, ${"%.4f".format(targetLng)})",
+                        color = T800Colors.TextMuted,
+                        fontSize = 11.sp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("집", "회사", "학교·학원", "단골").forEach { preset ->
+                            Text(
+                                text = preset,
+                                color = Color(0xFFFFD54F),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF141C2B))
+                                    .border(1.dp, Color(0x88FFD54F), RoundedCornerShape(8.dp))
+                                    .clickable { registerNameInput = preset }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = registerNameInput,
+                        onValueChange = { registerNameInput = it },
+                        label = { Text("위치 이름 (예: 회사, 범어동 집)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "취소",
+                            color = T800Colors.TextMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(1.dp, T800Colors.BorderMetal, RoundedCornerShape(8.dp))
+                                .clickable { showRegisterPlaceDialog = false }
+                                .padding(vertical = 10.dp, horizontal = 12.dp),
+                        )
+                        Text(
+                            text = "★ 위치 등록 저장",
+                            color = Color(0xFF09090B),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier
+                                .weight(2f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFFFFD54F))
+                                .clickable {
+                                    val finalName = registerNameInput.trim().ifBlank { targetAreaHint }
+                                    onRegisterPlace(finalName, targetLat, targetLng)
+                                    showRegisterPlaceDialog = false
+                                    toastBanner = "★ '$finalName' 등록 완료 · 정체예상 감시 시작!"
+                                }
+                                .padding(vertical = 10.dp, horizontal = 12.dp),
+                        )
+                    }
                 }
             }
         }

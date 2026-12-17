@@ -18,6 +18,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import com.daegu.trafficalert.BuildConfig
 import com.daegu.trafficalert.domain.CommuteProfile
+import com.daegu.trafficalert.domain.CongestionForecastEngine
 import com.daegu.trafficalert.domain.FrequentCorridor
 import com.daegu.trafficalert.domain.FrequentPlace
 import com.daegu.trafficalert.domain.FrequentRouteTracker
@@ -135,6 +136,8 @@ class TrafficPreferencesStore(private val context: Context) {
         val LAST_FREQUENT_PLACE_ID = stringPreferencesKey("last_frequent_place_id")
         val CUSTOM_ALERT_IMAGE_PATH = stringPreferencesKey("custom_alert_image_path")
         val DISPLAY_AREA = stringPreferencesKey("display_area")
+        val PLACE_SPEED_BASELINES_JSON = stringPreferencesKey("place_speed_baselines_json")
+        val FORECAST_COOLDOWNS_JSON = stringPreferencesKey("forecast_cooldowns_json")
     }
 
     val snapshotFlow: Flow<RouteDashboardSnapshot?> = context.trafficDataStore.data.map { prefs ->
@@ -566,6 +569,38 @@ class TrafficPreferencesStore(private val context: Context) {
         val existing = parseFrequentCorridors(prefs[Keys.FREQUENT_CORRIDORS_JSON])
         val updated = existing.filterNot { it.id == corridorId }
         context.trafficDataStore.edit { it[Keys.FREQUENT_CORRIDORS_JSON] = encodeFrequentCorridors(updated) }
+    }
+
+    suspend fun getPlaceHourBaseline(placeId: String, isWeekday: Boolean, hourOfDay: Int): Double? {
+        val raw = context.trafficDataStore.data.first()[Keys.PLACE_SPEED_BASELINES_JSON] ?: return null
+        val key = "${placeId}_${if (isWeekday) "W" else "E"}_$hourOfDay"
+        return runCatching {
+            val obj = JSONObject(raw)
+            if (obj.has(key)) obj.optDouble(key, Double.NaN).takeIf { !it.isNaN() && it > 0.0 } else null
+        }.getOrNull()
+    }
+
+    suspend fun updatePlaceHourBaseline(placeId: String, isWeekday: Boolean, hourOfDay: Int, observedKmh: Double) {
+        if (observedKmh <= 0.0) return
+        val key = "${placeId}_${if (isWeekday) "W" else "E"}_$hourOfDay"
+        val raw = context.trafficDataStore.data.first()[Keys.PLACE_SPEED_BASELINES_JSON]
+        val obj = runCatching { if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw) }.getOrElse { JSONObject() }
+        val prev = if (obj.has(key)) obj.optDouble(key, Double.NaN).takeIf { !it.isNaN() } else null
+        obj.put(key, CongestionForecastEngine.updateBaselineEma(prev, observedKmh))
+        context.trafficDataStore.edit { it[Keys.PLACE_SPEED_BASELINES_JSON] = obj.toString() }
+    }
+
+    suspend fun canFireForecastAlert(placeId: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val raw = context.trafficDataStore.data.first()[Keys.FORECAST_COOLDOWNS_JSON] ?: return true
+        val lastMs = runCatching { JSONObject(raw).optLong(placeId, 0L) }.getOrDefault(0L)
+        return (nowMs - lastMs) >= 30L * 60L * 1000L
+    }
+
+    suspend fun recordForecastAlertFired(placeId: String, nowMs: Long = System.currentTimeMillis()) {
+        val raw = context.trafficDataStore.data.first()[Keys.FORECAST_COOLDOWNS_JSON]
+        val obj = runCatching { if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw) }.getOrElse { JSONObject() }
+        obj.put(placeId, nowMs)
+        context.trafficDataStore.edit { it[Keys.FORECAST_COOLDOWNS_JSON] = obj.toString() }
     }
 
     /**

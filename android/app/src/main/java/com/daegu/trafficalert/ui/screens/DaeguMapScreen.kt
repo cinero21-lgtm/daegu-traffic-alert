@@ -77,6 +77,7 @@ import com.daegu.trafficalert.domain.DaeguCctvNode
 import com.daegu.trafficalert.domain.DaeguRoutePresets
 import com.daegu.trafficalert.domain.FrequentCorridor
 import com.daegu.trafficalert.domain.FrequentPlace
+import com.daegu.trafficalert.domain.PlaceCongestionForecast
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.data.StandaloneTrafficEngine
 import com.daegu.trafficalert.domain.CctvMatcher
@@ -163,10 +164,13 @@ fun DaeguMapScreen(
     notificationsPaused: Boolean = false,
     frequentPlaces: List<FrequentPlace> = emptyList(),
     frequentCorridors: List<FrequentCorridor> = emptyList(),
+    placeForecasts: Map<String, PlaceCongestionForecast> = emptyMap(),
     cctvCatalog: List<DaeguCctvNode> = emptyList(),
     customAlertImagePath: String? = null,
     onAttachAlertImage: () -> Unit = {},
     onPinCurrentLocation: (Double, Double) -> Unit = { _, _ -> },
+    onRegisterPlace: (String, Double, Double) -> Unit = { _, _, _ -> },
+    onDeletePlace: (String) -> Unit = {},
     onTogglePauseNotifications: () -> Unit = {},
     onScanNearby: (Double, Double, Float?, Int?) -> Unit = { _, _, _, _ -> },
     onRefreshLive: () -> Unit,
@@ -525,10 +529,13 @@ fun DaeguMapScreen(
             controlsBottomPadding = 116.dp,
             frequentPlaces = frequentPlaces,
             frequentCorridors = frequentCorridors,
+            placeForecasts = placeForecasts,
             cctvCatalog = cctvCatalog,
             customAlertImagePath = customAlertImagePath,
             onAttachAlertImage = onAttachAlertImage,
             onPinCurrentLocation = onPinCurrentLocation,
+            onRegisterPlace = onRegisterPlace,
+            onDeletePlace = onDeletePlace,
             onUserDrag = { autoFollow = false },
             onMapTap = onMapTapNearbyCctv,
             onMyLocationClicked = {

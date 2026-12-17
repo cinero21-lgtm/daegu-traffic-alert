@@ -5,11 +5,13 @@ import android.net.Uri
 import com.daegu.trafficalert.domain.AlertEventKind
 import com.daegu.trafficalert.domain.CctvMatcher
 import com.daegu.trafficalert.domain.CommuteProfile
+import com.daegu.trafficalert.domain.CongestionForecastEngine
 import com.daegu.trafficalert.domain.CongestionGradeEvaluator
 import com.daegu.trafficalert.domain.CongestionLevel
 import com.daegu.trafficalert.domain.DaeguCctvNode
 import com.daegu.trafficalert.domain.DaeguRoutePresets
 import com.daegu.trafficalert.domain.DepartureCalculator
+import com.daegu.trafficalert.domain.ForecastLevel
 import com.daegu.trafficalert.domain.FrequentCorridor
 import com.daegu.trafficalert.domain.FrequentPlace
 import com.daegu.trafficalert.domain.FrequentRouteTracker
@@ -17,10 +19,14 @@ import com.daegu.trafficalert.domain.MatchedCctv
 import com.daegu.trafficalert.domain.NearbyEventInput
 import com.daegu.trafficalert.domain.NearbyEventMatch
 import com.daegu.trafficalert.domain.NearbyRadiusEvaluator
+import com.daegu.trafficalert.domain.NearbyTrafficSignal
 import com.daegu.trafficalert.domain.NotificationPolicyEvaluator
+import com.daegu.trafficalert.domain.PlaceCongestionForecast
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
+import com.daegu.trafficalert.domain.SpeedObservation
 import com.daegu.trafficalert.domain.TrafficGrade
 import com.daegu.trafficalert.domain.WaypointLatLng
+import java.util.concurrent.ConcurrentHashMap
 import com.daegu.trafficalert.fcm.TrafficNotifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -96,6 +102,9 @@ object StandaloneTrafficEngine {
     val telemetryFlow: StateFlow<LiveSourceTelemetry> = _telemetryFlow.asStateFlow()
     private val _cctvCatalogFlow = MutableStateFlow<List<DaeguCctvNode>>(emptyList())
     val cctvCatalogFlow: StateFlow<List<DaeguCctvNode>> = _cctvCatalogFlow.asStateFlow()
+    private val _placeForecastsFlow = MutableStateFlow<Map<String, PlaceCongestionForecast>>(emptyMap())
+    val placeForecastsFlow: StateFlow<Map<String, PlaceCongestionForecast>> = _placeForecastsFlow.asStateFlow()
+    private val placeSpeedHistory = ConcurrentHashMap<String, MutableList<SpeedObservation>>()
     private val cctvFetchLock = Any()
     @Volatile
     private var cachedCctvCatalog: List<DaeguCctvNode> = emptyList()
@@ -374,6 +383,97 @@ object StandaloneTrafficEngine {
             if (dKm <= 2.2) return "${nearest.first} 인근"
         }
         return "대구 (${"%.3f".format(lat)}, ${"%.3f".format(lng)})"
+    }
+
+    /**
+     * 등록된 '★ 자주 가는 위치' 전체에 대해 4신호(속도 급락 추세 · 인접 2.5km 돌발/정체 전파 ·
+     * 온디바이스 요일×시간대 평소 속도 편차 · 코어 저속)를 종합해 '정체 예상'을 산출하고,
+     * 위험도 60점 이상(정체 예상 / 정체 임박) 시 알림 정책과 30분 쿨다운을 준수해 상태바 알림을 발송한다.
+     */
+    suspend fun evaluateRegisteredPlaceForecasts(
+        context: Context,
+        places: List<FrequentPlace>,
+        livePinpoints: List<LiveItsIncident>,
+        fireAlertIfNeeded: Boolean = true,
+    ): Map<String, PlaceCongestionForecast> = withContext(Dispatchers.IO) {
+        val confirmedPlaces = places.filter { it.isConfirmed }
+        if (confirmedPlaces.isEmpty()) {
+            _placeForecastsFlow.value = emptyMap()
+            return@withContext emptyMap()
+        }
+        val prefs = TrafficPreferencesStore(context)
+        val nowMs = System.currentTimeMillis()
+        val cal = Calendar.getInstance()
+        val dow = cal.get(Calendar.DAY_OF_WEEK)
+        val isWeekday = dow != Calendar.SATURDAY && dow != Calendar.SUNDAY
+        val hourOfDay = cal.get(Calendar.HOUR_OF_DAY)
+
+        val signals = livePinpoints.mapNotNull { inc ->
+            val la = inc.lat ?: return@mapNotNull null
+            val ln = inc.lng ?: return@mapNotNull null
+            val level = CongestionLevel.fromRaw(inc.congestionLevel)
+            val isInc = inc.isFullControl ||
+                inc.category.contains("사고") || inc.category.contains("통제") ||
+                inc.category.contains("공사") || inc.category.contains("정지")
+            NearbyTrafficSignal(
+                lat = la,
+                lng = ln,
+                speedKmh = inc.speedKmh,
+                congestionLevel = level,
+                isIncidentOrControl = isInc,
+                label = inc.locationText.ifBlank { inc.title },
+            )
+        }
+
+        val policy = prefs.notificationPolicyFlow.first()
+        val quiet = prefs.quietModeFlow.first()
+        val nowHm = currentHm()
+        val policyAllows = !quiet && NotificationPolicyEvaluator.shouldAllow(policy, AlertEventKind.CONGESTION, nowHm)
+
+        val results = LinkedHashMap<String, PlaceCongestionForecast>()
+        for (place in confirmedPlaces) {
+            val history = placeSpeedHistory[place.id]?.toList().orEmpty()
+            val baseline = prefs.getPlaceHourBaseline(place.id, isWeekday, hourOfDay)
+            val forecast = CongestionForecastEngine.evaluatePlace(
+                place = place,
+                signals = signals,
+                recentSpeedHistory = history,
+                historicalHourBaselineKmh = baseline,
+                nowMs = nowMs,
+            )
+            results[place.id] = forecast
+
+            // 실측 평균 속도가 있으면 롤링 이력(35분/6회) 및 온디바이스 시간대 기준선(EMA) 자동 누적
+            val obsSpeed = forecast.currentAvgSpeedKmh
+            if (obsSpeed != null && obsSpeed > 0.0) {
+                val list = placeSpeedHistory.getOrPut(place.id) { mutableListOf() }
+                synchronized(list) {
+                    val last = list.lastOrNull()
+                    if (last == null || (nowMs - last.timestampMs) >= 4L * 60L * 1000L) {
+                        list.add(SpeedObservation(obsSpeed, nowMs))
+                        while (list.size > 6) list.removeAt(0)
+                    }
+                }
+                runCatching { prefs.updatePlaceHourBaseline(place.id, isWeekday, hourOfDay, obsSpeed) }
+            }
+
+            // 정체 예상(60점+) / 정체 임박(80점+) 시 상태바 알림 발송
+            if (fireAlertIfNeeded && policyAllows && forecast.level.rank >= ForecastLevel.LIKELY.rank) {
+                if (prefs.canFireForecastAlert(place.id, nowMs)) {
+                    prefs.recordForecastAlertFired(place.id, nowMs)
+                    val grade = if (forecast.level == ForecastLevel.IMMINENT) TrafficGrade.DANGER else TrafficGrade.WARNING
+                    TrafficNotifier.show(
+                        context = context,
+                        grade = grade,
+                        deltaMin = if (forecast.level == ForecastLevel.IMMINENT) 15 else 10,
+                        recommendedLeaveAt = "${place.name} ${forecast.level.shortBadge}",
+                        messageOneLine = "⚠️ ${forecast.summaryOneLine} (탭하여 CCTV 확인)",
+                    )
+                }
+            }
+        }
+        _placeForecastsFlow.value = results
+        results
     }
 
     /**
