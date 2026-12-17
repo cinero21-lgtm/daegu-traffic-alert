@@ -38,10 +38,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import com.daegu.trafficalert.data.StandaloneTrafficEngine
+import com.daegu.trafficalert.domain.CctvMatcher
 import com.daegu.trafficalert.domain.CongestionLevel
+import com.daegu.trafficalert.domain.DaeguCctvNode
 import com.daegu.trafficalert.domain.FrequentCorridor
 import com.daegu.trafficalert.domain.FrequentPlace
+import com.daegu.trafficalert.domain.MatchedCctv
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -409,6 +415,7 @@ fun LeafletTrafficMapView(
     controlsBottomPadding: Dp = 8.dp,
     frequentPlaces: List<FrequentPlace> = emptyList(),
     frequentCorridors: List<FrequentCorridor> = emptyList(),
+    cctvCatalog: List<DaeguCctvNode> = emptyList(),
     customAlertImagePath: String? = null,
     onAttachAlertImage: () -> Unit = {},
     onPinCurrentLocation: (Double, Double) -> Unit = { _, _ -> },
@@ -439,9 +446,11 @@ fun LeafletTrafficMapView(
     var centerLat by remember { mutableStateOf(effectiveUserPos?.lat ?: DEFAULT_DAEGU_CENTER.lat) }
     var centerLng by remember { mutableStateOf(effectiveUserPos?.lng ?: DEFAULT_DAEGU_CENTER.lng) }
     var selectedPin by remember { mutableStateOf<DrawnPinScreenPos?>(null) }
-    var activeCctvDialogPin by remember { mutableStateOf<LiveItsIncident?>(null) }
+    var activeCctvDialogTitle by remember { mutableStateOf<String?>(null) }
+    var activeCctvDialogList by remember { mutableStateOf<List<MatchedCctv>>(emptyList()) }
     var hasAutoFittedInitialPins by remember { mutableStateOf(false) }
     val renderedPins = remember { CopyOnWriteArrayList<DrawnPinScreenPos>() }
+    val renderedCctvDots = remember { CopyOnWriteArrayList<Triple<DaeguCctvNode, Float, Float>>() }
 
     val locPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -642,6 +651,20 @@ fun LeafletTrafficMapView(
     val frequentActivePins = remember(pinpoints) {
         pinpoints.filter { it.frequentRouteTag.isNotBlank() }
     }
+    // 지도 스크롤 중 현재 화면 중심(centerLat, centerLng) 기준 반경 2km 정체·돌발 & 가장 가까운 실시간 CCTV 실시간 계산
+    val centerAreaLabel = remember(centerLat, centerLng) {
+        StandaloneTrafficEngine.nearestDaeguLocationLabel(centerLat, centerLng)
+    }
+    val centerNearbyPins = remember(centerLat, centerLng, pinpoints) {
+        pinpoints.filter { inc ->
+            val la = inc.lat ?: return@filter false
+            val ln = inc.lng ?: return@filter false
+            haversineKmMap(centerLat, centerLng, la, ln) <= 2.0
+        }
+    }
+    val centerNearbyCctvs = remember(centerLat, centerLng, cctvCatalog) {
+        CctvMatcher.findNearby(centerLat, centerLng, cctvCatalog, maxRadiusKm = 2.0, maxCount = 3)
+    }
 
     val labelPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -771,7 +794,20 @@ fun LeafletTrafficMapView(
                                     centerLng = hit.incident.lng
                                 }
                             } else {
-                                selectedPin = null
+                                // 지도 위 파란 CCTV 카메라 아이콘 직접 탭 시 실시간 CCTV 즉시 열기
+                                val cctvHit = renderedCctvDots.toList().minByOrNull {
+                                    hypot((it.second - tapStart.x).toDouble(), (it.third - tapStart.y).toDouble())
+                                }
+                                if (cctvHit != null && hypot((cctvHit.second - tapStart.x).toDouble(), (cctvHit.third - tapStart.y).toDouble()) <= 56.0) {
+                                    val node = cctvHit.first
+                                    val nearList = CctvMatcher.findNearby(node.lat, node.lng, cctvCatalog, maxRadiusKm = 1.5, maxCount = 3)
+                                        .ifEmpty { listOf(MatchedCctv(node, 0.0)) }
+                                    activeCctvDialogTitle = node.name
+                                    activeCctvDialogList = nearList
+                                    selectedPin = null
+                                } else {
+                                    selectedPin = null
+                                }
                             }
                         }
                     }
@@ -903,6 +939,30 @@ fun LeafletTrafficMapView(
                     )
                 }
             }
+
+            // 4.5) 현재 지도 화면 중심 주변 실시간 공개 CCTV 카메라 점(탭 시 바로 재생)
+            val newCctvDots = mutableListOf<Triple<DaeguCctvNode, Float, Float>>()
+            if (zoomFloat >= 12.2f && cctvCatalog.isNotEmpty()) {
+                val visibleCctvs = CctvMatcher.findNearby(centerLat, centerLng, cctvCatalog, maxRadiusKm = 3.5, maxCount = 14)
+                visibleCctvs.forEach { m ->
+                    val cp = project(m.node.lat, m.node.lng)
+                    if (cp.x in 16f..(w - 16f) && cp.y in 16f..(h - 16f)) {
+                        drawCircle(color = Color(0xFF090D14), radius = 12f, center = cp)
+                        drawCircle(color = Color(0xFF00E5FF), radius = 8.5f, center = cp)
+                        drawCircle(color = Color.White, radius = 3.2f, center = cp)
+                        newCctvDots.add(Triple(m.node, cp.x, cp.y))
+                    }
+                }
+            }
+            renderedCctvDots.clear()
+            renderedCctvDots.addAll(newCctvDots)
+
+            // 현재 지도 화면 중심 조준점(스크롤 시 이 지점 기준 정체·CCTV 자동 탐색)
+            val cx = w / 2f
+            val cy = h / 2f
+            drawLine(color = Color(0xAA00E5FF), start = Offset(cx - 12f, cy), end = Offset(cx + 12f, cy), strokeWidth = 2.5f)
+            drawLine(color = Color(0xAA00E5FF), start = Offset(cx, cy - 12f), end = Offset(cx, cy + 12f), strokeWidth = 2.5f)
+            drawCircle(color = Color(0x8800E5FF), radius = 16f, center = Offset(cx, cy), style = Stroke(width = 1.8f))
 
             // 5) 대구 전역 5단계 정체등급 핀포인트 마커 (극심=검정+적점멸, 심함=적점멸, 정체=주황, 경미=노랑, ★자주가는길 강조)
             val newDrawnPins = mutableListOf<DrawnPinScreenPos>()
@@ -1070,20 +1130,24 @@ fun LeafletTrafficMapView(
             }
         }
 
+        val pillShape = RoundedCornerShape(10.dp)
+        val cardShape = RoundedCornerShape(14.dp)
+
         // 좌측 상단: 자주 가는 경로/위치 현재 출발시각 이벤트 발생 시 원클릭 팝업 배지
         if (frequentActivePins.isNotEmpty() && selectedPin == null) {
             val topFreq = frequentActivePins.first()
             val topSt = resolvePinVisualStyle(topFreq)
             Text(
-                text = "★ 자주가는길 ${topSt.badge} ${frequentActivePins.size}건 · 팝업보기",
+                text = "★ 자주가는길 ${topSt.badge} ${frequentActivePins.size}건",
                 color = Color.White,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.ExtraBold,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(6.dp)
-                    .background(if (topSt.isExtremeBlack) Color(0xEE09090B) else Color(0xE6B91C1C))
-                    .border(1.5.dp, Color(0xFFFFD54F), RectangleShape)
+                    .padding(8.dp)
+                    .clip(pillShape)
+                    .background(if (topSt.isExtremeBlack) Color(0xE809090B) else Color(0xE6B91C1C))
+                    .border(1.5.dp, Color(0xFFFFD54F), pillShape)
                     .clickable {
                         val u = effectiveUserPos ?: DEFAULT_DAEGU_CENTER
                         val lat = topFreq.lat ?: DEFAULT_DAEGU_CENTER.lat
@@ -1104,37 +1168,26 @@ fun LeafletTrafficMapView(
                             distKm = (haversineKmMap(u.lat, u.lng, lat, lng) * 10.0).roundToInt() / 10.0,
                         )
                     }
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
             )
         }
 
-        // 우측 하단: 원클릭 [◎ 내 위치] + [★ 위치등록] + 초고배율 [＋] [－] 컨트롤 (대시보드 & 전체화면 공통)
+        // 우측 하단: 세련된 라운드 글래스 [◎ 내 위치] + [★ 위치등록] (두 손가락 핀치 줌 지원으로 +/- 버튼 제거)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 8.dp, bottom = controlsBottomPadding),
+                .padding(end = 10.dp, bottom = controlsBottomPadding),
             horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
-                text = if (effectiveUserPos != null) "◎ 내 위치" else "◎ 내 위치 찾기",
-                color = T800Colors.BgPrimary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.ExtraBold,
-                modifier = Modifier
-                    .background(T800Colors.HudCyan)
-                    .border(1.dp, Color.White, RectangleShape)
-                    .clickable { jumpToMyLocation() }
-                    .padding(horizontal = 9.dp, vertical = 6.dp),
-            )
             Text(
                 text = "★ 위치등록",
                 color = Color(0xFF09090B),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.ExtraBold,
                 modifier = Modifier
-                    .background(Color(0xFFFFD54F))
-                    .border(1.dp, Color.White, RectangleShape)
+                    .clip(pillShape)
+                    .background(Color(0xF0FFD54F))
                     .clickable {
                         val pos = effectiveUserPos
                         if (pos != null) {
@@ -1143,58 +1196,83 @@ fun LeafletTrafficMapView(
                             jumpToMyLocation()
                         }
                     }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
             )
             Text(
-                text = "＋",
-                color = T800Colors.HudCyan,
-                fontSize = 17.sp,
+                text = if (effectiveUserPos != null) "◎ 내 위치" else "◎ 위치찾기",
+                color = T800Colors.BgPrimary,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.ExtraBold,
                 modifier = Modifier
-                    .background(Color(0xEB0B0E14))
-                    .border(1.dp, T800Colors.HudCyan, RectangleShape)
-                    .clickable { zoomFloat = min(MAX_ZOOM_FLOAT, zoomFloat + 0.85f) }
-                    .padding(horizontal = 11.dp, vertical = 5.dp),
-            )
-            Text(
-                text = "－",
-                color = T800Colors.HudCyan,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.ExtraBold,
-                modifier = Modifier
-                    .background(Color(0xEB0B0E14))
-                    .border(1.dp, T800Colors.HudCyan, RectangleShape)
-                    .clickable { zoomFloat = max(MIN_ZOOM_FLOAT, zoomFloat - 0.85f) }
-                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                    .clip(pillShape)
+                    .background(Color(0xF200E5FF))
+                    .clickable { jumpToMyLocation() }
+                    .padding(horizontal = 11.dp, vertical = 8.dp),
             )
         }
 
-        // 좌측 하단 실시간 네이티브 지도 상태 배지
-        Text(
-            text = "Z${"%.1f".format(zoomFloat)} · 핀${pinpoints.size}${if (effectiveUserPos != null) " · GPS" else ""}",
-            color = T800Colors.HudCyan,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
+        // 좌측 하단: 지도 스크롤 연동 '이 화면 중심 도로정체 · 실시간 CCTV' 라이브 카드
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 6.dp, bottom = controlsBottomPadding)
-                .background(Color(0xD90B0E14))
-                .border(1.dp, T800Colors.BorderMetal, RectangleShape)
-                .padding(horizontal = 6.dp, vertical = 3.dp),
-        )
+                .padding(start = 10.dp, bottom = controlsBottomPadding, end = 108.dp)
+                .clip(cardShape)
+                .background(Color(0xE80A0F18))
+                .border(1.dp, Color(0x6600E5FF), cardShape)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val worstPin = centerNearbyPins.firstOrNull()
+            val statusSummary = if (centerNearbyPins.isNotEmpty()) {
+                val worstBadge = worstPin?.let { resolvePinVisualStyle(it).badge } ?: "정체"
+                "정체·돌발 ${centerNearbyPins.size}건 ($worstBadge)"
+            } else {
+                "반경 2km 소통 원활"
+            }
+            Text(
+                text = "📍 $centerAreaLabel · $statusSummary",
+                color = if (centerNearbyPins.isNotEmpty()) Color(0xFFFFB74D) else Color(0xFF69F0AE),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            if (centerNearbyCctvs.isNotEmpty()) {
+                val nearest = centerNearbyCctvs.first()
+                Text(
+                    text = "📹 이 구역 CCTV 보기 · ${nearest.node.name} (${nearest.distanceKm}km)",
+                    color = T800Colors.BgPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF00E5FF))
+                        .clickable {
+                            activeCctvDialogTitle = centerAreaLabel
+                            activeCctvDialogList = centerNearbyCctvs
+                        }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                )
+            } else {
+                Text(
+                    text = "⚪ 이 구역 반경 2km 내 공개 CCTV 없음",
+                    color = T800Colors.TextMuted,
+                    fontSize = 10.sp,
+                )
+            }
+        }
 
-        // 핀포인트 탭 또는 자주 가는 경로 이벤트 선택 시 나타나는 네이티브 상세 팝업 카드 (사용자 첨부 이미지 지원)
+        // 핀포인트 탭 또는 자주 가는 경로 이벤트 선택 시 나타나는 세련된 글래스 상세 팝업 카드
         val sel = selectedPin
         if (sel != null) {
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(8.dp)
-                    .widthIn(max = 300.dp)
-                    .background(if (sel.isExtremeBlack) Color(0xFA09090B) else Color(0xF40B0E14))
-                    .border(2.dp, sel.borderColor, RectangleShape)
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                    .padding(top = 46.dp, start = 10.dp, end = 10.dp)
+                    .widthIn(max = 310.dp)
+                    .clip(cardShape)
+                    .background(if (sel.isExtremeBlack) Color(0xFA09090B) else Color(0xF20B101A))
+                    .border(1.5.dp, sel.borderColor, cardShape)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1204,13 +1282,13 @@ fun LeafletTrafficMapView(
                     Text(
                         text = "[${sel.badge}] ${sel.incident.locationText.ifBlank { "대구 구간" }}",
                         color = if (sel.isExtremeBlack) Color(0xFFFF5252) else sel.borderColor,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.ExtraBold,
                     )
                     Text(
                         text = "✕",
                         color = T800Colors.TextMuted,
-                        fontSize = 13.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.clickable { selectedPin = null },
                     )
@@ -1222,8 +1300,9 @@ fun LeafletTrafficMapView(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(110.dp)
-                            .border(1.dp, sel.borderColor, RectangleShape),
+                            .height(115.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.dp, sel.borderColor, RoundedCornerShape(8.dp)),
                     )
                 }
                 if (sel.incident.frequentRouteTag.isNotBlank()) {
@@ -1251,7 +1330,6 @@ fun LeafletTrafficMapView(
                     color = T800Colors.TextMuted,
                     fontSize = 10.sp,
                 )
-                // 인근 공개 CCTV 실시간 연결 버튼 또는 CCTV 미설치 안내
                 if (sel.incident.nearbyCctvs.isNotEmpty()) {
                     val nearestCctv = sel.incident.nearbyCctvs.first()
                     Text(
@@ -1261,10 +1339,13 @@ fun LeafletTrafficMapView(
                         fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
                             .background(Color(0xFF00E5FF))
-                            .border(1.dp, Color.White, RectangleShape)
-                            .clickable { activeCctvDialogPin = sel.incident }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .clickable {
+                                activeCctvDialogTitle = sel.incident.locationText.ifBlank { sel.incident.title }
+                                activeCctvDialogList = sel.incident.nearbyCctvs
+                            }
+                            .padding(horizontal = 9.dp, vertical = 7.dp),
                     )
                 } else if (sel.isNoCctvWhite) {
                     Text(
@@ -1274,9 +1355,9 @@ fun LeafletTrafficMapView(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
                             .background(Color(0xFF1E293B))
-                            .border(1.dp, Color.White, RectangleShape)
-                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
                     )
                 }
                 Row(
@@ -1290,30 +1371,35 @@ fun LeafletTrafficMapView(
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
-                            .background(T800Colors.HudCyan)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color(0xFF38BDF8))
                             .clickable { onAttachAlertImage() }
-                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
                     )
                     Text(
                         text = "닫기",
                         color = T800Colors.TextMuted,
                         fontSize = 10.sp,
                         modifier = Modifier
-                            .border(1.dp, T800Colors.BorderMetal, RectangleShape)
+                            .clip(RoundedCornerShape(7.dp))
+                            .border(1.dp, T800Colors.BorderMetal, RoundedCornerShape(7.dp))
                             .clickable { selectedPin = null }
-                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
                     )
                 }
             }
         }
 
-        // 실시간 대구 ATMS 공개 CCTV 네이티브 HLS 뷰어 다이얼로그
-        val cctvPin = activeCctvDialogPin
-        if (cctvPin != null && cctvPin.nearbyCctvs.isNotEmpty()) {
+        // 실시간 대구 ATMS + ITS 공개 CCTV 네이티브 HLS 뷰어 다이얼로그
+        val cctvTitle = activeCctvDialogTitle
+        if (cctvTitle != null && activeCctvDialogList.isNotEmpty()) {
             DaeguCctvPlayerDialog(
-                pinTitle = cctvPin.locationText.ifBlank { cctvPin.title },
-                matchedCctvs = cctvPin.nearbyCctvs,
-                onDismiss = { activeCctvDialogPin = null },
+                pinTitle = cctvTitle,
+                matchedCctvs = activeCctvDialogList,
+                onDismiss = {
+                    activeCctvDialogTitle = null
+                    activeCctvDialogList = emptyList()
+                },
             )
         }
     }

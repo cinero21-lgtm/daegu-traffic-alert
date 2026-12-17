@@ -24,8 +24,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -134,14 +136,17 @@ fun DaeguCctvPlayerDialog(
         },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        val dlgShape = RoundedCornerShape(16.dp)
+        val btnShape = RoundedCornerShape(8.dp)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp)
-                .background(Color(0xFA090D14))
-                .border(2.dp, T800Colors.HudCyan, RectangleShape)
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .clip(dlgShape)
+                .background(Color(0xFA090D16))
+                .border(1.5.dp, Color(0xAA00E5FF), dlgShape)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -360,7 +365,7 @@ fun DaeguCctvPlayerDialog(
                         .padding(horizontal = 6.dp, vertical = 3.dp),
                 )
 
-                // 좌측 하단 핀치 줌 배율 안내
+                // 좌측 하단 핀치 줌 배율 안내 (두 손가락 확대·축소 지원으로 +/- 버튼 제거)
                 Text(
                     text = "확대 ${"%.1f".format(zoomScale)}x · 두 손가락 확대/축소",
                     color = T800Colors.HudCyan,
@@ -368,51 +373,26 @@ fun DaeguCctvPlayerDialog(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(6.dp)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(6.dp))
                         .background(Color(0xCC09090B))
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                        .padding(horizontal = 7.dp, vertical = 4.dp),
                 )
 
-                // 우측 하단 보조 확대·축소·초기화 컨트롤
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (zoomScale > 1.05f) {
-                        Text(
-                            text = "1x",
-                            color = T800Colors.BgPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            modifier = Modifier
-                                .background(Color(0xFFFFD54F))
-                                .clickable { applyZoom(1f) }
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                        )
-                    }
+                // 확대 시에만 우측 하단에 원복([1x]) 칩 표시
+                if (zoomScale > 1.05f) {
                     Text(
-                        text = "－",
-                        color = T800Colors.HudCyan,
-                        fontSize = 13.sp,
+                        text = "1x 원복",
+                        color = T800Colors.BgPrimary,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier
-                            .background(Color(0xE009090B))
-                            .border(1.dp, T800Colors.HudCyan, RectangleShape)
-                            .clickable { applyZoom(zoomScale - 0.5f) }
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
-                    Text(
-                        text = "＋",
-                        color = T800Colors.HudCyan,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier
-                            .background(Color(0xE009090B))
-                            .border(1.dp, T800Colors.HudCyan, RectangleShape)
-                            .clickable { applyZoom(zoomScale + 0.5f) }
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xF0FFD54F))
+                            .clickable { applyZoom(1f) }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
                     )
                 }
             }

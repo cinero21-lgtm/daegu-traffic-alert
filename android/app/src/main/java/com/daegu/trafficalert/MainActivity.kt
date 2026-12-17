@@ -96,6 +96,7 @@ class MainActivity : ComponentActivity() {
                 val frequentCorridors by prefs.frequentCorridorsFlow.collectAsState(initial = emptyList())
                 val customAlertImagePath by prefs.customAlertImagePathFlow.collectAsState(initial = null)
                 val sourceTelemetry by StandaloneTrafficEngine.telemetryFlow.collectAsState()
+                val cctvCatalog by StandaloneTrafficEngine.cctvCatalogFlow.collectAsState()
                 val alerts by alertDao.observeRecentAlerts().collectAsState(initial = emptyList())
                 val imagePickerLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.GetContent()
@@ -192,6 +193,7 @@ class MainActivity : ComponentActivity() {
                         userLatLng = readLastKnownGps()?.let { WaypointLatLng(it.first, it.second) },
                         frequentPlaces = frequentPlaces,
                         frequentCorridors = frequentCorridors,
+                        cctvCatalog = cctvCatalog,
                         customAlertImagePath = customAlertImagePath,
                         sourceTelemetry = sourceTelemetry,
                         onAttachAlertImage = { imagePickerLauncher.launch("image/*") },
@@ -285,6 +287,7 @@ class MainActivity : ComponentActivity() {
                         notificationsPaused = !notificationPolicy.enabled || notificationPolicy.isPaused(),
                         frequentPlaces = frequentPlaces,
                         frequentCorridors = frequentCorridors,
+                        cctvCatalog = cctvCatalog,
                         customAlertImagePath = customAlertImagePath,
                         onAttachAlertImage = { imagePickerLauncher.launch("image/*") },
                         onPinCurrentLocation = { lat, lng ->

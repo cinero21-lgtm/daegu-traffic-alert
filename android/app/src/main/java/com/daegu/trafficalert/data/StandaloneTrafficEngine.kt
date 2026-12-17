@@ -94,6 +94,8 @@ object StandaloneTrafficEngine {
     private const val DAEGU_BBOX = "minX=128.450000&maxX=128.780000&minY=35.750000&maxY=35.980000"
     private val _telemetryFlow = MutableStateFlow(LiveSourceTelemetry())
     val telemetryFlow: StateFlow<LiveSourceTelemetry> = _telemetryFlow.asStateFlow()
+    private val _cctvCatalogFlow = MutableStateFlow<List<DaeguCctvNode>>(emptyList())
+    val cctvCatalogFlow: StateFlow<List<DaeguCctvNode>> = _cctvCatalogFlow.asStateFlow()
     private val cctvFetchLock = Any()
     @Volatile
     private var cachedCctvCatalog: List<DaeguCctvNode> = emptyList()
@@ -1078,6 +1080,7 @@ object StandaloneTrafficEngine {
                 cachedCctvCatalog = merged
                 cachedCctvFetchedAtMs = nowLocked
                 cachedCctvItsKeyHash = keyHash
+                _cctvCatalogFlow.value = merged
             }
             return cachedCctvCatalog
         }

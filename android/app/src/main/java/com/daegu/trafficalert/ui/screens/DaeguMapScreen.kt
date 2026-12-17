@@ -67,6 +67,7 @@ import androidx.core.content.ContextCompat
 import com.daegu.trafficalert.data.ActiveNavigationSession
 import com.daegu.trafficalert.data.CachedAlertEntity
 import com.daegu.trafficalert.data.LiveItsIncident
+import com.daegu.trafficalert.domain.DaeguCctvNode
 import com.daegu.trafficalert.domain.DaeguRoutePresets
 import com.daegu.trafficalert.domain.FrequentCorridor
 import com.daegu.trafficalert.domain.FrequentPlace
@@ -151,6 +152,7 @@ fun DaeguMapScreen(
     notificationsPaused: Boolean = false,
     frequentPlaces: List<FrequentPlace> = emptyList(),
     frequentCorridors: List<FrequentCorridor> = emptyList(),
+    cctvCatalog: List<DaeguCctvNode> = emptyList(),
     customAlertImagePath: String? = null,
     onAttachAlertImage: () -> Unit = {},
     onPinCurrentLocation: (Double, Double) -> Unit = { _, _ -> },
@@ -446,6 +448,7 @@ fun DaeguMapScreen(
             controlsBottomPadding = 116.dp,
             frequentPlaces = frequentPlaces,
             frequentCorridors = frequentCorridors,
+            cctvCatalog = cctvCatalog,
             customAlertImagePath = customAlertImagePath,
             onAttachAlertImage = onAttachAlertImage,
             onPinCurrentLocation = onPinCurrentLocation,

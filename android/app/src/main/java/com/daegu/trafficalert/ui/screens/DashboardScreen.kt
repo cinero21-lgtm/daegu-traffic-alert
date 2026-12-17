@@ -58,7 +58,10 @@ import com.daegu.trafficalert.data.ActiveNavigationSession
 import com.daegu.trafficalert.data.CachedAlertEntity
 import com.daegu.trafficalert.data.LiveItsIncident
 import com.daegu.trafficalert.data.LiveSourceTelemetry
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import com.daegu.trafficalert.domain.CongestionLevel
+import com.daegu.trafficalert.domain.DaeguCctvNode
 import com.daegu.trafficalert.domain.FrequentCorridor
 import com.daegu.trafficalert.domain.FrequentPlace
 import com.daegu.trafficalert.domain.FreshnessState
@@ -91,6 +94,7 @@ fun DashboardScreen(
     userLatLng: WaypointLatLng? = null,
     frequentPlaces: List<FrequentPlace> = emptyList(),
     frequentCorridors: List<FrequentCorridor> = emptyList(),
+    cctvCatalog: List<DaeguCctvNode> = emptyList(),
     customAlertImagePath: String? = null,
     sourceTelemetry: LiveSourceTelemetry = LiveSourceTelemetry(),
     onAttachAlertImage: () -> Unit = {},
@@ -280,76 +284,69 @@ fun DashboardScreen(
                     hasLocationPermission = hasLocPerm,
                     frequentPlaces = frequentPlaces,
                     frequentCorridors = frequentCorridors,
+                    cctvCatalog = cctvCatalog,
                     customAlertImagePath = customAlertImagePath,
                     onAttachAlertImage = onAttachAlertImage,
                     onPinCurrentLocation = onPinCurrentLocation,
                     onMapTouchingChange = { isMapInteracting = it },
                 )
 
-                // 우측 상단 플로팅 미니 툴바 (지도 위 공간을 뺏지 않고 지도 내부에 겹쳐 표시)
+                // 우측 상단 슬림 라운드 글래스 툴바 (중복 '내위치' 제거, 핵심 4버튼만 간결하게 배치)
+                val toolPill = RoundedCornerShape(10.dp)
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Text(
-                        text = "내위치",
-                        color = T800Colors.BgPrimary,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .background(Color(0xE600E676))
-                            .clickable {
-                                dashFocused = null
-                                dashMyLocSeq += 1
-                            }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                    )
                     Text(
                         text = "핀전체",
                         color = T800Colors.HudAmber,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
-                            .background(Color(0xD9090D14))
-                            .border(1.dp, T800Colors.HudAmber, RectangleShape)
+                            .clip(toolPill)
+                            .background(Color(0xDC0A0F18))
+                            .border(1.dp, Color(0xAAFFB74D), toolPill)
                             .clickable {
                                 dashFocused = null
                                 dashFitPinsSeq += 1
                             }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
                     )
                     Text(
-                        text = if (customAlertImagePath != null) "🖼변경" else "🖼첨부",
+                        text = if (customAlertImagePath != null) "🖼변경" else "🖼",
                         color = Color(0xFFFFD54F),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
-                            .background(Color(0xD9090D14))
-                            .border(1.dp, Color(0xFFFFD54F), RectangleShape)
+                            .clip(toolPill)
+                            .background(Color(0xDC0A0F18))
+                            .border(1.dp, Color(0xAAFFD54F), toolPill)
                             .clickable { onAttachAlertImage() }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
                     )
                     Text(
-                        text = if (dashTheme == "LIGHT") "주간" else "다크",
+                        text = if (dashTheme == "LIGHT") "☀️" else "🌙",
                         color = T800Colors.HudCyan,
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier
-                            .background(Color(0xD9090D14))
-                            .border(1.dp, T800Colors.HudCyan, RectangleShape)
+                            .clip(toolPill)
+                            .background(Color(0xDC0A0F18))
+                            .border(1.dp, Color(0xAA00E5FF), toolPill)
                             .clickable { dashTheme = if (dashTheme == "LIGHT") "DARK" else "LIGHT" }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
                     )
                     Text(
-                        text = "전체화면",
+                        text = "⛶ 전체",
                         color = T800Colors.BgPrimary,
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier
-                            .background(Color(0xE600E5FF))
+                            .clip(toolPill)
+                            .background(Color(0xF000E5FF))
                             .clickable { onOpenMap() }
-                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
                     )
                 }
             }
