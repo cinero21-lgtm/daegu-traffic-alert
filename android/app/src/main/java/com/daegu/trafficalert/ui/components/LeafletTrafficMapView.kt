@@ -921,6 +921,24 @@ fun LeafletTrafficMapView(
                     }
 
                     val pinScale = if (st.isFlashing) 1.12f else 1.0f
+                    // 흰색(CCTV 미연결) 핀은 밝은 지도 배경에서도 뚜렷이 보이도록 드롭 섀도우 적용
+                    if (st.isNoCctvWhite) {
+                        val shadowPath = Path().apply {
+                            moveTo(p.x + 2.5f, p.y + 3.5f)
+                            cubicTo(
+                                p.x - 22f * pinScale + 2.5f, p.y - 20f * pinScale + 3.5f,
+                                p.x - 24f * pinScale + 2.5f, p.y - 46f * pinScale + 3.5f,
+                                p.x + 2.5f, p.y - 46f * pinScale + 3.5f,
+                            )
+                            cubicTo(
+                                p.x + 24f * pinScale + 2.5f, p.y - 46f * pinScale + 3.5f,
+                                p.x + 22f * pinScale + 2.5f, p.y - 20f * pinScale + 3.5f,
+                                p.x + 2.5f, p.y + 3.5f,
+                            )
+                            close()
+                        }
+                        drawPath(path = shadowPath, color = Color(0x550F172A))
+                    }
                     val pinPath = Path().apply {
                         moveTo(p.x, p.y)
                         cubicTo(p.x - 22f * pinScale, p.y - 20f * pinScale, p.x - 24f * pinScale, p.y - 46f * pinScale, p.x, p.y - 46f * pinScale)
@@ -1222,7 +1240,7 @@ fun LeafletTrafficMapView(
                     )
                 } else if (sel.isNoCctvWhite) {
                     Text(
-                        text = "⚪ 반경 1.2km 내 연결 가능한 공개 CCTV 없음 (흰색 핀 표시)",
+                        text = "⚪ 인근에 연결 가능한 CCTV가 없습니다.",
                         color = Color.White,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,

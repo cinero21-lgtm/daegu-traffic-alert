@@ -11,6 +11,7 @@ data class DaeguCctvNode(
     val streamUrl: String,
     val viewerUrl: String,
     val active: Boolean = true,
+    val provider: String = "대구ATMS",
 )
 
 data class MatchedCctv(
@@ -19,8 +20,8 @@ data class MatchedCctv(
 )
 
 /**
- * 대구광역시 교통종합정보센터(car.daegu.go.kr) 공식 공개 CCTV 186대 좌표와
- * 실시간 HLS(.m3u8) 스트림 URL을 매핑하고, 교통 핀포인트 반경 내 인근 CCTV를 매칭한다.
+ * 대구광역시 ATMS(무인증 186대) + 국가교통정보센터 ITS(선택 키·고속도로/국도 확장)
+ * 공개 CCTV 목록을 통합 관리하고, 핀포인트 반경 내 가장 가까운 CCTV를 매칭한다.
  */
 object CctvMatcher {
     const val DEFAULT_MATCH_RADIUS_KM = 1.2
@@ -39,6 +40,26 @@ object CctvMatcher {
     fun buildDaeguViewerUrl(facTypCd: String, facSn: Int): String =
         "https://car.daegu.go.kr/map/cctvViewer/${facTypCd.trim()}-$facSn"
 
+    /**
+     * 대구 ATMS(주 소스)와 ITS 오픈API(보조 고속도로·국도 소스)를 병합하고
+     * 반경 80m 이내 동일 지점 중복 CCTV를 제거한다.
+     */
+    fun mergeCatalogs(
+        primaryAtms: List<DaeguCctvNode>,
+        secondaryIts: List<DaeguCctvNode>,
+    ): List<DaeguCctvNode> {
+        if (secondaryIts.isEmpty()) return primaryAtms
+        val merged = primaryAtms.toMutableList()
+        for (its in secondaryIts) {
+            if (!its.active || its.streamUrl.isBlank()) continue
+            val duplicated = merged.any { existing ->
+                FrequentRouteTracker.haversineKm(existing.lat, existing.lng, its.lat, its.lng) <= 0.08
+            }
+            if (!duplicated) merged.add(its)
+        }
+        return merged
+    }
+
     fun findNearby(
         lat: Double,
         lng: Double,
@@ -48,7 +69,7 @@ object CctvMatcher {
     ): List<MatchedCctv> {
         if (catalog.isEmpty()) return emptyList()
         return catalog.asSequence()
-            .filter { it.active && it.channel > 0 }
+            .filter { it.active && it.streamUrl.isNotBlank() }
             .map { node ->
                 val d = FrequentRouteTracker.haversineKm(lat, lng, node.lat, node.lng)
                 MatchedCctv(node = node, distanceKm = (d * 100.0).roundToInt() / 100.0)

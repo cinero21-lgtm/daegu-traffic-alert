@@ -81,10 +81,13 @@ data class LiveItsIncident(
  */
 object StandaloneTrafficEngine {
     private const val DAEGU_BBOX = "minX=128.450000&maxX=128.780000&minY=35.750000&maxY=35.980000"
+    private val cctvFetchLock = Any()
     @Volatile
     private var cachedCctvCatalog: List<DaeguCctvNode> = emptyList()
     @Volatile
     private var cachedCctvFetchedAtMs: Long = 0L
+    @Volatile
+    private var cachedCctvItsKeyHash: Int = 0
 
     private val hubs = listOf(
         DaeguHub("beomeo", "수성구(범어동)", 35.8590, 128.6260, listOf("달구벌대로", "동대구로", "범어네거리"), listOf("범어", "수성구", "범어동")),
@@ -275,7 +278,7 @@ object StandaloneTrafficEngine {
     ): List<LiveItsIncident> = withContext(Dispatchers.IO) {
         val (portalLinks, portalIncidents, _) = fetchDaeguPortalLive()
         val wfsCongested = fetchDaeguWfsCongestedLinks()
-        val cctvCatalog = fetchDaeguCctvCatalog()
+        val cctvCatalog = fetchDaeguCctvCatalog(itsApiKey = itsApiKey)
         val catalogLoaded = cctvCatalog.isNotEmpty()
         val (_, itsIncidents, _) = if (itsApiKey.isNotBlank()) {
             fetchItsLive(itsApiKey)
@@ -957,67 +960,127 @@ object StandaloneTrafficEngine {
     }
 
     /**
-     * 대구광역시 교통종합정보센터(car.daegu.go.kr) 공식 공개 CCTV 목록(약 186대, 무인증)을
-     * 30분 캐시로 불러와 좌표와 실시간 HLS(.m3u8) 스트림 URL을 매핑한다.
+     * 대구광역시 교통종합정보센터(car.daegu.go.kr) 공식 공개 CCTV 186대(무인증) +
+     * 국가교통정보센터(ITS) 오픈API cctvInfo(키 설정 시 고속도로·국도 자동 확장)를
+     * 단일 요청 잠금(Single-flight)과 30분 TTL 캐시로 중복 요청 없이 수집한다.
      */
-    fun fetchDaeguCctvCatalog(forceRefresh: Boolean = false): List<DaeguCctvNode> {
+    fun fetchDaeguCctvCatalog(
+        itsApiKey: String = "",
+        forceRefresh: Boolean = false,
+    ): List<DaeguCctvNode> {
         val now = System.currentTimeMillis()
-        if (!forceRefresh && cachedCctvCatalog.isNotEmpty() && (now - cachedCctvFetchedAtMs) < 30L * 60L * 1000L) {
+        val keyHash = itsApiKey.trim().hashCode()
+        if (!forceRefresh &&
+            cachedCctvCatalog.isNotEmpty() &&
+            cachedCctvItsKeyHash == keyHash &&
+            (now - cachedCctvFetchedAtMs) < 30L * 60L * 1000L
+        ) {
             return cachedCctvCatalog
         }
-        val loaded = runCatching {
-            val conn = (URL("https://car.daegu.go.kr/map/ajax/getCCTVList/").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 5000
-                readTimeout = 6000
-                doOutput = true
-                setRequestProperty("X-Requested-With", "XMLHttpRequest")
-                setRequestProperty("Referer", "https://car.daegu.go.kr/map/")
-                setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-                setRequestProperty("Accept", "application/json")
+        synchronized(cctvFetchLock) {
+            val nowLocked = System.currentTimeMillis()
+            if (!forceRefresh &&
+                cachedCctvCatalog.isNotEmpty() &&
+                cachedCctvItsKeyHash == keyHash &&
+                (nowLocked - cachedCctvFetchedAtMs) < 30L * 60L * 1000L
+            ) {
+                return cachedCctvCatalog
             }
-            val text = try {
-                conn.outputStream.use { it.write("fac_typ_cd=04".toByteArray(Charsets.UTF_8)) }
-                if (conn.responseCode !in 200..299) return@runCatching emptyList()
-                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            } finally {
-                conn.disconnect()
+
+            val atmsList = runCatching {
+                val conn = (URL("https://car.daegu.go.kr/map/ajax/getCCTVList/").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 5000
+                    readTimeout = 6000
+                    doOutput = true
+                    setRequestProperty("X-Requested-With", "XMLHttpRequest")
+                    setRequestProperty("Referer", "https://car.daegu.go.kr/map/")
+                    setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                    setRequestProperty("Accept", "application/json")
+                }
+                val text = try {
+                    conn.outputStream.use { it.write("fac_typ_cd=04".toByteArray(Charsets.UTF_8)) }
+                    if (conn.responseCode !in 200..299) return@runCatching emptyList()
+                    conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                } finally {
+                    conn.disconnect()
+                }
+                val arr = JSONObject(text).optJSONArray("result") ?: return@runCatching emptyList()
+                val out = mutableListOf<DaeguCctvNode>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val ch = o.optInt("cctv", 0)
+                    val lng = o.optDouble("coordX", Double.NaN)
+                    val lat = o.optDouble("coordY", Double.NaN)
+                    if (ch <= 0 || lat.isNaN() || lng.isNaN()) continue
+                    val facTypCd = o.optString("facTypCd", "05").ifBlank { "05" }
+                    val facSn = o.optInt("facSn", i)
+                    val name = o.optString("facNm", "대구 CCTV").ifBlank { "대구 CCTV" }
+                    val useYn = o.optString("useYn", "Y")
+                    val statCd = o.optString("facStatCd", "01")
+                    val active = !useYn.equals("N", ignoreCase = true) && statCd != "09"
+                    out.add(
+                        DaeguCctvNode(
+                            id = "$facTypCd-$facSn",
+                            name = name,
+                            channel = ch,
+                            lat = lat,
+                            lng = lng,
+                            streamUrl = CctvMatcher.buildDaeguHlsUrl(ch),
+                            viewerUrl = CctvMatcher.buildDaeguViewerUrl(facTypCd, facSn),
+                            active = active,
+                            provider = "대구ATMS",
+                        )
+                    )
+                }
+                out
+            }.getOrDefault(emptyList())
+
+            val itsList = if (itsApiKey.isNotBlank()) fetchItsCctvCatalog(itsApiKey) else emptyList()
+            val merged = CctvMatcher.mergeCatalogs(atmsList, itsList)
+            if (merged.isNotEmpty()) {
+                cachedCctvCatalog = merged
+                cachedCctvFetchedAtMs = nowLocked
+                cachedCctvItsKeyHash = keyHash
             }
-            val arr = JSONObject(text).optJSONArray("result") ?: return@runCatching emptyList()
+            return cachedCctvCatalog
+        }
+    }
+
+    /**
+     * 국가교통정보센터(ITS) 오픈API cctvInfo 연동 (API 키 설정 시 고속도로·국도 HLS CCTV 자동 확장).
+     */
+    private fun fetchItsCctvCatalog(itsKey: String): List<DaeguCctvNode> {
+        return runCatching {
+            val encodedKey = Uri.encode(itsKey.trim())
+            val url = "https://openapi.its.go.kr:9443/cctvInfo?apiKey=$encodedKey&type=all&cctvType=1&$DAEGU_BBOX&getType=json"
+            val json = httpGetJson(url)
+            val items = extractItems(json)
             val out = mutableListOf<DaeguCctvNode>()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val ch = o.optInt("cctv", 0)
-                val lng = o.optDouble("coordX", Double.NaN)
-                val lat = o.optDouble("coordY", Double.NaN)
-                if (ch <= 0 || lat.isNaN() || lng.isNaN()) continue
-                val facTypCd = o.optString("facTypCd", "05").ifBlank { "05" }
-                val facSn = o.optInt("facSn", i)
-                val name = o.optString("facNm", "대구 CCTV").ifBlank { "대구 CCTV" }
-                val useYn = o.optString("useYn", "Y")
-                val statCd = o.optString("facStatCd", "01")
-                val active = !useYn.equals("N", ignoreCase = true) && statCd != "09"
+            for (i in 0 until items.length()) {
+                val it = items.optJSONObject(i) ?: continue
+                val streamUrl = it.optString("cctvurl", "").trim()
+                if (!streamUrl.startsWith("http")) continue
+                val lng = it.optString("coordx", "").toDoubleOrNull() ?: continue
+                val lat = it.optString("coordy", "").toDoubleOrNull() ?: continue
+                val name = it.optString("cctvname", "ITS CCTV").trim().ifBlank { "ITS CCTV" }
+                val safeHttps = if (streamUrl.startsWith("http://")) streamUrl.replaceFirst("http://", "https://") else streamUrl
                 out.add(
                     DaeguCctvNode(
-                        id = "$facTypCd-$facSn",
+                        id = "its_$i",
                         name = name,
-                        channel = ch,
+                        channel = 0,
                         lat = lat,
                         lng = lng,
-                        streamUrl = CctvMatcher.buildDaeguHlsUrl(ch),
-                        viewerUrl = CctvMatcher.buildDaeguViewerUrl(facTypCd, facSn),
-                        active = active,
+                        streamUrl = safeHttps,
+                        viewerUrl = safeHttps,
+                        active = true,
+                        provider = "국가교통정보센터 ITS",
                     )
                 )
             }
             out
         }.getOrDefault(emptyList())
-
-        if (loaded.isNotEmpty()) {
-            cachedCctvCatalog = loaded
-            cachedCctvFetchedAtMs = now
-        }
-        return cachedCctvCatalog
     }
 
     private fun httpPostPortalJson(urlStr: String): JSONObject {

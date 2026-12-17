@@ -13,8 +13,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -26,18 +29,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.daegu.trafficalert.domain.MatchedCctv
 import com.daegu.trafficalert.ui.theme.T800Colors
 
 /**
- * 대구광역시 교통관리시스템(ATMS) 공식 공개 CCTV 실시간 HLS(.m3u8) 네이티브 뷰어 다이얼로그.
- * WebView를 사용하지 않고 Android 네이티브 VideoView(SurfaceView)로 직접 재생한다.
+ * 대구광역시 ATMS & 국가교통정보센터 ITS 공개 CCTV 실시간 HLS(.m3u8) 네이티브 뷰어 다이얼로그.
+ * - WebView 없이 Android 네이티브 VideoView(SurfaceView)로 직접 재생
+ * - 로딩 스피너 · 재시도([↻ 재시도]) · 재생 실패 안내 · 공식 뷰어 열기 지원
+ * - 앱 백그라운드 전환(ON_PAUSE/ON_STOP) 및 팝업 닫기 시 스트림 리소스 즉시 해제
  */
 @Composable
 fun DaeguCctvPlayerDialog(
@@ -47,13 +55,44 @@ fun DaeguCctvPlayerDialog(
 ) {
     if (matchedCctvs.isEmpty()) return
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var selectedIdx by remember(matchedCctvs) { mutableIntStateOf(0) }
+    var retrySeq by remember { mutableIntStateOf(0) }
     val current = matchedCctvs.getOrElse(selectedIdx) { matchedCctvs.first() }
-    var statusText by remember(current.node.streamUrl) { mutableStateOf("실시간 CCTV 영상 연결 중...") }
-    var hasError by remember(current.node.streamUrl) { mutableStateOf(false) }
+    var isLoading by remember(current.node.streamUrl, retrySeq) { mutableStateOf(true) }
+    var statusText by remember(current.node.streamUrl, retrySeq) { mutableStateOf("실시간 CCTV 영상 연결 중...") }
+    var hasError by remember(current.node.streamUrl, retrySeq) { mutableStateOf(false) }
+    var activeVideoView by remember { mutableStateOf<VideoView?>(null) }
+
+    // 앱 백그라운드 전환(ON_PAUSE/ON_STOP) 및 다이얼로그 종료 시 즉시 스트림·디코더 리소스 해제
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                runCatching {
+                    activeVideoView?.stopPlayback()
+                    activeVideoView?.suspend()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching {
+                activeVideoView?.stopPlayback()
+                activeVideoView?.suspend()
+            }
+            activeVideoView = null
+        }
+    }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            runCatching {
+                activeVideoView?.stopPlayback()
+                activeVideoView?.suspend()
+            }
+            onDismiss()
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Column(
@@ -78,7 +117,7 @@ fun DaeguCctvPlayerDialog(
                         fontWeight = FontWeight.ExtraBold,
                     )
                     Text(
-                        text = "연결 지점: $pinTitle · CH${current.node.channel}",
+                        text = "연결 지점: $pinTitle · ${current.node.provider}${if (current.node.channel > 0) " CH${current.node.channel}" else ""}",
                         color = T800Colors.TextMuted,
                         fontSize = 10.sp,
                     )
@@ -91,7 +130,13 @@ fun DaeguCctvPlayerDialog(
                     modifier = Modifier
                         .background(Color(0xFF1E293B))
                         .border(1.dp, T800Colors.BorderMetal, RectangleShape)
-                        .clickable { onDismiss() }
+                        .clickable {
+                            runCatching {
+                                activeVideoView?.stopPlayback()
+                                activeVideoView?.suspend()
+                            }
+                            onDismiss()
+                        }
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 )
             }
@@ -112,7 +157,10 @@ fun DaeguCctvPlayerDialog(
                             modifier = Modifier
                                 .background(if (active) T800Colors.HudCyan else Color(0xFF0E141D))
                                 .border(1.dp, T800Colors.HudCyan, RectangleShape)
-                                .clickable { selectedIdx = idx }
+                                .clickable {
+                                    selectedIdx = idx
+                                    retrySeq = 0
+                                }
                                 .padding(horizontal = 7.dp, vertical = 4.dp),
                         )
                     }
@@ -128,13 +176,14 @@ fun DaeguCctvPlayerDialog(
                     .border(1.dp, T800Colors.BorderMetal, RectangleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                key(current.node.streamUrl) {
+                key(current.node.streamUrl, retrySeq) {
                     AndroidView(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(235.dp),
                         factory = { ctx ->
                             VideoView(ctx).apply {
+                                activeVideoView = this
                                 val headers = mapOf(
                                     "Referer" to "https://car.daegu.go.kr/",
                                     "User-Agent" to "Mozilla/5.0 (Linux; Android 14)",
@@ -142,13 +191,15 @@ fun DaeguCctvPlayerDialog(
                                 setOnPreparedListener { mp ->
                                     runCatching { mp.setVolume(0f, 0f) }
                                     mp.isLooping = true
-                                    statusText = "● LIVE · 대구교통센터 ATMS 실시간"
+                                    isLoading = false
                                     hasError = false
+                                    statusText = "● LIVE · ${current.node.provider} 실시간"
                                     start()
                                 }
                                 setOnErrorListener { _, what, extra ->
+                                    isLoading = false
                                     hasError = true
-                                    statusText = "영상 스트림 지연/점검 (코드 $what/$extra) — 브라우저 열기 이용 가능"
+                                    statusText = "실시간 영상 재생 실패 (코드 $what/$extra) — 재시도 또는 공식 뷰어 이용"
                                     true
                                 }
                                 runCatching {
@@ -156,15 +207,39 @@ fun DaeguCctvPlayerDialog(
                                     requestFocus()
                                     start()
                                 }.onFailure {
+                                    isLoading = false
                                     hasError = true
-                                    statusText = "스트림 연결 실패 — 아래 브라우저 보기를 눌러 주세요"
+                                    statusText = "스트림 연결 실패 — 아래 재시도 버튼을 눌러 주세요"
                                 }
                             }
                         },
                         onRelease = { view ->
-                            runCatching { view.stopPlayback() }
+                            runCatching {
+                                view.stopPlayback()
+                                view.suspend()
+                            }
+                            if (activeVideoView === view) activeVideoView = null
                         },
                     )
+                }
+
+                if (isLoading && !hasError) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(32.dp),
+                            color = T800Colors.HudCyan,
+                            strokeWidth = 3.dp,
+                        )
+                        Text(
+                            text = "실시간 HLS 스트림 수신 중...",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
 
                 // 상단 상태 오버레이
@@ -187,9 +262,14 @@ fun DaeguCctvPlayerDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "출처: 대구광역시 ATMS 공개 CCTV",
-                    color = T800Colors.TextMuted,
-                    fontSize = 10.sp,
+                    text = "↻ 재시도",
+                    color = T800Colors.BgPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .background(T800Colors.HudCyan)
+                        .clickable { retrySeq += 1 }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
                 )
                 Text(
                     text = "🌐 공식 뷰어 열기",
@@ -204,7 +284,7 @@ fun DaeguCctvPlayerDialog(
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
                             }
                         }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
                 )
             }
         }

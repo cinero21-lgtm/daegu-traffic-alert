@@ -1,7 +1,7 @@
 # HANDOFF — Daegu Traffic Alert (T-800 HUD)
 
 - **갱신 시각:** 2026-12-17
-- **기준 빌드:** Android **`B40`** (`DTA-b40.apk`, GitHub Release `b40`)
+- **기준 빌드:** Android **`B41`** (`DTA-b41.apk`, GitHub Release `b41`)
 - **저장소:** https://github.com/cinero21-lgtm/daegu-traffic-alert (private, default branch: `main`)
 
 ---
@@ -26,7 +26,8 @@
 | `B37` | **WebView 완전 폐기 → 100% 순수 네이티브 Jetpack Compose GIS 지도 엔진 전면 전환(Pivot)**: 삼성폰에서 `AndroidView(WebView)` 자체가 검은 화면으로 실패하던 근본 원인을 완전히 제거. T-800 그래픽에서 실기기 렌더링이 이미 검증된 **순수 Compose `Canvas` + Kotlin `HttpURLConnection`/`BitmapFactory` + `LruCache`**로 아키텍처 전면 전환. ① 0ms 즉시 대구 벡터 간선도로·한글 지명 베이스 표시(절대 검은 화면 불가), ② 네이티브 HTTP 타일 로더(OSM 한글 타일 + Voyager 폴백 + 대구교통센터 공식 WMS 소통 투명 PNG 타일), ③ 한글 라벨 발광 핀포인트 + 네이티브 탭 팝업 카드 + `[+]/[-]` 줌 & 드래그 | `LeafletTrafficMapView.kt`, `StandaloneTrafficEngine.kt`, `DaeguMapScreen.kt` |
 | `B38` | **원클릭 `[◎ 내 위치]` 이동 + 두 손가락 핀치 줌(Pinch-to-Zoom) + `Z20.5` 초고배율 확대 (대시보드 & 전체화면 공통)**: 단일 `awaitEachGesture` 멀티터치 루프로 핀 탭·1손 드래그·2손 손가락 중심점 기준 60fps 연속 확대/축소 통합, 타일 `Z19` + 연속 오버줌 `Z20.5` 지원, 대시보드·전체화면 양쪽 모두 `[◎ 내 위치]` 원클릭 이동 및 하단 컨트롤 여백(`controlsBottomPadding=116.dp`) 정렬 | `LeafletTrafficMapView.kt`, `DaeguMapScreen.kt`, `DashboardScreen.kt` |
 | `B39` | **도로유형별 5단계 정체등급(극심=검정+적점멸 · 심함=적점멸 · 정체=주황 · 경미=노랑) + GPS 자주 가는 경로 학습 & 사용자 첨부 이미지 팝업 + 대형 지도 UI**: 고속도로/도시고속·국도/도심 일반도로별 평균속도 임계값과 극심정체 자체 정지보조신호(`CongestionGradeEvaluator` + JUnit 테스트) 적용, 폰 GPS 기반 자주 가는 위치·경로 자동 학습 및 원클릭 `[★ 위치등록]` + 출발시각 이벤트 `★` 우선 표시(`FrequentRouteTracker`), 갤러리 이미지 첨부(`[🖼첨부]`/`[🖼 팝업 이미지 변경]`) 영구 저장 및 핀 팝업 출력, 대시보드 지도 `440dp` 대형화 및 글자 안내 최소화 | `CongestionGradeEvaluator.kt`, `FrequentRouteTracker.kt`, `CongestionGradeEvaluatorTest.kt`, `StandaloneTrafficEngine.kt`, `LocalStorage.kt`, `LeafletTrafficMapView.kt`, `DashboardScreen.kt`, `DaeguMapScreen.kt`, `MainActivity.kt` |
-| **`B40`** | **대구교통센터 공개 CCTV 186대 실시간 HLS 영상 연결 + CCTV 미연결 핀 흰색 표시**: `POST https://car.daegu.go.kr/map/ajax/getCCTVList/`(`fac_typ_cd=04`, 무인증)로 대구 전역 공개 CCTV 186대 좌표·채널 수집(30분 캐시), 반경 `1.2km` 이내 최대 3대 자동 매칭(`CctvMatcher` + JUnit 테스트), 핀포인트 탭 시 `[📹 인근 실시간 CCTV 보기]` 버튼으로 WebView 없이 Android 네이티브 `VideoView`에서 `https://carcctv.daegu.go.kr/live{1..5}/_definst_/ch{N}.stream/playlist.m3u8` 실시간 HLS 영상 즉시 재생(`DaeguCctvPlayerDialog`), 반경 `1.2km` 이내 연결 가능한 CCTV가 없는 핀포인트는 **흰색(`#FFFFFF`)**으로 자동 표시 | `CctvMatcher.kt`, `CctvMatcherTest.kt`, `DaeguCctvPlayerDialog.kt`, `StandaloneTrafficEngine.kt`, `LeafletTrafficMapView.kt`, `DashboardScreen.kt` |
+| `B40` | **대구교통센터 공개 CCTV 186대 실시간 HLS 영상 연결 + CCTV 미연결 핀 흰색 표시**: `POST https://car.daegu.go.kr/map/ajax/getCCTVList/`(`fac_typ_cd=04`, 무인증)로 대구 전역 공개 CCTV 186대 좌표·채널 수집(30분 캐시), 반경 `1.2km` 이내 최대 3대 자동 매칭(`CctvMatcher` + JUnit 테스트), 핀포인트 탭 시 `[📹 인근 실시간 CCTV 보기]` 버튼으로 WebView 없이 Android 네이티브 `VideoView`에서 `https://carcctv.daegu.go.kr/live{1..5}/_definst_/ch{N}.stream/playlist.m3u8` 실시간 HLS 영상 즉시 재생(`DaeguCctvPlayerDialog`), 반경 `1.2km` 이내 연결 가능한 CCTV가 없는 핀포인트는 **흰색(`#FFFFFF`)**으로 자동 표시 | `CctvMatcher.kt`, `CctvMatcherTest.kt`, `DaeguCctvPlayerDialog.kt`, `StandaloneTrafficEngine.kt`, `LeafletTrafficMapView.kt`, `DashboardScreen.kt` |
+| **`B41`** | **실시간 CCTV 프로덕션 완성판 (대구 ATMS + ITS `cctvInfo` 듀얼 연동 · Single-flight 캐시 · 라이프사이클 리소스 해제 · 흰색 핀 그림자)**: ITS API 키 입력 시 `openapi.its.go.kr:9443/cctvInfo` 고속도로·국도 HLS CCTV 자동 병합(80m 중복 제거), Single-flight 잠금+30분 캐시로 중복 요청 방지, CCTV 플레이어에 로딩 스피너·`[↻ 재시도]`·`LifecycleEventObserver(ON_PAUSE/ON_STOP)` 즉시 스트림 해제 적용, CCTV 없는 흰색 핀에 밝은 지도 가독성용 드롭 섀도우+어두운 테두리 및 `"인근에 연결 가능한 CCTV가 없습니다."` 안내 적용 | `CctvMatcher.kt`, `CctvMatcherTest.kt`, `StandaloneTrafficEngine.kt`, `DaeguCctvPlayerDialog.kt`, `LeafletTrafficMapView.kt` |
 
 ---
 

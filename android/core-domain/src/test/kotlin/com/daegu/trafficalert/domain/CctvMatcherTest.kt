@@ -37,7 +37,6 @@ class CctvMatcherTest {
             DaeguCctvNode("05-3", "점검중CCTV", 12, 35.8591, 128.6261, CctvMatcher.buildDaeguHlsUrl(12), "", false),
         )
 
-        // Near 범어네거리 -> matches 범어네거리, skips inactive
         val near = CctvMatcher.findNearby(35.8600, 128.6265, catalog, maxRadiusKm = 1.2)
         assertEquals(1, near.size)
         assertEquals("범어네거리", near[0].node.name)
@@ -45,5 +44,26 @@ class CctvMatcherTest {
         // Far away in 달성군 -> no CCTV within 1.2km (white pinpoint fallback!)
         val far = CctvMatcher.findNearby(35.7200, 128.4500, catalog, maxRadiusKm = 1.2)
         assertTrue(far.isEmpty())
+    }
+
+    @Test
+    fun mergesAtmsAndItsCatalogsWithoutDuplicatesAndHandlesEmptyFallback() {
+        val atms = listOf(
+            DaeguCctvNode("05-1", "범어네거리", 45, 35.8590, 128.6260, CctvMatcher.buildDaeguHlsUrl(45), "", true, "대구ATMS"),
+        )
+        val its = listOf(
+            // Duplicate within 80m of 범어네거리 -> skipped
+            DaeguCctvNode("its-1", "범어네거리ITS", 0, 35.8591, 128.6261, "https://its.example/1.m3u8", "", true, "ITS"),
+            // Highway CCTV on 경부고속도로 북대구IC -> added
+            DaeguCctvNode("its-2", "북대구IC", 0, 35.9135, 128.5790, "https://its.example/2.m3u8", "", true, "ITS"),
+            // Empty URL -> ignored
+            DaeguCctvNode("its-3", "영상없음", 0, 35.9000, 128.5800, "", "", true, "ITS"),
+        )
+        val merged = CctvMatcher.mergeCatalogs(atms, its)
+        assertEquals(2, merged.size)
+        assertEquals("북대구IC", merged[1].name)
+
+        // Empty catalog (network error) returns empty safely
+        assertTrue(CctvMatcher.findNearby(35.8590, 128.6260, emptyList()).isEmpty())
     }
 }
