@@ -15,6 +15,7 @@ import com.daegu.trafficalert.domain.CorridorEarlyWarningEngine
 import com.daegu.trafficalert.domain.DaeguCctvNode
 import com.daegu.trafficalert.domain.DaeguRoutePresets
 import com.daegu.trafficalert.domain.DepartureCalculator
+import com.daegu.trafficalert.domain.DirectedRoadLink
 import com.daegu.trafficalert.domain.DrivingTelemetry
 import com.daegu.trafficalert.domain.ForecastLevel
 import com.daegu.trafficalert.domain.ForwardExpresswayDetector
@@ -1236,10 +1237,7 @@ object StandaloneTrafficEngine {
                     recommendedLeaveAt = warning.mode.badgeKo,
                     messageOneLine = "⚠️ ${warning.headline} · ${warning.detailOneLine}",
                 )
-                DrivingTtsAnnouncer.speak(
-                    context,
-                    "${warning.headline}입니다. ${warning.medianSpeedKmh?.let { "현재 시속 ${it.roundToInt()}킬로미터입니다." } ?: ""}"
-                )
+                // V2 단일 음성 관제 원칙: 음성 발화는 TrafficMonitorService(LiveRoadControlEngine)만 전담한다.
             }
         }
     }
@@ -1326,9 +1324,87 @@ object StandaloneTrafficEngine {
                     recommendedLeaveAt = alert.certainty.badgeKo,
                     messageOneLine = "${alert.headline} · ${alert.detailOneLine}",
                 )
-                DrivingTtsAnnouncer.speak(context, alert.ttsScript)
+                // V2 단일 음성 관제 원칙: 중복 발화 방지를 위해 여기서는 상태바 알림만 표시한다.
             }
         }
+    }
+
+    /**
+     * V2 실시간 위치 중심 대구 ATMS GeoServer WFS BBOX 방향성 링크 조회.
+     * 내 현재 GPS 주변 ±0.035°(약 3.5km)의 모든 도로 링크(원활·서행·정체 전체)를
+     * f_node -> t_node 연결 및 시작→끝 방향 벡터(linkBearingDeg)와 함께 반환한다.
+     */
+    fun fetchLiveLocalDirectedLinks(
+        userLat: Double,
+        userLng: Double,
+    ): List<DirectedRoadLink> {
+        return runCatching {
+            val minLng = String.format(Locale.US, "%.5f", userLng - 0.035)
+            val maxLng = String.format(Locale.US, "%.5f", userLng + 0.035)
+            val minLat = String.format(Locale.US, "%.5f", userLat - 0.035)
+            val maxLat = String.format(Locale.US, "%.5f", userLat + 0.035)
+            val url = "https://car.daegu.go.kr:8443/geoserver/atms3/ows" +
+                "?service=WFS&version=1.0.0&request=GetFeature&typeName=atms3:moct_link" +
+                "&maxFeatures=300&srsName=EPSG:4326&outputFormat=application/json" +
+                "&bbox=$minLng,$minLat,$maxLng,$maxLat,EPSG:4326"
+            val json = httpGetJson(url)
+            val feats = json.optJSONArray("features") ?: return emptyList()
+            val out = ArrayList<DirectedRoadLink>(feats.length())
+            for (i in 0 until feats.length()) {
+                val f = feats.optJSONObject(i) ?: continue
+                val props = f.optJSONObject("properties") ?: continue
+                val spd = props.optDouble("link_speed", 0.0)
+                if (spd <= 0.0) continue
+                val linkId = props.optString("link_id", "").trim()
+                val fNode = props.optString("f_node", "").trim()
+                val tNode = props.optString("t_node", "").trim()
+                val road = props.optString("road_name", "").ifBlank { props.optString("link_nm", "") }.trim()
+                if (linkId.isBlank() || road.isBlank()) continue
+                val roadRank = props.optString("road_rank", "").trim()
+                val lanes = props.optInt("lanes", 0)
+                val maxSpd = props.optDouble("max_spd", 0.0)
+                val infoCd = props.optString("link_info_cd", "01").trim()
+                val lengthM = props.optDouble("shape_stle", 120.0).coerceAtLeast(20.0)
+
+                val line = f.optJSONObject("geometry")
+                    ?.optJSONArray("coordinates")
+                    ?.optJSONArray(0) ?: continue
+                if (line.length() < 2) continue
+                val firstPt = line.optJSONArray(0) ?: continue
+                val lastPt = line.optJSONArray(line.length() - 1) ?: continue
+                val midPt = line.optJSONArray(line.length() / 2) ?: firstPt
+                val sLng = firstPt.optDouble(0, Double.NaN)
+                val sLat = firstPt.optDouble(1, Double.NaN)
+                val eLng = lastPt.optDouble(0, Double.NaN)
+                val eLat = lastPt.optDouble(1, Double.NaN)
+                val mLng = midPt.optDouble(0, Double.NaN)
+                val mLat = midPt.optDouble(1, Double.NaN)
+                if (sLat.isNaN() || sLng.isNaN() || eLat.isNaN() || eLng.isNaN()) continue
+                val bearing = ForwardExpresswayDetector.bearingDeg(sLat, sLng, eLat, eLng)
+                out.add(
+                    DirectedRoadLink(
+                        linkId = linkId,
+                        fNode = fNode,
+                        tNode = tNode,
+                        roadName = road,
+                        roadRank = roadRank,
+                        lanes = lanes,
+                        maxSpeedKmh = maxSpd,
+                        speedKmh = spd,
+                        linkInfoCd = infoCd,
+                        startLat = sLat,
+                        startLng = sLng,
+                        endLat = eLat,
+                        endLng = eLng,
+                        midLat = if (mLat.isNaN()) (sLat + eLat) / 2.0 else mLat,
+                        midLng = if (mLng.isNaN()) (sLng + eLng) / 2.0 else mLng,
+                        linkBearingDeg = bearing,
+                        lengthM = lengthM,
+                    )
+                )
+            }
+            out
+        }.getOrDefault(emptyList())
     }
 
     private fun fetchNationwideExpresswayItsCached(

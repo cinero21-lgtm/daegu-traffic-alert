@@ -29,8 +29,12 @@ import com.daegu.trafficalert.data.TrafficPreferencesStore
 import com.daegu.trafficalert.domain.ApproachDetector
 import com.daegu.trafficalert.domain.ApproachState
 import com.daegu.trafficalert.domain.CongestionLevel
+import com.daegu.trafficalert.domain.ControlRuleId
+import com.daegu.trafficalert.domain.DirectedRoadLink
+import com.daegu.trafficalert.domain.ForwardIncidentSignal
 import com.daegu.trafficalert.domain.FrequentRouteTracker
 import com.daegu.trafficalert.domain.IntuitiveVoiceScriptBuilder
+import com.daegu.trafficalert.domain.LiveRoadControlEngine
 import com.daegu.trafficalert.domain.ProactiveDetourAdvisor
 import com.daegu.trafficalert.domain.RoutePredictor
 import com.daegu.trafficalert.domain.RouteTarget
@@ -67,6 +71,11 @@ data class TrafficMonitorUiState(
     val predictionConfidencePct: Int = 0,
     val preemptiveCardHeadline: String = "",
     val preemptiveCardDetail: String = "",
+    val liveCurrentRoad: String = "",
+    val liveHeadingDeg: Int? = null,
+    val liveForwardLinkCount: Int = 0,
+    val liveRuleTag: String = "정상 감시",
+    val liveDecisionReason: String = "",
     val cooldownRemainingSec: Int = 0,
     val lastBriefingText: String = "",
     val isSpeaking: Boolean = false,
@@ -105,6 +114,24 @@ class TrafficMonitorService : Service() {
     private var visitCountMap: Map<String, Int> = emptyMap()
     @Volatile
     private var latestLivePins: List<LiveItsIncident> = emptyList()
+    @Volatile
+    private var latestDirectedLinks: List<DirectedRoadLink> = emptyList()
+    @Volatile
+    private var lastBboxLat: Double = 0.0
+    @Volatile
+    private var lastBboxLng: Double = 0.0
+    @Volatile
+    private var lastLiveRoadName: String? = null
+    @Volatile
+    private var lastForwardAvgSpeed: Double? = null
+    @Volatile
+    private var lastLiveHeadingDeg: Int? = null
+    @Volatile
+    private var lastForwardLinkCount: Int = 0
+    @Volatile
+    private var lastLiveRuleTag: String = "정상 감시"
+    @Volatile
+    private var lastLiveDecisionReason: String = ""
     private val recentTrail = ArrayDeque<TrajectoryPoint>()
     @Volatile
     private var lastPredictedRouteName: String = ""
@@ -135,7 +162,8 @@ class TrafficMonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        briefingManager = VoiceBriefingManager(applicationContext, cooldownMinutes = 5)
+        // V2 단일 관제 규칙: 동일 도로·동일 규칙 10분 쿨다운
+        briefingManager = VoiceBriefingManager(applicationContext, cooldownMinutes = 10)
         routeRepo = RouteLearningRepository(TrafficDatabase.get(applicationContext).routeDao())
 
         serviceScope.launch {
@@ -344,10 +372,17 @@ class TrafficMonitorService : Service() {
             while (isActive) {
                 runCatching {
                     val itsKey = prefs.itsApiKeyFlow.first()
+                    // V2: 내 실시간 GPS 중심 ±3.5km 전체 방향성 도로 링크(f_node->t_node) 수집
+                    val directed = StandaloneTrafficEngine.fetchLiveLocalDirectedLinks(lastLat, lastLng)
+                    if (directed.isNotEmpty()) {
+                        latestDirectedLinks = directed
+                        lastBboxLat = lastLat
+                        lastBboxLng = lastLng
+                    }
                     val pins = StandaloneTrafficEngine.fetchDaeguAllLivePinpoints(itsApiKey = itsKey)
                     if (pins.isNotEmpty()) latestLivePins = pins
                 }
-                delay(60_000L)
+                delay(25_000L)
             }
         }
     }
@@ -409,7 +444,75 @@ class TrafficMonitorService : Service() {
         lastPredictedRouteName = prediction.primary?.target?.displayName.orEmpty()
         lastPredictionConfidence = prediction.primary?.confidencePct ?: 0
 
+        // V2: 차량이 마지막 BBOX 중심에서 1.2km 이상 이동하면 즉시 주변 방향성 링크 재조회
+        if (!_uiState.value.mockSimulationActive &&
+            FrequentRouteTracker.haversineKm(lastBboxLat, lastBboxLng, lat, lng) >= 1.2
+        ) {
+            serviceScope.launch {
+                val refreshed = StandaloneTrafficEngine.fetchLiveLocalDirectedLinks(lat, lng)
+                if (refreshed.isNotEmpty()) {
+                    latestDirectedLinks = refreshed
+                    lastBboxLat = lat
+                    lastBboxLng = lng
+                }
+            }
+        }
+
         val effectiveBearing = prediction.smoothedBearingDeg ?: bearingDeg
+
+        // V2 핵심: 내 실시간 위치 + 방향 그래프(f_node->t_node) 단일 관제 평가 (대구 전역 어느 도로든 동작)
+        val liveIncidents = latestLivePins.mapNotNull { pin ->
+            val la = pin.lat ?: return@mapNotNull null
+            val ln = pin.lng ?: return@mapNotNull null
+            val official = pin.isFullControl || pin.category.contains("사고") || pin.category.contains("통제") || pin.sourceName.contains("교통센터")
+            if (!official) return@mapNotNull null
+            ForwardIncidentSignal(pin.title, pin.locationText, la, ln, isOfficialOrRadar = true)
+        }
+        val liveSnap = LiveRoadControlEngine.evaluate(
+            lat = lat,
+            lng = lng,
+            gpsBearingDeg = effectiveBearing,
+            userSpeedKmh = speedKmh,
+            localLinks = latestDirectedLinks,
+            incidents = liveIncidents,
+            previousRoadName = lastLiveRoadName,
+            previousForwardAvgSpeedKmh = lastForwardAvgSpeed,
+            isManualRequest = false,
+        )
+        if (liveSnap.matchedByLiveRoad) {
+            lastLiveRoadName = liveSnap.currentRoadName
+        }
+        liveSnap.forwardAvgSpeedKmh?.let { lastForwardAvgSpeed = it.toDouble() }
+        lastLiveHeadingDeg = liveSnap.currentHeadingDeg
+        lastForwardLinkCount = liveSnap.forwardLinkCount
+        lastLiveRuleTag = liveSnap.activeRule.tagKo
+        lastLiveDecisionReason = liveSnap.decisionReason
+
+        val liveNarration = liveSnap.spokenNarration
+        if (liveSnap.activeRule != ControlRuleId.NONE && !liveNarration.isNullOrBlank()) {
+            lastPreemptiveHeadline = liveSnap.headline
+            lastPreemptiveDetail = "${liveSnap.decisionReason} · 전방 ${liveSnap.forwardLinkCount}링크"
+            val trigger = when (liveSnap.activeRule) {
+                ControlRuleId.RULE_1_CONFIRMED_INCIDENT -> BriefingTrigger.INCIDENT
+                ControlRuleId.RULE_2_ACTIVE_CONGESTION -> BriefingTrigger.GRADE_WORSENED
+                ControlRuleId.RULE_3_EXPECTED_CONGESTION -> BriefingTrigger.APPROACHING
+                else -> BriefingTrigger.APPROACHING
+            }
+            val spoken = briefingManager.speakIfAllowed(
+                trigger = trigger,
+                dedupKey = liveSnap.dedupKey,
+                message = liveNarration,
+                tone = liveSnap.tone,
+                speedKmh = speedKmh,
+                stationaryDurationMs = stationaryMs,
+                nowMs = nowMs,
+            )
+            if (spoken) {
+                val grade = if (liveSnap.activeRule == ControlRuleId.RULE_1_CONFIRMED_INCIDENT) TrafficGrade.DANGER else TrafficGrade.WARNING
+                TrafficNotifier.show(applicationContext, grade, 0, liveSnap.activeRule.tagKo, "${liveSnap.headline} · $liveNarration")
+            }
+        }
+
         val eval = ApproachDetector.evaluate(
             previousState = currentApproachState,
             previousRouteId = currentRouteTarget?.routeId,
@@ -556,24 +659,33 @@ class TrafficMonitorService : Service() {
     }
 
     private fun speakManualBriefing() {
-        val target = currentRouteTarget ?: activeTargets.firstOrNull()
-        val briefing = if (target != null) {
-            val (level, _, inc) = evaluateForwardRouteTraffic(target)
-            IntuitiveVoiceScriptBuilder.buildManualSummary(
-                roadName = target.roadName,
-                spotHint = target.spotHint,
-                level = level,
-                incidentTitle = inc,
-                distanceKm = 1.8,
-                currentSpeedKmh = lastSpeedKmh.takeIf { it >= 20.0 } ?: 45.0,
-            )
-        } else {
-            IntuitiveVoiceScriptBuilder.buildApproach("앞 도로", "", CongestionLevel.FREE)
+        // V2: 수동 브리핑도 동일한 LiveRoadControlEngine(Rule 5)으로 현재 주행 도로 + 전방 3km 상태를 일관 보고
+        val bearing = synchronized(recentTrail) { RoutePredictor.computeSmoothedBearing(recentTrail.toList()) }
+        val liveIncidents = latestLivePins.mapNotNull { pin ->
+            val la = pin.lat ?: return@mapNotNull null
+            val ln = pin.lng ?: return@mapNotNull null
+            val official = pin.isFullControl || pin.category.contains("사고") || pin.category.contains("통제")
+            if (!official) return@mapNotNull null
+            ForwardIncidentSignal(pin.title, pin.locationText, la, ln, isOfficialOrRadar = true)
         }
-        briefingManager.speakBriefingIfAllowed(
+        val snap = LiveRoadControlEngine.evaluate(
+            lat = lastLat,
+            lng = lastLng,
+            gpsBearingDeg = bearing,
+            userSpeedKmh = lastSpeedKmh.takeIf { it >= 10.0 } ?: 40.0,
+            localLinks = latestDirectedLinks,
+            incidents = liveIncidents,
+            previousRoadName = lastLiveRoadName,
+            previousForwardAvgSpeedKmh = lastForwardAvgSpeed,
+            isManualRequest = true,
+        )
+        lastPreemptiveHeadline = snap.headline
+        lastLiveDecisionReason = snap.decisionReason
+        briefingManager.speakIfAllowed(
             trigger = BriefingTrigger.MANUAL,
             dedupKey = "manual",
-            briefing = briefing,
+            message = snap.spokenNarration ?: "현재 도로 소통이 원활합니다.",
+            tone = snap.tone,
             speedKmh = lastSpeedKmh,
             stationaryDurationMs = 0L,
         )
@@ -644,6 +756,11 @@ class TrafficMonitorService : Service() {
             predictionConfidencePct = lastPredictionConfidence,
             preemptiveCardHeadline = lastPreemptiveHeadline,
             preemptiveCardDetail = lastPreemptiveDetail,
+            liveCurrentRoad = lastLiveRoadName.orEmpty(),
+            liveHeadingDeg = lastLiveHeadingDeg,
+            liveForwardLinkCount = lastForwardLinkCount,
+            liveRuleTag = lastLiveRuleTag,
+            liveDecisionReason = lastLiveDecisionReason,
             cooldownRemainingSec = briefingManager.remainingCooldownSec(),
             lastBriefingText = briefingManager.lastBriefingText,
             mockStepLabel = mockLabel ?: _uiState.value.mockStepLabel,

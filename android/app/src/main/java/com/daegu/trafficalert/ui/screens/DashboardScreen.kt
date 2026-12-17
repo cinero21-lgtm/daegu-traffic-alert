@@ -324,13 +324,17 @@ fun DashboardScreen(
                         VoiceSignalTone.AMBER_CAUTION -> "🟡"
                         VoiceSignalTone.GREEN_CLEAR -> "🟢"
                     }
-                    val speakingTag = if (monState.isSpeaking) " ılılı 음성 브리핑 중"
-                    else if (monState.predictionConfidencePct > 0) " · 예측 ${monState.predictionConfidencePct}%"
-                    else " · $cooldownLabel"
+                    val roadBadge = if (monState.liveCurrentRoad.isNotBlank()) {
+                        "📍 ${monState.liveCurrentRoad}${monState.liveHeadingDeg?.let { " ${it}°" } ?: ""} · 전방 ${monState.liveForwardLinkCount}링크"
+                    } else {
+                        "노선 관제 [${monState.approachState.labelKo}]"
+                    }
+                    val speakingTag = if (monState.isSpeaking) " ılılı 음성 중"
+                    else " · ${monState.liveRuleTag}"
                     Text(
-                        text = "$trafficDot 노선 관제 [${monState.approachState.labelKo}]$speakingTag",
+                        text = "$trafficDot $roadBadge$speakingTag",
                         color = signalColor,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -338,7 +342,7 @@ fun DashboardScreen(
                     Text(
                         text = monState.preemptiveCardHeadline.ifBlank {
                             monState.mockStepLabel.ifBlank {
-                                monState.lastBriefingText.ifBlank { "여기를 누르면 앞길 상황을 3초 음성으로 바로 알려드립니다" }
+                                monState.lastBriefingText.ifBlank { "여기를 누르면 현재 주행 도로·전방 3km를 음성 브리핑합니다" }
                             }
                         },
                         color = T800Colors.TextPrimary,
@@ -346,11 +350,14 @@ fun DashboardScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (monState.preemptiveCardDetail.isNotBlank() || monState.learningProgressText.isNotBlank()) {
+                    val subDiag = monState.liveDecisionReason.ifBlank {
+                        monState.preemptiveCardDetail.ifBlank {
+                            "${monState.activeVoiceLabel} · ${monState.learningProgressText}"
+                        }
+                    }
+                    if (subDiag.isNotBlank()) {
                         Text(
-                            text = monState.preemptiveCardDetail.ifBlank {
-                                "${monState.activeVoiceLabel} · ${monState.learningProgressText}"
-                            },
+                            text = "$subDiag · $cooldownLabel",
                             color = T800Colors.TextMuted,
                             fontSize = 10.sp,
                             maxLines = 1,
