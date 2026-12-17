@@ -26,6 +26,8 @@ data class RouteProfileEntity(
     val status: String, // CANDIDATE | CONFIRMED | PINNED
     val entryLat: Double,
     val entryLng: Double,
+    val endLat: Double = 0.0,
+    val endLng: Double = 0.0,
     val entryBearingDeg: Double,
     val entryRadiusM: Int = 400,
     val corridorNodesJson: String = "[]",
@@ -33,6 +35,8 @@ data class RouteProfileEntity(
     val timeBucket30m: Int = -1,
     val visitCount: Int = 1,
     val distinctDays: Int = 1,
+    val hasRoundTrip: Boolean = false,
+    val reverseRouteId: String? = null,
     val lastVisitedMs: Long,
     val createdMs: Long,
 )
@@ -111,8 +115,10 @@ class RouteLearningRepository(private val dao: RouteDao) {
                 entryRadiusM = 400,
                 weekdayMask = 127,
                 timeBucket30m = -1,
-                visitCount = 3,
-                distinctDays = 3,
+                visitCount = 5,
+                distinctDays = 5,
+                hasRoundTrip = true,
+                reverseRouteId = "pin_sincheon_north",
                 lastVisitedMs = now,
                 createdMs = now,
             ),
@@ -129,8 +135,10 @@ class RouteLearningRepository(private val dao: RouteDao) {
                 entryRadiusM = 400,
                 weekdayMask = 127,
                 timeBucket30m = -1,
-                visitCount = 3,
-                distinctDays = 3,
+                visitCount = 5,
+                distinctDays = 5,
+                hasRoundTrip = true,
+                reverseRouteId = "pin_sincheon_south",
                 lastVisitedMs = now,
                 createdMs = now,
             ),
@@ -147,8 +155,9 @@ class RouteLearningRepository(private val dao: RouteDao) {
                 entryRadiusM = 400,
                 weekdayMask = 127,
                 timeBucket30m = -1,
-                visitCount = 3,
-                distinctDays = 3,
+                visitCount = 5,
+                distinctDays = 5,
+                hasRoundTrip = false,
                 lastVisitedMs = now,
                 createdMs = now,
             ),
@@ -193,6 +202,8 @@ class RouteLearningRepository(private val dao: RouteDao) {
     ): RouteProfileEntity? {
         val sLat = tripStartLat ?: return null
         val sLng = tripStartLng ?: return null
+        val eLat = lastSampleLat ?: sLat
+        val eLng = lastSampleLng ?: sLng
         val sBearing = tripStartBearing ?: 0.0
         val compressed = RouteSequenceCompressor.compressNodes(activeNodes)
         val dist = tripDistKm
@@ -231,19 +242,38 @@ class RouteLearningRepository(private val dao: RouteDao) {
             distM <= 500.0 && angDiff <= 45.0
         }
 
+        // 왕복(귀가/복귀) 페어 탐색: 반대 방위각(180° ± 45°) AND 출발↔도착 800m 이내 교차 매칭
+        val reverseMatch = all.firstOrNull { other ->
+            val oppAngle = abs(ForwardExpresswayDetector.angularDiffDeg(sBearing, other.entryBearingDeg) - 180.0)
+            if (oppAngle > 45.0) return@firstOrNull false
+            val startNearOtherEnd = other.endLat != 0.0 &&
+                FrequentRouteTracker.haversineKm(sLat, sLng, other.endLat, other.endLng) * 1000.0 <= 800.0
+            val endNearOtherStart = FrequentRouteTracker.haversineKm(eLat, eLng, other.entryLat, other.entryLng) * 1000.0 <= 800.0
+            startNearOtherEnd || endNearOtherStart
+        }
+
         val updated = if (bestMatch != null) {
             val isNewDay = (nowMs - bestMatch.lastVisitedMs) >= 12L * 3600_000L
             val nextVisits = bestMatch.visitCount + 1
             val nextDays = bestMatch.distinctDays + if (isNewDay) 1 else 0
-            // 3회 이상 반복 시 CONFIRMED(자주 다니는 경로) 자동 승격
-            val nextStatus = if (bestMatch.status == "PINNED" || nextVisits >= 3) "CONFIRMED" else "CANDIDATE"
+            val roundTripNow = bestMatch.hasRoundTrip || reverseMatch != null
+            // 5일 이상 데이터 누적 + 왕복(또는 5회 이상) 시 '자주 다니는 경로(CONFIRMED)' 자동 인정
+            val nextStatus = if (bestMatch.status == "PINNED" || (nextDays >= REQUIRED_DAYS_FOR_PROMOTION && (roundTripNow || nextVisits >= 5))) {
+                "CONFIRMED"
+            } else {
+                "CANDIDATE"
+            }
             bestMatch.copy(
                 status = nextStatus,
                 visitCount = nextVisits,
                 distinctDays = nextDays,
+                hasRoundTrip = roundTripNow,
+                reverseRouteId = bestMatch.reverseRouteId ?: reverseMatch?.routeId,
                 weekdayMask = bestMatch.weekdayMask or dayBit,
                 entryLat = bestMatch.entryLat * 0.8 + sLat * 0.2,
                 entryLng = bestMatch.entryLng * 0.8 + sLng * 0.2,
+                endLat = if (bestMatch.endLat == 0.0) eLat else bestMatch.endLat * 0.8 + eLat * 0.2,
+                endLng = if (bestMatch.endLng == 0.0) eLng else bestMatch.endLng * 0.8 + eLng * 0.2,
                 corridorNodesJson = encodeNodesJson(compressed),
                 lastVisitedMs = nowMs,
             )
@@ -259,6 +289,8 @@ class RouteLearningRepository(private val dao: RouteDao) {
                 status = "CANDIDATE",
                 entryLat = sLat,
                 entryLng = sLng,
+                endLat = eLat,
+                endLng = eLng,
                 entryBearingDeg = sBearing,
                 entryRadiusM = 400,
                 corridorNodesJson = encodeNodesJson(compressed),
@@ -266,12 +298,28 @@ class RouteLearningRepository(private val dao: RouteDao) {
                 timeBucket30m = bucket30m,
                 visitCount = 1,
                 distinctDays = 1,
+                hasRoundTrip = reverseMatch != null,
+                reverseRouteId = reverseMatch?.routeId,
                 lastVisitedMs = nowMs,
                 createdMs = nowMs,
             )
         }
 
         dao.upsertProfile(updated)
+        if (reverseMatch != null && !reverseMatch.hasRoundTrip) {
+            val revStatus = if (reverseMatch.status == "PINNED" || reverseMatch.distinctDays >= REQUIRED_DAYS_FOR_PROMOTION) {
+                "CONFIRMED"
+            } else {
+                reverseMatch.status
+            }
+            dao.upsertProfile(
+                reverseMatch.copy(
+                    status = revStatus,
+                    hasRoundTrip = true,
+                    reverseRouteId = updated.routeId,
+                )
+            )
+        }
         dao.insertTrip(
             TripHistoryEntity(
                 tripId = "trip_$nowMs",
@@ -317,5 +365,9 @@ class RouteLearningRepository(private val dao: RouteDao) {
         deg < 135.0 -> "동쪽"
         deg < 225.0 -> "남쪽"
         else -> "서쪽"
+    }
+
+    companion object {
+        const val REQUIRED_DAYS_FOR_PROMOTION = 5
     }
 }

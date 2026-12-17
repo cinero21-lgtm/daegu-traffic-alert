@@ -72,7 +72,7 @@ interface CachedAlertDao {
 
 @Database(
     entities = [CachedAlertEntity::class, RouteProfileEntity::class, TripHistoryEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class TrafficDatabase : RoomDatabase() {

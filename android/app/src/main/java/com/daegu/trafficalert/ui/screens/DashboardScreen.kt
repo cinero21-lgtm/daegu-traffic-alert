@@ -346,9 +346,11 @@ fun DashboardScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (monState.preemptiveCardDetail.isNotBlank()) {
+                    if (monState.preemptiveCardDetail.isNotBlank() || monState.learningProgressText.isNotBlank()) {
                         Text(
-                            text = monState.preemptiveCardDetail,
+                            text = monState.preemptiveCardDetail.ifBlank {
+                                "${monState.activeVoiceLabel} · ${monState.learningProgressText}"
+                            },
                             color = T800Colors.TextMuted,
                             fontSize = 10.sp,
                             maxLines = 1,
@@ -356,7 +358,21 @@ fun DashboardScreen(
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "🗣음성",
+                        color = T800Colors.HudAmber,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 44.dp, minHeight = 36.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(T800Colors.BgPrimary)
+                            .border(1.dp, T800Colors.HudAmber, RoundedCornerShape(6.dp))
+                            .semantics { role = Role.Button }
+                            .clickable { TrafficMonitorService.cycleVoicePersona(context) }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                    )
                     Text(
                         text = if (savedCarBt.isNotBlank()) "🚗BT" else "🚗연동",
                         color = if (savedCarBt.isNotBlank()) Color(0xFF00E676) else T800Colors.HudCyan,

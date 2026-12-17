@@ -31,6 +31,7 @@ import com.daegu.trafficalert.domain.ApproachState
 import com.daegu.trafficalert.domain.CongestionLevel
 import com.daegu.trafficalert.domain.FrequentRouteTracker
 import com.daegu.trafficalert.domain.IntuitiveVoiceScriptBuilder
+import com.daegu.trafficalert.domain.ProactiveDetourAdvisor
 import com.daegu.trafficalert.domain.RoutePredictor
 import com.daegu.trafficalert.domain.RouteTarget
 import com.daegu.trafficalert.domain.TrafficGrade
@@ -70,6 +71,9 @@ data class TrafficMonitorUiState(
     val lastBriefingText: String = "",
     val isSpeaking: Boolean = false,
     val activeTone: VoiceSignalTone = VoiceSignalTone.GREEN_CLEAR,
+    val activeVoiceLabel: String = "자연스러운 여성(HD)",
+    val roundTripCount: Int = 0,
+    val learningProgressText: String = "",
     val mockSimulationActive: Boolean = false,
     val mockStepLabel: String = "",
     val confirmedRouteCount: Int = 0,
@@ -150,13 +154,27 @@ class TrafficMonitorService : Service() {
                 }
             }
             launch {
+                briefingManager.activeVoiceLabel.collect { vLabel ->
+                    _uiState.value = _uiState.value.copy(activeVoiceLabel = vLabel)
+                }
+            }
+            launch {
                 routeRepo.observeAllProfiles().collect { all ->
                     visitCountMap = all.associate { it.routeId to it.visitCount }
                     val confirmed = all.count { it.status == "CONFIRMED" || it.status == "PINNED" }
                     val candidate = all.count { it.status == "CANDIDATE" }
+                    val roundTrips = all.count { it.hasRoundTrip }
+                    val topCand = all.firstOrNull { it.status == "CANDIDATE" }
+                    val prog = if (topCand != null) {
+                        "학습 ${topCand.distinctDays}/5일${if (topCand.hasRoundTrip) "·왕복" else ""}"
+                    } else {
+                        "확정노선 ${confirmed}·왕복 ${roundTrips}"
+                    }
                     _uiState.value = _uiState.value.copy(
                         confirmedRouteCount = confirmed,
                         candidateRouteCount = candidate,
+                        roundTripCount = roundTrips,
+                        learningProgressText = prog,
                     )
                 }
             }
@@ -199,24 +217,47 @@ class TrafficMonitorService : Service() {
                 speakManualBriefing()
                 return START_STICKY
             }
+            ACTION_CYCLE_VOICE -> {
+                ensureForegroundStarted()
+                val next = briefingManager.cyclePersona()
+                briefingManager.speakIfAllowed(
+                    trigger = BriefingTrigger.MANUAL,
+                    dedupKey = "voice_cycle",
+                    message = "안녕하세요. ${next.labelKo} 음성으로 도로 상황을 안내해 드릴게요.",
+                    tone = VoiceSignalTone.GREEN_CLEAR,
+                    speedKmh = lastSpeedKmh,
+                    stationaryDurationMs = 0L,
+                )
+                syncUiState()
+                return START_STICKY
+            }
             ACTION_FORCE_CONGESTION -> {
                 forcedMockLevel = CongestionLevel.SEVERE
                 val route = currentRouteTarget ?: activeTargets.firstOrNull()
                 if (route != null) {
-                    val briefing = IntuitiveVoiceScriptBuilder.buildGradeWorsened(
-                        roadName = route.roadName,
-                        newLevel = CongestionLevel.SEVERE,
-                        distanceKm = 1.8,
+                    val liveSpeeds = latestLivePins
+                        .filter { it.speedKmh != null && it.locationText.isNotBlank() }
+                        .associate { it.locationText to (it.speedKmh ?: 40.0) }
+                    val detour = ProactiveDetourAdvisor.evaluateDetour(
+                        primaryRoadName = route.roadName,
+                        primaryLevel = CongestionLevel.SEVERE,
+                        primarySpeedKmh = 14.0,
+                        liveSpeedByRoad = liveSpeeds,
+                        distanceKm = 2.0,
                         currentSpeedKmh = 45.0,
+                        isEarlyTrendWarning = true,
                     )
-                    briefingManager.speakBriefingIfAllowed(
+                    lastPreemptiveHeadline = detour.shortHeadline
+                    lastPreemptiveDetail = "${route.roadName} 선제 우회 예방 지시"
+                    briefingManager.speakIfAllowed(
                         trigger = BriefingTrigger.GRADE_WORSENED,
                         dedupKey = "force_${route.routeId}_${System.currentTimeMillis() / 10_000}",
-                        briefing = briefing,
+                        message = detour.spokenNarration,
+                        tone = detour.tone,
                         speedKmh = 42.0,
                         stationaryDurationMs = 0L,
                     )
-                    syncUiState(mockLabel = "🔴 ${briefing.shortHeadline}")
+                    syncUiState(mockLabel = "🔀 ${detour.shortHeadline}")
                 }
                 return START_STICKY
             }
@@ -390,61 +431,89 @@ class TrafficMonitorService : Service() {
             val prevLevel = lastGradeByRoute[target.routeId] ?: CongestionLevel.FREE
             lastGradeByRoute[target.routeId] = level
 
-            // 1) 진입 조짐(APPROACHING) 전환 시 선제 노선 관제: 상단 알림 카드 + 3초 TTS 브리핑
+            // 1) 진입 조짐(APPROACHING) 전환 시 선제 우회 예방 지시 + 상단 알림 카드 + 자연스러운 TTS
             if (eval.transitionedToApproaching) {
-                val briefing = if (incidentTitle != null) {
-                    IntuitiveVoiceScriptBuilder.buildConfirmedIncident(
-                        roadName = target.roadName,
-                        incidentType = incidentTitle,
-                        distanceKm = 1.8,
-                        currentSpeedKmh = speedKmh,
-                    )
-                } else {
-                    IntuitiveVoiceScriptBuilder.buildApproach(
-                        roadName = target.roadName,
-                        spotHint = target.spotHint,
-                        level = level,
-                        distanceKm = 1.5,
-                        currentSpeedKmh = speedKmh,
-                    )
+                val liveSpeeds = latestLivePins
+                    .filter { it.speedKmh != null && it.locationText.isNotBlank() }
+                    .associate { it.locationText to (it.speedKmh ?: 40.0) }
+                val (headline, spokenMsg, tone) = when {
+                    incidentTitle != null -> {
+                        val b = IntuitiveVoiceScriptBuilder.buildConfirmedIncident(
+                            roadName = target.roadName,
+                            incidentType = incidentTitle,
+                            distanceKm = 1.8,
+                            currentSpeedKmh = speedKmh,
+                        )
+                        Triple(b.shortHeadline, b.spokenText, b.tone)
+                    }
+                    level.rank >= CongestionLevel.MODERATE.rank -> {
+                        val detour = ProactiveDetourAdvisor.evaluateDetour(
+                            primaryRoadName = target.roadName,
+                            primaryLevel = level,
+                            primarySpeedKmh = avgSpeed,
+                            liveSpeedByRoad = liveSpeeds,
+                            distanceKm = 1.8,
+                            currentSpeedKmh = speedKmh,
+                            isEarlyTrendWarning = level == CongestionLevel.MODERATE,
+                        )
+                        Triple(detour.shortHeadline, detour.spokenNarration, detour.tone)
+                    }
+                    else -> {
+                        val b = IntuitiveVoiceScriptBuilder.buildApproach(
+                            roadName = target.roadName,
+                            spotHint = target.spotHint,
+                            level = level,
+                            distanceKm = 1.5,
+                            currentSpeedKmh = speedKmh,
+                        )
+                        Triple(b.shortHeadline, b.spokenText, b.tone)
+                    }
                 }
-                lastPreemptiveHeadline = briefing.shortHeadline
+                lastPreemptiveHeadline = headline
                 lastPreemptiveDetail = "${target.displayName} · 신뢰도 ${lastPredictionConfidence}% · ${level.labelKo}${avgSpeed?.let { " (${it.roundToInt()}km/h)" } ?: ""}"
-                val spoken = briefingManager.speakBriefingIfAllowed(
+                val spoken = briefingManager.speakIfAllowed(
                     trigger = if (incidentTitle != null) BriefingTrigger.INCIDENT else BriefingTrigger.APPROACHING,
                     dedupKey = "approach_${target.routeId}_${level.name}",
-                    briefing = briefing,
+                    message = spokenMsg,
+                    tone = tone,
                     speedKmh = speedKmh,
                     stationaryDurationMs = stationaryMs,
                     nowMs = nowMs,
                 )
                 if (spoken && level.rank >= CongestionLevel.MODERATE.rank) {
                     val grade = if (incidentTitle != null || level.rank >= CongestionLevel.SEVERE.rank) TrafficGrade.DANGER else TrafficGrade.WARNING
-                    TrafficNotifier.show(applicationContext, grade, 0, "진입 감지", "${briefing.shortHeadline} · ${briefing.spokenText}")
+                    TrafficNotifier.show(applicationContext, grade, 0, "사전 우회 관제", "$headline · $spokenMsg")
                 }
             }
 
-            // 2) 노선 관제 중(ON_ROUTE) 정체 등급 악화 시 상단 알림 카드 + 3초 행동 브리핑
+            // 2) 노선 관제 중(ON_ROUTE) 정체 악화·흐름 저하 시 사전 우회 예방 나레이션 + 알림 카드
             if (eval.state == ApproachState.ON_ROUTE && level.rank > prevLevel.rank && level.rank >= CongestionLevel.MODERATE.rank) {
-                val briefing = IntuitiveVoiceScriptBuilder.buildGradeWorsened(
-                    roadName = target.roadName,
-                    newLevel = level,
+                val liveSpeeds = latestLivePins
+                    .filter { it.speedKmh != null && it.locationText.isNotBlank() }
+                    .associate { it.locationText to (it.speedKmh ?: 40.0) }
+                val detour = ProactiveDetourAdvisor.evaluateDetour(
+                    primaryRoadName = target.roadName,
+                    primaryLevel = level,
+                    primarySpeedKmh = avgSpeed,
+                    liveSpeedByRoad = liveSpeeds,
                     distanceKm = 2.0,
                     currentSpeedKmh = speedKmh,
+                    isEarlyTrendWarning = level == CongestionLevel.MODERATE,
                 )
-                lastPreemptiveHeadline = briefing.shortHeadline
+                lastPreemptiveHeadline = detour.shortHeadline
                 lastPreemptiveDetail = "${target.roadName} ${prevLevel.labelKo}→${level.labelKo}${avgSpeed?.let { " (${it.roundToInt()}km/h)" } ?: ""}"
-                val spoken = briefingManager.speakBriefingIfAllowed(
+                val spoken = briefingManager.speakIfAllowed(
                     trigger = BriefingTrigger.GRADE_WORSENED,
                     dedupKey = "worsen_${target.routeId}_${level.name}",
-                    briefing = briefing,
+                    message = detour.spokenNarration,
+                    tone = detour.tone,
                     speedKmh = speedKmh,
                     stationaryDurationMs = stationaryMs,
                     nowMs = nowMs,
                 )
                 if (spoken) {
                     val grade = if (level.rank >= CongestionLevel.SEVERE.rank) TrafficGrade.DANGER else TrafficGrade.WARNING
-                    TrafficNotifier.show(applicationContext, grade, 0, "노선 관제", "${briefing.shortHeadline} · ${briefing.spokenText}")
+                    TrafficNotifier.show(applicationContext, grade, 0, "우회 예방 지시", "${detour.shortHeadline} · ${detour.spokenNarration}")
                 }
             }
         }
@@ -650,6 +719,7 @@ class TrafficMonitorService : Service() {
         private const val ACTION_STOP_MOCK = "com.daegu.trafficalert.monitor.STOP_MOCK"
         private const val ACTION_FORCE_CONGESTION = "com.daegu.trafficalert.monitor.FORCE_CONGESTION"
         private const val ACTION_AUTO_GREET_START = "com.daegu.trafficalert.monitor.AUTO_GREET_START"
+        private const val ACTION_CYCLE_VOICE = "com.daegu.trafficalert.monitor.CYCLE_VOICE"
         private const val EXTRA_MOCK_ROUTE = "mock_route_kind"
 
         private val _uiState = MutableStateFlow(TrafficMonitorUiState())
@@ -701,6 +771,13 @@ class TrafficMonitorService : Service() {
             ContextCompat.startForegroundService(
                 context.applicationContext,
                 Intent(context.applicationContext, TrafficMonitorService::class.java).apply { action = ACTION_FORCE_CONGESTION },
+            )
+        }
+
+        fun cycleVoicePersona(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context.applicationContext, TrafficMonitorService::class.java).apply { action = ACTION_CYCLE_VOICE },
             )
         }
     }

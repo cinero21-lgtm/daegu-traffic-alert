@@ -26,6 +26,12 @@ enum class BriefingTrigger {
     MANUAL,
 }
 
+enum class VoicePersona(val labelKo: String, val speechRate: Float, val pitch: Float) {
+    NATURAL_FEMALE_HD("자연스러운 여성(HD)", 0.97f, 1.02f),
+    CALM_MALE_HD("차분한 남성(HD)", 0.96f, 0.94f),
+    OFFLINE_FAST("오프라인 절전", 1.02f, 1.00f),
+}
+
 /**
  * 직관적 주행 관제 전용 음성 브리핑(TTS + 0.4초 이어콘 신호등 차임) 매니저.
  * - 말하기 직전 0.3~0.4초 신호음(초록 1음 / 주황 2음 / 빨강 3음)으로 언어 해석 전 위험도 즉각 인지
@@ -50,6 +56,12 @@ class VoiceBriefingManager(
 
     private val _activeTone = MutableStateFlow(VoiceSignalTone.GREEN_CLEAR)
     val activeTone: StateFlow<VoiceSignalTone> = _activeTone.asStateFlow()
+
+    private val _persona = MutableStateFlow(VoicePersona.NATURAL_FEMALE_HD)
+    val persona: StateFlow<VoicePersona> = _persona.asStateFlow()
+
+    private val _activeVoiceLabel = MutableStateFlow("한국어 HD 신경망 TTS")
+    val activeVoiceLabel: StateFlow<String> = _activeVoiceLabel.asStateFlow()
 
     @Volatile
     private var tts: TextToSpeech? = null
@@ -100,14 +112,23 @@ class VoiceBriefingManager(
         }
     }
 
+    fun cyclePersona(): VoicePersona {
+        val next = when (_persona.value) {
+            VoicePersona.NATURAL_FEMALE_HD -> VoicePersona.CALM_MALE_HD
+            VoicePersona.CALM_MALE_HD -> VoicePersona.OFFLINE_FAST
+            VoicePersona.OFFLINE_FAST -> VoicePersona.NATURAL_FEMALE_HD
+        }
+        _persona.value = next
+        tts?.let { applyPersonaVoice(it, next) }
+        return next
+    }
+
     private fun configureEngine(engine: TextToSpeech?) {
         if (engine == null) return
         runCatching {
             engine.setAudioAttributes(navAudioAttributes)
             engine.language = Locale.KOREAN
-            engine.setSpeechRate(1.04f)
-            engine.setPitch(1.0f)
-            pickBestLocalKoreanVoice(engine)?.let { engine.voice = it }
+            applyPersonaVoice(engine, _persona.value)
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     _isSpeaking.value = true
@@ -131,15 +152,58 @@ class VoiceBriefingManager(
         }
     }
 
-    private fun pickBestLocalKoreanVoice(engine: TextToSpeech): Voice? {
+    private fun applyPersonaVoice(engine: TextToSpeech, persona: VoicePersona) {
+        runCatching {
+            engine.setSpeechRate(persona.speechRate)
+            engine.setPitch(persona.pitch)
+            val best = pickHumanLikeKoreanVoice(engine, persona)
+            if (best != null) {
+                engine.voice = best
+                val netTag = if (best.isNetworkConnectionRequired) "클라우드 신경망" else "로컬 신경망"
+                _activeVoiceLabel.value = "${persona.labelKo} · $netTag"
+            } else {
+                _activeVoiceLabel.value = persona.labelKo
+            }
+        }
+    }
+
+    /**
+     * 사람에 가장 가까운 자연스러운 한국어 신경망(HD/Network Neural) 보이스 우선 선택.
+     * - NATURAL_FEMALE_HD / CALM_MALE_HD: LTE/5G 환경에서 품질이 월등히 자연스러운 신경망 보이스(ism/kod/koc/SMTf/SMTm) 최우선
+     * - OFFLINE_FAST: 터널·배터리 절전용 오프라인 로컬 보이스 최우선
+     */
+    private fun pickHumanLikeKoreanVoice(engine: TextToSpeech, persona: VoicePersona): Voice? {
         val voices = runCatching { engine.voices }.getOrNull() ?: return null
-        return voices.filter { v ->
+        val koVoices = voices.filter { v ->
             v.locale.language.equals("ko", ignoreCase = true) &&
                 !v.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
-        }.maxByOrNull { v ->
+        }
+        if (koVoices.isEmpty()) return null
+
+        return koVoices.maxByOrNull { v ->
             var s = 0
-            if (!v.isNetworkConnectionRequired) s += 100
-            if (v.quality >= Voice.QUALITY_VERY_HIGH) s += 60 else if (v.quality >= Voice.QUALITY_HIGH) s += 40
+            val n = v.name.lowercase(Locale.US)
+            when {
+                v.quality >= Voice.QUALITY_VERY_HIGH -> s += 80
+                v.quality >= Voice.QUALITY_HIGH -> s += 55
+                v.quality >= Voice.QUALITY_NORMAL -> s += 20
+            }
+            when (persona) {
+                VoicePersona.NATURAL_FEMALE_HD -> {
+                    if (v.isNetworkConnectionRequired) s += 50 // 클라우드 신경망이 가장 사람 목소리에 가까움
+                    if (n.contains("ism") || n.contains("kod") || n.contains("smtf") || n.contains("female") || n.contains("f0")) s += 45
+                    if (n.contains("neural") || n.contains("wavenet") || n.contains("hd")) s += 30
+                }
+                VoicePersona.CALM_MALE_HD -> {
+                    if (v.isNetworkConnectionRequired) s += 50
+                    if (n.contains("koc") || n.contains("smtm") || n.contains("male") || n.contains("m0")) s += 50
+                    if (n.contains("neural") || n.contains("wavenet") || n.contains("hd")) s += 30
+                }
+                VoicePersona.OFFLINE_FAST -> {
+                    if (!v.isNetworkConnectionRequired) s += 120
+                    if (n.contains("ism") || n.contains("local")) s += 30
+                }
+            }
             s
         }
     }
