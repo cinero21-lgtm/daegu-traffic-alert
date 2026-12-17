@@ -1,15 +1,20 @@
 package com.daegu.trafficalert.ui.components
 
 import android.content.Intent
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
 import android.net.Uri
-import android.widget.VideoView
+import android.view.Surface
+import android.view.TextureView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -20,17 +25,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -43,9 +53,10 @@ import com.daegu.trafficalert.ui.theme.T800Colors
 
 /**
  * 대구광역시 ATMS & 국가교통정보센터 ITS 공개 CCTV 실시간 HLS(.m3u8) 네이티브 뷰어 다이얼로그.
- * - WebView 없이 Android 네이티브 VideoView(SurfaceView)로 직접 재생
+ * - SurfaceView(VideoView) 대신 TextureView + MediaPlayer를 사용해 두 손가락 핀치 줌(1.0x~5.0x)과
+ *   확대 상태 드래그 이동을 60fps 하드웨어 가속으로 깔끔하게 클리핑·렌더링한다.
  * - 로딩 스피너 · 재시도([↻ 재시도]) · 재생 실패 안내 · 공식 뷰어 열기 지원
- * - 앱 백그라운드 전환(ON_PAUSE/ON_STOP) 및 팝업 닫기 시 스트림 리소스 즉시 해제
+ * - 앱 백그라운드 전환(ON_PAUSE/ON_STOP) 및 팝업 닫기 시 MediaPlayer·Surface 즉시 해제
  */
 @Composable
 fun DaeguCctvPlayerDialog(
@@ -62,35 +73,58 @@ fun DaeguCctvPlayerDialog(
     var isLoading by remember(current.node.streamUrl, retrySeq) { mutableStateOf(true) }
     var statusText by remember(current.node.streamUrl, retrySeq) { mutableStateOf("실시간 CCTV 영상 연결 중...") }
     var hasError by remember(current.node.streamUrl, retrySeq) { mutableStateOf(false) }
-    var activeVideoView by remember { mutableStateOf<VideoView?>(null) }
+
+    // 두 손가락 핀치 줌(1.0x ~ 5.0x) 및 확대 상태 팬(이동) 상태
+    var zoomScale by remember(current.node.streamUrl) { mutableFloatStateOf(1f) }
+    var panX by remember(current.node.streamUrl) { mutableFloatStateOf(0f) }
+    var panY by remember(current.node.streamUrl) { mutableFloatStateOf(0f) }
+    var videoBoxSize by remember { mutableStateOf(IntSize(800, 520)) }
+
+    var activePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var activeSurface by remember { mutableStateOf<Surface?>(null) }
+
+    fun releaseStream() {
+        runCatching {
+            activePlayer?.stop()
+            activePlayer?.reset()
+            activePlayer?.release()
+        }
+        activePlayer = null
+        runCatching { activeSurface?.release() }
+        activeSurface = null
+    }
+
+    fun applyZoom(nextScale: Float, deltaX: Float = 0f, deltaY: Float = 0f) {
+        val clampedScale = nextScale.coerceIn(1f, 5f)
+        zoomScale = clampedScale
+        if (clampedScale <= 1.01f) {
+            panX = 0f
+            panY = 0f
+        } else {
+            val maxPanX = (videoBoxSize.width * (clampedScale - 1f)) / 2f
+            val maxPanY = (videoBoxSize.height * (clampedScale - 1f)) / 2f
+            panX = (panX + deltaX).coerceIn(-maxPanX, maxPanX)
+            panY = (panY + deltaY).coerceIn(-maxPanY, maxPanY)
+        }
+    }
 
     // 앱 백그라운드 전환(ON_PAUSE/ON_STOP) 및 다이얼로그 종료 시 즉시 스트림·디코더 리소스 해제
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                runCatching {
-                    activeVideoView?.stopPlayback()
-                    activeVideoView?.suspend()
-                }
+                releaseStream()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            runCatching {
-                activeVideoView?.stopPlayback()
-                activeVideoView?.suspend()
-            }
-            activeVideoView = null
+            releaseStream()
         }
     }
 
     Dialog(
         onDismissRequest = {
-            runCatching {
-                activeVideoView?.stopPlayback()
-                activeVideoView?.suspend()
-            }
+            releaseStream()
             onDismiss()
         },
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -98,7 +132,7 @@ fun DaeguCctvPlayerDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp)
+                .padding(horizontal = 12.dp)
                 .background(Color(0xFA090D14))
                 .border(2.dp, T800Colors.HudCyan, RectangleShape)
                 .padding(12.dp),
@@ -131,10 +165,7 @@ fun DaeguCctvPlayerDialog(
                         .background(Color(0xFF1E293B))
                         .border(1.dp, T800Colors.BorderMetal, RectangleShape)
                         .clickable {
-                            runCatching {
-                                activeVideoView?.stopPlayback()
-                                activeVideoView?.suspend()
-                            }
+                            releaseStream()
                             onDismiss()
                         }
                         .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -158,6 +189,7 @@ fun DaeguCctvPlayerDialog(
                                 .background(if (active) T800Colors.HudCyan else Color(0xFF0E141D))
                                 .border(1.dp, T800Colors.HudCyan, RectangleShape)
                                 .clickable {
+                                    releaseStream()
                                     selectedIdx = idx
                                     retrySeq = 0
                                 }
@@ -167,58 +199,81 @@ fun DaeguCctvPlayerDialog(
                 }
             }
 
-            // 네이티브 HLS VideoView 영역
+            // 두 손가락 핀치 줌(1.0x~5.0x) + 팬 지원 네이티브 TextureView HLS 영상 영역
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(235.dp)
+                    .height(265.dp)
                     .background(Color.Black)
-                    .border(1.dp, T800Colors.BorderMetal, RectangleShape),
+                    .border(1.dp, T800Colors.BorderMetal, RectangleShape)
+                    .clipToBounds()
+                    .onSizeChanged { videoBoxSize = it }
+                    .pointerInput(current.node.streamUrl) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            applyZoom(zoomScale * zoom, pan.x, pan.y)
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 key(current.node.streamUrl, retrySeq) {
                     AndroidView(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(235.dp),
+                        modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
-                            VideoView(ctx).apply {
-                                activeVideoView = this
-                                val headers = mapOf(
-                                    "Referer" to "https://car.daegu.go.kr/",
-                                    "User-Agent" to "Mozilla/5.0 (Linux; Android 14)",
-                                )
-                                setOnPreparedListener { mp ->
-                                    runCatching { mp.setVolume(0f, 0f) }
-                                    mp.isLooping = true
-                                    isLoading = false
-                                    hasError = false
-                                    statusText = "● LIVE · ${current.node.provider} 실시간"
-                                    start()
-                                }
-                                setOnErrorListener { _, what, extra ->
-                                    isLoading = false
-                                    hasError = true
-                                    statusText = "실시간 영상 재생 실패 (코드 $what/$extra) — 재시도 또는 공식 뷰어 이용"
-                                    true
-                                }
-                                runCatching {
-                                    setVideoURI(Uri.parse(current.node.streamUrl), headers)
-                                    requestFocus()
-                                    start()
-                                }.onFailure {
-                                    isLoading = false
-                                    hasError = true
-                                    statusText = "스트림 연결 실패 — 아래 재시도 버튼을 눌러 주세요"
+                            TextureView(ctx).apply {
+                                isOpaque = true
+                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                                        releaseStream()
+                                        val surf = Surface(st)
+                                        activeSurface = surf
+                                        val mp = MediaPlayer()
+                                        activePlayer = mp
+                                        val headers = mapOf(
+                                            "Referer" to "https://car.daegu.go.kr/",
+                                            "User-Agent" to "Mozilla/5.0 (Linux; Android 14)",
+                                        )
+                                        runCatching {
+                                            mp.setSurface(surf)
+                                            mp.setDataSource(ctx, Uri.parse(current.node.streamUrl), headers)
+                                            mp.setOnPreparedListener { player ->
+                                                runCatching { player.setVolume(0f, 0f) }
+                                                player.isLooping = true
+                                                isLoading = false
+                                                hasError = false
+                                                statusText = "● LIVE · ${current.node.provider} 실시간"
+                                                runCatching { player.start() }
+                                            }
+                                            mp.setOnErrorListener { _, what, extra ->
+                                                isLoading = false
+                                                hasError = true
+                                                statusText = "영상 재생 실패 (코드 $what/$extra) — 재시도 또는 공식 뷰어 이용"
+                                                true
+                                            }
+                                            mp.prepareAsync()
+                                        }.onFailure {
+                                            isLoading = false
+                                            hasError = true
+                                            statusText = "스트림 연결 실패 — 아래 재시도 버튼을 눌러 주세요"
+                                        }
+                                    }
+
+                                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+                                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                        releaseStream()
+                                        return true
+                                    }
+                                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
                                 }
                             }
                         },
-                        onRelease = { view ->
-                            runCatching {
-                                view.stopPlayback()
-                                view.suspend()
-                            }
-                            if (activeVideoView === view) activeVideoView = null
+                        update = { tv ->
+                            tv.scaleX = zoomScale
+                            tv.scaleY = zoomScale
+                            tv.translationX = panX
+                            tv.translationY = panY
+                        },
+                        onRelease = {
+                            releaseStream()
                         },
                     )
                 }
@@ -242,7 +297,7 @@ fun DaeguCctvPlayerDialog(
                     }
                 }
 
-                // 상단 상태 오버레이
+                // 좌측 상단 상태 오버레이
                 Text(
                     text = statusText,
                     color = if (hasError) Color(0xFFFFD54F) else Color(0xFF00E676),
@@ -254,6 +309,62 @@ fun DaeguCctvPlayerDialog(
                         .background(Color(0xCC09090B))
                         .padding(horizontal = 6.dp, vertical = 3.dp),
                 )
+
+                // 좌측 하단 핀치 줌 배율 안내
+                Text(
+                    text = "확대 ${"%.1f".format(zoomScale)}x · 두 손가락 확대/축소",
+                    color = T800Colors.HudCyan,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                        .background(Color(0xCC09090B))
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                )
+
+                // 우측 하단 보조 확대·축소·초기화 컨트롤
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (zoomScale > 1.05f) {
+                        Text(
+                            text = "1x",
+                            color = T800Colors.BgPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier
+                                .background(Color(0xFFFFD54F))
+                                .clickable { applyZoom(1f) }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        )
+                    }
+                    Text(
+                        text = "－",
+                        color = T800Colors.HudCyan,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier
+                            .background(Color(0xE009090B))
+                            .border(1.dp, T800Colors.HudCyan, RectangleShape)
+                            .clickable { applyZoom(zoomScale - 0.5f) }
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                    Text(
+                        text = "＋",
+                        color = T800Colors.HudCyan,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier
+                            .background(Color(0xE009090B))
+                            .border(1.dp, T800Colors.HudCyan, RectangleShape)
+                            .clickable { applyZoom(zoomScale + 0.5f) }
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
             }
 
             Row(
@@ -268,7 +379,10 @@ fun DaeguCctvPlayerDialog(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .background(T800Colors.HudCyan)
-                        .clickable { retrySeq += 1 }
+                        .clickable {
+                            releaseStream()
+                            retrySeq += 1
+                        }
                         .padding(horizontal = 9.dp, vertical = 5.dp),
                 )
                 Text(
