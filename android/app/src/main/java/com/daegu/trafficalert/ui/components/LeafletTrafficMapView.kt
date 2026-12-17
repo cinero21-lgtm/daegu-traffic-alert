@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.os.Build
 import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -528,6 +529,7 @@ fun LeafletTrafficMapView(
         }
     }
 
+    @SuppressLint("MissingPermission")
     fun jumpToMyLocation() {
         onMyLocationClicked()
         selectedPin = null
@@ -541,13 +543,47 @@ fun LeafletTrafficMapView(
             )
             return
         }
-        val target = userLatLng ?: liveGps
+        val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val freshLastKnown = runCatching {
+            val candidates = listOfNotNull(
+                manager?.getLastKnownLocation(LocationManager.GPS_PROVIDER),
+                manager?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER),
+                manager?.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER),
+            )
+            candidates.maxByOrNull { it.time }?.let { WaypointLatLng(it.latitude, it.longitude) }
+        }.getOrNull()
+        val target = liveGps ?: freshLastKnown ?: userLatLng
         if (target != null) {
+            liveGps = target
             centerLat = target.lat
             centerLng = target.lng
             zoomFloat = max(zoomFloat, 16.5f)
+            pendingMoveToMyLoc = false
         } else {
             pendingMoveToMyLoc = true
+        }
+        // 최신 실시간 GPS 좌표 능동 1회 요청 (Android 11+ getCurrentLocation)
+        if (manager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val provider = when {
+                manager.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+                manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+                else -> null
+            }
+            if (provider != null) {
+                runCatching {
+                    manager.getCurrentLocation(provider, null, context.mainExecutor) { loc ->
+                        if (loc != null) {
+                            val next = WaypointLatLng(loc.latitude, loc.longitude)
+                            liveGps = next
+                            if (loc.hasBearing()) liveBearing = loc.bearing
+                            centerLat = next.lat
+                            centerLng = next.lng
+                            zoomFloat = max(zoomFloat, 16.5f)
+                            pendingMoveToMyLoc = false
+                        }
+                    }
+                }
+            }
         }
     }
 

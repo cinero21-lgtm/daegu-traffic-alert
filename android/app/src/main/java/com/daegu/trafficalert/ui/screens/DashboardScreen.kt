@@ -332,7 +332,7 @@ fun DashboardScreen(
                     onMapTouchingChange = { isMapInteracting = it },
                 )
 
-                // 우측 상단 슬림 라운드 글래스 툴바 (중복 '내위치' 제거, 핵심 4버튼만 간결하게 배치)
+                // 우측 상단 슬림 라운드 글래스 툴바 ([◎ 내위치] 복구 + 핵심 버튼 배치)
                 val toolPill = RoundedCornerShape(10.dp)
                 Row(
                     modifier = Modifier
@@ -340,6 +340,21 @@ fun DashboardScreen(
                         .padding(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
+                    Text(
+                        text = "◎ 내위치",
+                        color = T800Colors.BgPrimary,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(toolPill)
+                            .background(Color(0xF200E676))
+                            .clickable {
+                                dashFocused = null
+                                dashMyLocSeq += 1
+                            }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    )
                     Text(
                         text = "핀전체",
                         color = T800Colors.HudAmber,
