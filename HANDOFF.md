@@ -1,7 +1,7 @@
 # HANDOFF — Daegu Traffic Alert (T-800 HUD)
 
 - **갱신 시각:** 2026-12-17
-- **기준 빌드:** Android **`B48`** (`DTA-b48.apk`, GitHub Release `b48`)
+- **기준 빌드:** Android **`B50`** (`DTA-b50.apk`, GitHub Release `b50`) — 지도 위 CCTV 마커 대형 실제 CCTV 카메라 모양 벡터 아이콘(반지름 27px 배지 + 마운트·본체·시안 렌즈·붉은 LED)으로 교체
 - **현재 작업 브랜치:** `handoff/ui-cctv-fixes` (기준 `main` = `b9eab2b`, 이 브랜치 빌드 번호 = **`B49`**)
 - **저장소:** https://github.com/cinero21-lgtm/daegu-traffic-alert (public open-source, MIT License, default branch: `main`)
 

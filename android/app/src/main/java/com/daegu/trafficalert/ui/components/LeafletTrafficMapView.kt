@@ -991,16 +991,53 @@ fun LeafletTrafficMapView(
                 }
             }
 
-            // 4.5) 현재 지도 화면 중심 주변 실시간 공개 CCTV 카메라 점(탭 시 바로 재생)
+            // 4.5) 현재 지도 화면 중심 주변 실시간 공개 CCTV 카메라 모양 대형 아이콘(탭 시 바로 재생)
             val newCctvDots = mutableListOf<Triple<DaeguCctvNode, Float, Float>>()
-            if (zoomFloat >= 12.2f && cctvCatalog.isNotEmpty()) {
-                val visibleCctvs = CctvMatcher.findNearby(centerLat, centerLng, cctvCatalog, maxRadiusKm = 3.5, maxCount = 14)
+            if (zoomFloat >= 11.5f && cctvCatalog.isNotEmpty()) {
+                val visibleCctvs = CctvMatcher.findNearby(centerLat, centerLng, cctvCatalog, maxRadiusKm = 4.0, maxCount = 16)
                 visibleCctvs.forEach { m ->
                     val cp = project(m.node.lat, m.node.lng)
-                    if (cp.x in 16f..(w - 16f) && cp.y in 16f..(h - 16f)) {
-                        drawCircle(color = Color(0xFF090D14), radius = 12f, center = cp)
-                        drawCircle(color = Color(0xFF00E5FF), radius = 8.5f, center = cp)
-                        drawCircle(color = Color.White, radius = 3.2f, center = cp)
+                    if (cp.x in 32f..(w - 32f) && cp.y in 32f..(h - 32f)) {
+                        // 1) 그림자 + 대형 원형 시안 테두리 배지 (반지름 27px — 폴드 고해상도에서도 한눈에 식별)
+                        drawCircle(color = Color(0x66000000), radius = 29f, center = Offset(cp.x + 2.5f, cp.y + 3.5f))
+                        drawCircle(color = Color(0xF20A1220), radius = 27f, center = cp)
+                        drawCircle(color = Color(0xFF00E5FF), radius = 27f, center = cp, style = Stroke(width = 3.5f))
+
+                        // 2) CCTV 카메라 실루엣 (기둥 마운트 + 경사진 카메라 본체 + 전면 렌즈 후드 + 붉은 LIVE LED)
+                        // 마운트 기둥(좌측) & 지지 암
+                        drawLine(
+                            color = Color(0xFF94A3B8),
+                            start = Offset(cp.x - 16f, cp.y - 4f),
+                            end = Offset(cp.x - 16f, cp.y + 13f),
+                            strokeWidth = 3.5f,
+                        )
+                        drawLine(
+                            color = Color(0xFF94A3B8),
+                            start = Offset(cp.x - 16f, cp.y + 7f),
+                            end = Offset(cp.x - 5f, cp.y + 3f),
+                            strokeWidth = 3.2f,
+                        )
+                        // 카메라 본체 (도로를 비추듯 살짝 아래로 기울어진 사다리꼴 바디)
+                        val camBody = Path().apply {
+                            moveTo(cp.x - 11f, cp.y - 11f)
+                            lineTo(cp.x + 12f, cp.y - 4f)
+                            lineTo(cp.x + 9f, cp.y + 7f)
+                            lineTo(cp.x - 14f, cp.y + 0f)
+                            close()
+                        }
+                        drawPath(path = camBody, color = Color.White)
+                        // 전면 렌즈 & 차양(후드)
+                        val camLens = Path().apply {
+                            moveTo(cp.x + 12f, cp.y - 2f)
+                            lineTo(cp.x + 19f, cp.y + 0f)
+                            lineTo(cp.x + 16f, cp.y + 8f)
+                            lineTo(cp.x + 9f, cp.y + 6f)
+                            close()
+                        }
+                        drawPath(path = camLens, color = Color(0xFF00E5FF))
+                        // 상단 실시간 녹화 표시 붉은 LED 점
+                        drawCircle(color = Color(0xFFFF1744), radius = 3.4f, center = Offset(cp.x - 5f, cp.y - 5.5f))
+
                         newCctvDots.add(Triple(m.node, cp.x, cp.y))
                     }
                 }
