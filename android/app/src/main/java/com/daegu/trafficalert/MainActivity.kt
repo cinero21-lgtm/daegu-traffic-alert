@@ -203,6 +203,15 @@ class MainActivity : ComponentActivity() {
                                 prefs.recordGpsForFrequentLearning(lat, lng, label, pinnedByUser = true)
                             }
                         },
+                        onConfirmFrequentPlace = { id ->
+                            scope.launch { prefs.confirmFrequentPlace(id) }
+                        },
+                        onDeleteFrequentPlace = { id ->
+                            scope.launch { prefs.deleteFrequentPlace(id) }
+                        },
+                        onDeleteFrequentCorridor = { id ->
+                            scope.launch { prefs.deleteFrequentCorridor(id) }
+                        },
                         onToggleNearby = { enabled ->
                             scope.launch {
                                 prefs.setNearby3kmEnabled(enabled)
@@ -307,7 +316,13 @@ class MainActivity : ComponentActivity() {
                             scope.launch {
                                 runCatching {
                                     val label = StandaloneTrafficEngine.nearestDaeguLocationLabel(lat, lng)
-                                    prefs.recordGpsForFrequentLearning(lat, lng, label, pinnedByUser = false)
+                                    prefs.recordGpsForFrequentLearning(
+                                        lat = lat,
+                                        lng = lng,
+                                        labelHint = label,
+                                        pinnedByUser = false,
+                                        speedKmh = speed,
+                                    )
                                     val allLive = StandaloneTrafficEngine.fetchDaeguAllLivePinpoints(
                                         itsApiKey = itsKey,
                                         frequentPlaces = frequentPlaces,

@@ -3,7 +3,6 @@ package com.daegu.trafficalert.domain
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -16,7 +15,19 @@ data class FrequentPlace(
     val visitCount: Int,
     val lastVisitedEpochMs: Long,
     val pinnedByUser: Boolean = false,
-)
+    val distinctVisitDays: Int = 1,
+    val lastVisitDayKey: String = "",
+    val dwellMinutes: Int = 0,
+) {
+    /**
+     * '자주 가는 위치' 확정 기준:
+     * 1) 사용자가 [★ 위치등록]으로 직접 고정(pinnedByUser)했거나,
+     * 2) 서로 다른 날짜에 2일 이상 방문(distinctVisitDays >= 2)했거나,
+     * 3) 15분 이상 체류하며 3회 이상 반복 방문(visitCount >= 3 && dwellMinutes >= 15)한 경우 확정.
+     */
+    val isConfirmed: Boolean
+        get() = pinnedByUser || distinctVisitDays >= 2 || (visitCount >= 3 && dwellMinutes >= 15)
+}
 
 data class FrequentCorridor(
     val id: String,
@@ -28,7 +39,11 @@ data class FrequentCorridor(
     val tripCount: Int,
     val typicalHour: Int,
     val lastUsedEpochMs: Long,
-)
+) {
+    /** 2회 이상 반복 이동한 구간만 '자주 다니는 경로'로 확정한다. */
+    val isConfirmed: Boolean
+        get() = tripCount >= 2
+}
 
 data class FrequentRouteMatch(
     val label: String,
@@ -43,7 +58,9 @@ data class FrequentRouteMatch(
  */
 object FrequentRouteTracker {
     private const val CLUSTER_RADIUS_KM = 0.35
-    private const val VISIT_DEBOUNCE_MS = 15L * 60L * 1000L
+    private const val VISIT_DEBOUNCE_MS = 30L * 60L * 1000L
+    private const val STALE_CANDIDATE_MS = 30L * 24L * 60L * 60L * 1000L
+    private const val PASS_THROUGH_SPEED_KMH = 18
     private const val PLACE_MATCH_KM = 1.3
     private const val CORRIDOR_MATCH_KM = 1.1
 
@@ -56,6 +73,8 @@ object FrequentRouteTracker {
             visitCount = 5,
             lastVisitedEpochMs = nowMs,
             pinnedByUser = true,
+            distinctVisitDays = 5,
+            dwellMinutes = 120,
         ),
         FrequentPlace(
             id = "fp_bukgu",
@@ -65,6 +84,8 @@ object FrequentRouteTracker {
             visitCount = 5,
             lastVisitedEpochMs = nowMs,
             pinnedByUser = true,
+            distinctVisitDays = 5,
+            dwellMinutes = 120,
         ),
     )
 
@@ -89,22 +110,51 @@ object FrequentRouteTracker {
         labelHint: String,
         nowMs: Long,
         pinnedByUser: Boolean = false,
-    ): Pair<List<FrequentPlace>, FrequentPlace> {
-        val nearest = existingPlaces.minByOrNull { haversineKm(it.lat, it.lng, lat, lng) }
+        speedKmh: Int? = null,
+        dayKey: String = "",
+    ): Pair<List<FrequentPlace>, FrequentPlace?> {
+        // 30일 이상 미방문한 미확정 후보 장소는 자동 정리
+        val pruned = existingPlaces.filter { p ->
+            p.isConfirmed || (nowMs - p.lastVisitedEpochMs) <= STALE_CANDIDATE_MS
+        }
+
+        // 시속 18km/h 이상 주행 통과 지점은 수동 등록이 아니면 '자주 가는 위치'로 오등록하지 않음
+        if (!pinnedByUser && speedKmh != null && speedKmh >= PASS_THROUGH_SPEED_KMH) {
+            val nearExisting = pruned.minByOrNull { haversineKm(it.lat, it.lng, lat, lng) }
+            val nearDist = nearExisting?.let { haversineKm(it.lat, it.lng, lat, lng) } ?: Double.MAX_VALUE
+            return pruned to if (nearExisting != null && nearDist <= CLUSTER_RADIUS_KM) nearExisting else null
+        }
+
+        val nearest = pruned.minByOrNull { haversineKm(it.lat, it.lng, lat, lng) }
         val nearDist = nearest?.let { haversineKm(it.lat, it.lng, lat, lng) } ?: Double.MAX_VALUE
 
         if (nearest != null && nearDist <= CLUSTER_RADIUS_KM) {
-            val shouldIncrement = pinnedByUser || (nowMs - nearest.lastVisitedEpochMs >= VISIT_DEBOUNCE_MS)
+            val elapsedMs = (nowMs - nearest.lastVisitedEpochMs).coerceAtLeast(0L)
+            val isNewDay = dayKey.isNotBlank() && dayKey != nearest.lastVisitDayKey
+            val shouldIncrementVisit = pinnedByUser || isNewDay || elapsedMs >= VISIT_DEBOUNCE_MS
+            val addedDwellMin = if (!isNewDay && elapsedMs in 60_000L..(30L * 60_000L)) {
+                (elapsedMs / 60_000L).toInt().coerceIn(1, 15)
+            } else {
+                0
+            }
             val updated = nearest.copy(
                 name = if (pinnedByUser && labelHint.isNotBlank()) labelHint else nearest.name,
                 lat = (nearest.lat * 0.8 + lat * 0.2),
                 lng = (nearest.lng * 0.8 + lng * 0.2),
-                visitCount = if (shouldIncrement) nearest.visitCount + 1 else nearest.visitCount,
+                visitCount = if (shouldIncrementVisit) nearest.visitCount + 1 else nearest.visitCount,
                 lastVisitedEpochMs = nowMs,
                 pinnedByUser = nearest.pinnedByUser || pinnedByUser,
+                distinctVisitDays = if (isNewDay) nearest.distinctVisitDays + 1 else nearest.distinctVisitDays,
+                lastVisitDayKey = dayKey.ifBlank { nearest.lastVisitDayKey },
+                dwellMinutes = nearest.dwellMinutes + addedDwellMin,
             )
-            val list = existingPlaces.map { if (it.id == nearest.id) updated else it }
-                .sortedWith(compareByDescending<FrequentPlace> { it.pinnedByUser }.thenByDescending { it.visitCount })
+            val list = pruned.map { if (it.id == nearest.id) updated else it }
+                .sortedWith(
+                    compareByDescending<FrequentPlace> { it.isConfirmed }
+                        .thenByDescending { it.pinnedByUser }
+                        .thenByDescending { it.distinctVisitDays }
+                        .thenByDescending { it.visitCount }
+                )
                 .take(15)
             return list to updated
         }
@@ -115,12 +165,20 @@ object FrequentRouteTracker {
             name = cleanName,
             lat = lat,
             lng = lng,
-            visitCount = if (pinnedByUser) 3 else 1,
+            visitCount = if (pinnedByUser) 2 else 1,
             lastVisitedEpochMs = nowMs,
             pinnedByUser = pinnedByUser,
+            distinctVisitDays = if (pinnedByUser) 2 else 1,
+            lastVisitDayKey = dayKey,
+            dwellMinutes = if (pinnedByUser) 15 else 0,
         )
-        val list = (existingPlaces + created)
-            .sortedWith(compareByDescending<FrequentPlace> { it.pinnedByUser }.thenByDescending { it.visitCount })
+        val list = (pruned + created)
+            .sortedWith(
+                compareByDescending<FrequentPlace> { it.isConfirmed }
+                    .thenByDescending { it.pinnedByUser }
+                    .thenByDescending { it.distinctVisitDays }
+                    .thenByDescending { it.visitCount }
+            )
             .take(15)
         return list to created
     }
@@ -136,7 +194,11 @@ object FrequentRouteTracker {
         val dist = haversineKm(from.lat, from.lng, to.lat, to.lng)
         if (dist < 1.0) return existingCorridors
 
-        val match = existingCorridors.firstOrNull { c ->
+        val pruned = existingCorridors.filter { c ->
+            c.isConfirmed || (nowMs - c.lastUsedEpochMs) <= STALE_CANDIDATE_MS
+        }
+
+        val match = pruned.firstOrNull { c ->
             (haversineKm(c.fromLat, c.fromLng, from.lat, from.lng) <= 0.8 &&
                 haversineKm(c.toLat, c.toLng, to.lat, to.lng) <= 0.8) ||
                 (haversineKm(c.fromLat, c.fromLng, to.lat, to.lng) <= 0.8 &&
@@ -147,8 +209,8 @@ object FrequentRouteTracker {
                 tripCount = match.tripCount + 1,
                 lastUsedEpochMs = nowMs,
             )
-            return existingCorridors.map { if (it.id == match.id) updated else it }
-                .sortedByDescending { it.tripCount }
+            return pruned.map { if (it.id == match.id) updated else it }
+                .sortedWith(compareByDescending<FrequentCorridor> { it.isConfirmed }.thenByDescending { it.tripCount })
                 .take(10)
         }
 
@@ -163,8 +225,8 @@ object FrequentRouteTracker {
             typicalHour = hourOfDay.coerceIn(0, 23),
             lastUsedEpochMs = nowMs,
         )
-        return (existingCorridors + created)
-            .sortedByDescending { it.tripCount }
+        return (pruned + created)
+            .sortedWith(compareByDescending<FrequentCorridor> { it.isConfirmed }.thenByDescending { it.tripCount })
             .take(10)
     }
 
@@ -177,7 +239,7 @@ object FrequentRouteTracker {
         var best: FrequentRouteMatch? = null
 
         for (p in places) {
-            if (!p.pinnedByUser && p.visitCount < 2) continue
+            if (!p.isConfirmed) continue
             val d = haversineKm(eventLat, eventLng, p.lat, p.lng)
             if (d <= PLACE_MATCH_KM && (best == null || d < best.distanceKm)) {
                 best = FrequentRouteMatch(
@@ -189,6 +251,7 @@ object FrequentRouteTracker {
         }
 
         for (c in corridors) {
+            if (!c.isConfirmed) continue
             val d = pointToSegmentDistanceKm(eventLat, eventLng, c.fromLat, c.fromLng, c.toLat, c.toLng)
             if (d <= CORRIDOR_MATCH_KM && (best == null || d < best.distanceKm)) {
                 best = FrequentRouteMatch(

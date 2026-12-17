@@ -41,6 +41,13 @@ class CommuteMonitorWorker(
             val lastLoc = readLastKnownLocation()
             if (lastLoc != null) {
                 runCatching {
+                    val locLabel = StandaloneTrafficEngine.nearestDaeguLocationLabel(lastLoc.first, lastLoc.second)
+                    prefs.recordGpsForFrequentLearning(
+                        lat = lastLoc.first,
+                        lng = lastLoc.second,
+                        labelHint = locLabel,
+                        pinnedByUser = false,
+                    )
                     StandaloneTrafficEngine.evaluateNearbyRadius(
                         context = applicationContext,
                         userLat = lastLoc.first,

@@ -26,7 +26,9 @@ import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
 import android.net.Uri
 import java.io.File
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Locale
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -412,6 +414,9 @@ class TrafficPreferencesStore(private val context: Context) {
                         visitCount = o.optInt("visitCount", 1),
                         lastVisitedEpochMs = o.optLong("lastVisitedEpochMs", now),
                         pinnedByUser = o.optBoolean("pinnedByUser", false),
+                        distinctVisitDays = o.optInt("distinctVisitDays", 1),
+                        lastVisitDayKey = o.optString("lastVisitDayKey", ""),
+                        dwellMinutes = o.optInt("dwellMinutes", 0),
                     )
                 )
             }
@@ -457,6 +462,9 @@ class TrafficPreferencesStore(private val context: Context) {
                     .put("visitCount", p.visitCount)
                     .put("lastVisitedEpochMs", p.lastVisitedEpochMs)
                     .put("pinnedByUser", p.pinnedByUser)
+                    .put("distinctVisitDays", p.distinctVisitDays)
+                    .put("lastVisitDayKey", p.lastVisitDayKey)
+                    .put("dwellMinutes", p.dwellMinutes)
             )
         }
         return arr.toString()
@@ -483,15 +491,20 @@ class TrafficPreferencesStore(private val context: Context) {
 
     /**
      * 스마트폰 GPS 위치를 기기 내부에만 누적 학습해 자주 가는 위치·경로를 자동 갱신한다.
+     * - 18km/h 이상 단순 통과 지점은 오등록 차단
+     * - 서로 다른 날짜 2일 이상 방문 또는 수동 [★ 위치등록] 시 확정 승격
      */
     suspend fun recordGpsForFrequentLearning(
         lat: Double,
         lng: Double,
         labelHint: String = "",
         pinnedByUser: Boolean = false,
+        speedKmh: Int? = null,
     ) {
         val now = System.currentTimeMillis()
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val cal = Calendar.getInstance()
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val dayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
         val prefs = context.trafficDataStore.data.first()
         val existingPlaces = parseFrequentPlaces(prefs[Keys.FREQUENT_PLACES_JSON])
         val existingCorridors = parseFrequentCorridors(prefs[Keys.FREQUENT_CORRIDORS_JSON])
@@ -505,8 +518,10 @@ class TrafficPreferencesStore(private val context: Context) {
             labelHint = labelHint,
             nowMs = now,
             pinnedByUser = pinnedByUser,
+            speedKmh = speedKmh,
+            dayKey = dayKey,
         )
-        val nextCorridors = if (prevPlace != null && prevPlace.id != currentPlace.id) {
+        val nextCorridors = if (prevPlace != null && currentPlace != null && prevPlace.id != currentPlace.id) {
             FrequentRouteTracker.recordTripTransition(
                 existingCorridors = existingCorridors,
                 from = prevPlace,
@@ -521,8 +536,33 @@ class TrafficPreferencesStore(private val context: Context) {
         context.trafficDataStore.edit { edit ->
             edit[Keys.FREQUENT_PLACES_JSON] = encodeFrequentPlaces(nextPlaces)
             edit[Keys.FREQUENT_CORRIDORS_JSON] = encodeFrequentCorridors(nextCorridors)
-            edit[Keys.LAST_FREQUENT_PLACE_ID] = currentPlace.id
+            if (currentPlace != null) {
+                edit[Keys.LAST_FREQUENT_PLACE_ID] = currentPlace.id
+            }
         }
+    }
+
+    suspend fun confirmFrequentPlace(placeId: String) {
+        val prefs = context.trafficDataStore.data.first()
+        val existing = parseFrequentPlaces(prefs[Keys.FREQUENT_PLACES_JSON])
+        val updated = existing.map { p ->
+            if (p.id == placeId) p.copy(pinnedByUser = true, distinctVisitDays = maxOf(p.distinctVisitDays, 2)) else p
+        }
+        context.trafficDataStore.edit { it[Keys.FREQUENT_PLACES_JSON] = encodeFrequentPlaces(updated) }
+    }
+
+    suspend fun deleteFrequentPlace(placeId: String) {
+        val prefs = context.trafficDataStore.data.first()
+        val existing = parseFrequentPlaces(prefs[Keys.FREQUENT_PLACES_JSON])
+        val updated = existing.filterNot { it.id == placeId }
+        context.trafficDataStore.edit { it[Keys.FREQUENT_PLACES_JSON] = encodeFrequentPlaces(updated) }
+    }
+
+    suspend fun deleteFrequentCorridor(corridorId: String) {
+        val prefs = context.trafficDataStore.data.first()
+        val existing = parseFrequentCorridors(prefs[Keys.FREQUENT_CORRIDORS_JSON])
+        val updated = existing.filterNot { it.id == corridorId }
+        context.trafficDataStore.edit { it[Keys.FREQUENT_CORRIDORS_JSON] = encodeFrequentCorridors(updated) }
     }
 
     /**

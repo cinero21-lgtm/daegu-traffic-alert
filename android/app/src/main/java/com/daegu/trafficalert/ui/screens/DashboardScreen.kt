@@ -60,6 +60,8 @@ import com.daegu.trafficalert.data.LiveItsIncident
 import com.daegu.trafficalert.data.LiveSourceTelemetry
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.daegu.trafficalert.domain.CongestionLevel
 import com.daegu.trafficalert.domain.DaeguCctvNode
 import com.daegu.trafficalert.domain.FrequentCorridor
@@ -99,6 +101,9 @@ fun DashboardScreen(
     sourceTelemetry: LiveSourceTelemetry = LiveSourceTelemetry(),
     onAttachAlertImage: () -> Unit = {},
     onPinCurrentLocation: (Double, Double) -> Unit = { _, _ -> },
+    onConfirmFrequentPlace: (String) -> Unit = {},
+    onDeleteFrequentPlace: (String) -> Unit = {},
+    onDeleteFrequentCorridor: (String) -> Unit = {},
     onToggleNearby: (Boolean) -> Unit = {},
     onSelectNearbyRadius: (Int) -> Unit = {},
     onToggleNotifications: (Boolean) -> Unit = {},
@@ -120,6 +125,7 @@ fun DashboardScreen(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         var showPauseMenu by remember { mutableStateOf(false) }
+        var showFrequentManager by remember { mutableStateOf(false) }
         val isNotifPaused = !notificationPolicy.enabled || notificationPolicy.isPaused()
         val context = LocalContext.current
         val hasLocPerm = remember {
@@ -351,18 +357,185 @@ fun DashboardScreen(
                 }
             }
 
-            // 실시간 ATMS + ITS 연결 상태 및 추가 수집 건수 1줄 표시
-            Text(
-                text = "📡 ${sourceTelemetry.itsStatusText}",
-                color = if (sourceTelemetry.itsCctvCount > 0 || sourceTelemetry.itsLinkCount > 0) Color(0xFF00E676) else T800Colors.TextMuted,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            // 실시간 ATMS + ITS 연결 상태 및 자주 가는 위치/경로 관리 버튼 1줄 표시
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 6.dp),
-            )
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "📡 ${sourceTelemetry.itsStatusText}",
+                    color = if (sourceTelemetry.itsCctvCount > 0 || sourceTelemetry.itsLinkCount > 0) Color(0xFF00E676) else T800Colors.TextMuted,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                val confirmedPlacesCount = frequentPlaces.count { it.isConfirmed }
+                val learningPlacesCount = frequentPlaces.size - confirmedPlacesCount
+                Text(
+                    text = "★ 자주길 확정$confirmedPlacesCount${if (learningPlacesCount > 0) "·학습$learningPlacesCount" else ""}",
+                    color = Color(0xFF09090B),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFFFFD54F))
+                        .clickable { showFrequentManager = true }
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                )
+            }
+
+            if (showFrequentManager) {
+                val dlgShape = RoundedCornerShape(14.dp)
+                Dialog(
+                    onDismissRequest = { showFrequentManager = false },
+                    properties = DialogProperties(usePlatformDefaultWidth = false),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
+                            .clip(dlgShape)
+                            .background(Color(0xFA090D16))
+                            .border(1.5.dp, Color(0xFFFFD54F), dlgShape)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "★ 내 자주 가는 위치 · 경로 학습 현황",
+                                color = Color(0xFFFFD54F),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                            Text(
+                                text = "✕ 닫기",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xFF1E293B))
+                                    .clickable { showFrequentManager = false }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                        Text(
+                            text = "확정 기준: 다른 날짜 2일 이상 방문(또는 수동 ★위치등록) 시 자동 확정 · 18km/h 이상 단순 통과 제외 · 기기 내부만 저장",
+                            color = T800Colors.TextMuted,
+                            fontSize = 10.sp,
+                        )
+                        Text(
+                            text = "자주 가는 위치 (${frequentPlaces.size})",
+                            color = T800Colors.HudCyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        frequentPlaces.take(6).forEach { fp ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF0E1522))
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${if (fp.isConfirmed) "★ [확정]" else "○ [학습중]"} ${fp.name}",
+                                        color = if (fp.isConfirmed) Color(0xFFFFD54F) else Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = "${fp.distinctVisitDays}일 방문 · ${fp.visitCount}회 · 체류 ${fp.dwellMinutes}분",
+                                        color = T800Colors.TextMuted,
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (!fp.isConfirmed) {
+                                        Text(
+                                            text = "확정",
+                                            color = T800Colors.BgPrimary,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(Color(0xFF00E676))
+                                                .clickable { onConfirmFrequentPlace(fp.id) }
+                                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = "삭제",
+                                        color = Color(0xFFFF5252),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .border(1.dp, Color(0xFFFF5252), RoundedCornerShape(6.dp))
+                                            .clickable { onDeleteFrequentPlace(fp.id) }
+                                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (frequentCorridors.isNotEmpty()) {
+                            Text(
+                                text = "자주 다니는 경로 (${frequentCorridors.size})",
+                                color = T800Colors.HudCyan,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            frequentCorridors.take(4).forEach { fc ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFF0E1522))
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${if (fc.isConfirmed) "★ [확정]" else "○ [후보]"} ${fc.label}",
+                                            color = if (fc.isConfirmed) Color(0xFFFFD54F) else Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = "반복 ${fc.tripCount}회 · 주요 시간대 ${fc.typicalHour}시",
+                                            color = T800Colors.TextMuted,
+                                            fontSize = 10.sp,
+                                        )
+                                    }
+                                    Text(
+                                        text = "삭제",
+                                        color = Color(0xFFFF5252),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .border(1.dp, Color(0xFFFF5252), RoundedCornerShape(6.dp))
+                                            .clickable { onDeleteFrequentCorridor(fc.id) }
+                                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             // 5단계 정체등급 초간결 1줄 범례 (글자 안내 최소화)
             Row(
