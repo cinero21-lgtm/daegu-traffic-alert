@@ -113,12 +113,27 @@ class MainActivity : ComponentActivity() {
                 var nearbyPinpoints by remember { mutableStateOf<List<LiveItsIncident>>(emptyList()) }
                 var navBusy by remember { mutableStateOf(false) }
                 var navError by remember { mutableStateOf<String?>(null) }
+                // [높음 수정] 경로 등록 여부를 별도로 관리한다. 스냅샷이 아직 없는 상태를
+                // "경로 미설정" 으로 오인해 빈 화면 안내가 잘못 뜨던 문제의 원인이었다.
+                var hasSavedProfile by remember { mutableStateOf<Boolean?>(null) }
+                // [중간 수정] 위치 조회를 조합(composition) 중이 아니라 30초 주기로 갱신한다.
+                // 조합 단계의 동기 IPC 호출은 리컴포지션마다 메인 스레드를 블로킹했다.
+                var userGps by remember { mutableStateOf<Pair<Double, Double>?>(null) }
 
                 LaunchedEffect(Unit) {
                     askLocationPermissionIfNeeded()
+                    hasSavedProfile = prefs.getSavedProfile() != null
                     runCatching {
                         prefs.purgeLegacyAlertCacheIfNeeded(alertDao)
                         syncRepo.refreshDashboard("p_am_beomeo_buk")
+                    }
+                }
+
+                // GPS 는 30초 주기로 갱신해 조합 단계의 블로킹 호출을 없앤다
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        userGps = readLastKnownGps()
+                        delay(30_000)
                     }
                 }
 
@@ -190,12 +205,13 @@ class MainActivity : ComponentActivity() {
                         livePinpoints = nearbyPinpoints,
                         recentAlerts = alerts,
                         activeNav = activeNav,
-                        userLatLng = readLastKnownGps()?.let { WaypointLatLng(it.first, it.second) },
+                        userLatLng = userGps?.let { WaypointLatLng(it.first, it.second) },
                         frequentPlaces = frequentPlaces,
                         frequentCorridors = frequentCorridors,
                         cctvCatalog = cctvCatalog,
                         customAlertImagePath = customAlertImagePath,
                         sourceTelemetry = sourceTelemetry,
+                        hasSavedProfile = hasSavedProfile,
                         onAttachAlertImage = { imagePickerLauncher.launch("image/*") },
                         onPinCurrentLocation = { lat, lng ->
                             scope.launch {
@@ -254,24 +270,32 @@ class MainActivity : ComponentActivity() {
                             scope.launch { prefs.resumeNotifications() }
                         },
                         onStartImmediateDrive = { origin, dest ->
-                            navBusy = false
+                            // [높음 수정] navBusy 가 항상 false 로만 설정되어 로딩 표시가 동작하지 않았고,
+                            // 곧바로 지도 탭으로 전환되어 오류 메시지(navError)가 사용자에게 보이지 않았다.
+                            // 실패 시 대시보드에 머물러 오류 문구를 보여 주도록 정리했다.
+                            navBusy = true
                             navError = null
-                            screen = AppScreen.Map
-                            val gpsCoords = readLastKnownGps()
+                            val gpsCoords = userGps ?: readLastKnownGps()
                             scope.launch {
-                                val res = runCatching {
+                                // startImmediateNavigation() 이 이미 Result<ActiveNavigationSession> 를 반환하므로
+                                // runCatching 으로 한 번 더 감싸면 이중 Result 가 된다. 한 겹만 벗겨서 처리한다.
+                                val started: Result<ActiveNavigationSession> = runCatching {
                                     syncRepo.startImmediateNavigation(
                                         originText = origin,
                                         destinationText = dest,
                                         originLat = gpsCoords?.first,
                                         originLng = gpsCoords?.second,
                                     )
-                                }.getOrNull()
-                                res?.onSuccess { session ->
-                                    activeNav = session
-                                }?.onFailure { err ->
-                                    navError = err.message ?: "연결 확인 필요"
-                                }
+                                }.getOrElse { Result.failure(it) }
+                                started
+                                    .onSuccess { session ->
+                                        activeNav = session
+                                        screen = AppScreen.Map
+                                    }
+                                    .onFailure { err ->
+                                        navError = err.message ?: "경로 조회에 실패했습니다. 잠시 후 다시 시도해 주세요."
+                                    }
+                                navBusy = false
                             }
                         },
                         onRequestNotificationPermission = { askNotificationPermission() },

@@ -22,6 +22,7 @@ import com.daegu.trafficalert.data.TrafficDatabase
 import com.daegu.trafficalert.data.TrafficPreferencesStore
 import com.daegu.trafficalert.domain.NotificationPolicyEvaluator
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
+import com.daegu.trafficalert.domain.IsoTimeLabel
 import com.daegu.trafficalert.domain.TrafficGrade
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -32,6 +33,7 @@ import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -98,7 +100,7 @@ class TrafficFcmService : FirebaseMessagingService() {
             summaryOneLine = messageOneLine,
             apiStatus = data["apiStatus"] ?: "OK",
             freshnessMin = 0,
-            updatedAtLabel = evaluatedAt.takeLast(8).take(5),
+            updatedAtLabel = IsoTimeLabel.hhmm(evaluatedAt),
             incidentTitle = data["incidentTitle"]?.ifBlank { null },
             incidentLocation = data["incidentLocation"]?.ifBlank { null },
             incidentLat = data["incidentLat"]?.toDoubleOrNull(),
@@ -134,6 +136,12 @@ class TrafficFcmService : FirebaseMessagingService() {
                 TrafficNotifier.show(applicationContext, grade, deltaMin, recommendedLeaveAt, messageOneLine)
             }
         }
+    }
+
+    override fun onDestroy() {
+        // [중간 수정] 서비스 종료 시 코루틴 스코프를 해제하지 않아 스코프가 누수된다
+        serviceScope.cancel()
+        super.onDestroy()
     }
 
     override fun onNewToken(token: String) {
@@ -182,7 +190,8 @@ object TrafficNotifier {
         }
 
         val notification = NotificationCompat.Builder(context, grade.channelId)
-            .setSmallIcon(R.drawable.widget_skull_mini)
+            // [중간 수정] 알림 작은 아이콘은 알파 마스크로 렌더되므로 벡터 실루엣을 사용한다
+            .setSmallIcon(R.drawable.ic_stat_traffic)
             .setContentTitle(title)
             .setContentText(messageOneLine)
             .setStyle(NotificationCompat.BigTextStyle().bigText(messageOneLine))

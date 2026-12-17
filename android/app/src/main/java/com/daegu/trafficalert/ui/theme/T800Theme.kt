@@ -4,20 +4,30 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.daegu.trafficalert.domain.TrafficGrade
@@ -86,6 +96,14 @@ val T800Typography = Typography(
         letterSpacing = 0.8.sp,
         color = T800Colors.TextMuted,
     ),
+    // 접근성 하한선: 지도/대시보드 보조 정보는 12sp 미만으로 떨어지지 않게 한다 (WCAG/안드로이드 권장)
+    labelSmall = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 12.sp,
+        letterSpacing = 0.4.sp,
+        color = T800Colors.TextMuted,
+    ),
 )
 
 @Composable
@@ -131,4 +149,40 @@ fun T800HudPanel(
         }
         Box(modifier = Modifier.padding(14.dp), content = content)
     }
+}
+
+/**
+ * HUD 칩 버튼(접근성 보정본).
+ * - 최소 48dp 터치 영역(안드로이드 접근성 권장 최소 터치 타깃) 보장
+ * - 스크린리더가 "버튼"으로 읽히도록 Role.Button 시맨틱 부여
+ * - 글자 크기 하한 12sp
+ * 기존 화면에서 Text + Modifier.clickable 로 만들던 칩/토글 버튼을 이 헬퍼로 교체할 때 사용한다.
+ */
+@Composable
+fun HudChipButton(
+    text: String,
+    modifier: Modifier = Modifier,
+    fontSize: TextUnit = 12.sp,
+    fontWeight: FontWeight = FontWeight.Bold,
+    color: Color = T800Colors.TextPrimary,
+    background: Color = T800Colors.BgPrimary,
+    borderColor: Color = T800Colors.BorderMetal,
+    shape: Shape = RectangleShape,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 9.dp, vertical = 6.dp),
+    onClick: () -> Unit,
+) {
+    Text(
+        text = text,
+        color = color,
+        fontSize = fontSize,
+        fontWeight = fontWeight,
+        modifier = modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(shape)
+            .background(background)
+            .border(1.dp, borderColor, shape)
+            .semantics { role = Role.Button }
+            .clickable(onClick = onClick)
+            .padding(contentPadding),
+    )
 }

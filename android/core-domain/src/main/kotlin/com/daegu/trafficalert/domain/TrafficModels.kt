@@ -57,6 +57,8 @@ data class RouteDashboardSnapshot(
     val incidentLng: Double? = null,
     val watchMode: String = "SCHEDULED",
     val activeNavigation: Boolean = false,
+    /** 경로 요약(출발지 → 도착지). 오전/오후 프리셋 판별에 사용된다. */
+    val displayArea: String? = null,
 ) {
     val freshnessState: FreshnessState
         get() = when {
@@ -64,6 +66,22 @@ data class RouteDashboardSnapshot(
             freshnessMin >= 5 -> FreshnessState.WARN
             else -> FreshnessState.FRESH
         }
+}
+
+/**
+ * ISO/백엔드 시각 문자열에서 "HH:mm" 만 안전하게 추출한다.
+ * 기존 `takeLast(8).take(5)` 방식은 밀리초가 포함된 UTC 문자열
+ * ("2026-12-17T03:08:19.123Z") 에서 ":19.1" 같은 깨진 값을 만들어 화면에 노출했다.
+ */
+object IsoTimeLabel {
+    private val HHMM = Regex("""(\d{2}):(\d{2})""")
+
+    fun hhmm(raw: String?): String {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return "--:--"
+        val m = HHMM.find(text)
+        return if (m != null) "${m.groupValues[1]}:${m.groupValues[2]}" else text.takeLast(5)
+    }
 }
 
 object DepartureCalculator {

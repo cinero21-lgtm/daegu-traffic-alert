@@ -18,24 +18,29 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,12 +52,18 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.daegu.trafficalert.R
 import com.daegu.trafficalert.data.ActiveNavigationSession
 import com.daegu.trafficalert.data.CachedAlertEntity
@@ -67,6 +78,7 @@ import com.daegu.trafficalert.domain.DaeguCctvNode
 import com.daegu.trafficalert.domain.FrequentCorridor
 import com.daegu.trafficalert.domain.FrequentPlace
 import com.daegu.trafficalert.domain.FreshnessState
+import com.daegu.trafficalert.domain.IsoTimeLabel
 import com.daegu.trafficalert.domain.NotificationPolicy
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
@@ -99,6 +111,8 @@ fun DashboardScreen(
     cctvCatalog: List<DaeguCctvNode> = emptyList(),
     customAlertImagePath: String? = null,
     sourceTelemetry: LiveSourceTelemetry = LiveSourceTelemetry(),
+    /** null = 프로필 확인 중, true = 경로 등록됨, false = 미등록 */
+    hasSavedProfile: Boolean? = null,
     onAttachAlertImage: () -> Unit = {},
     onPinCurrentLocation: (Double, Double) -> Unit = { _, _ -> },
     onConfirmFrequentPlace: (String) -> Unit = {},
@@ -128,7 +142,18 @@ fun DashboardScreen(
         var showFrequentManager by remember { mutableStateOf(false) }
         val isNotifPaused = !notificationPolicy.enabled || notificationPolicy.isPaused()
         val context = LocalContext.current
-        val hasLocPerm = remember {
+        // [높음 수정] 위치 권한 요청은 Activity 레벨에서 실행되므로 remember 로 값을 고정하면
+        // 사용자가 승인한 뒤에도 "위치 권한 없음" 이 계속 표시된다. lifecycle resume 마다 다시 확인한다.
+        val lifecycleOwner = LocalLifecycleOwner.current
+        var permissionRefreshTick by remember { mutableIntStateOf(0) }
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) permissionRefreshTick++
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+        val hasLocPerm = remember(permissionRefreshTick) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
                 ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         }
@@ -152,7 +177,7 @@ fun DashboardScreen(
                             lng = al.incidentLng,
                             isFullControl = al.grade == "DANGER",
                             sourceName = "기록",
-                            timeRange = al.evaluatedAt.takeLast(8).take(5),
+                            timeRange = IsoTimeLabel.hhmm(al.evaluatedAt),
                             severity = "",
                         )
                     )
@@ -183,8 +208,10 @@ fun DashboardScreen(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .background(Color(0xFF00E676))
                             .border(1.dp, Color(0xFF00E676), RectangleShape)
+                            .semantics { role = Role.Button }
                             .clickable {
                                 showPauseMenu = false
                                 onResumeNotifications()
@@ -198,8 +225,10 @@ fun DashboardScreen(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .background(T800Colors.HudCyan)
                             .border(1.dp, T800Colors.HudCyan, RectangleShape)
+                            .semantics { role = Role.Button }
                             .clickable { showPauseMenu = !showPauseMenu }
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                     )
@@ -209,7 +238,9 @@ fun DashboardScreen(
                     color = if (isNotifPaused) T800Colors.HudDanger else T800Colors.HudAmber,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .border(1.dp, if (isNotifPaused) T800Colors.HudDanger else T800Colors.BorderMetal, RectangleShape)
+                        .semantics { role = Role.Button }
                         .clickable { onOpenSetup() }
                         .padding(horizontal = 8.dp, vertical = 5.dp),
                 )
@@ -246,8 +277,10 @@ fun DashboardScreen(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .background(T800Colors.BgPrimary)
                                 .border(1.dp, T800Colors.HudCyan, RectangleShape)
+                                .semantics { role = Role.Button }
                                 .clickable {
                                     showPauseMenu = false
                                     onPauseNotifications(mins)
@@ -259,7 +292,9 @@ fun DashboardScreen(
             }
         }
         val config = LocalConfiguration.current
-        val adaptiveMapHeight = (config.screenHeightDp * 0.90f).dp.coerceAtLeast(640.dp)
+        // [중간 수정] coerceAtLeast(640.dp) 는 화면 높이가 640dp 이하인 단말에서 지도가 화면을 넘어
+        // 스크롤을 방해했다. "화면의 90%" 라는 의도는 유지하되 화면 높이를 넘지 않도록 상한을 둔다.
+        val adaptiveMapHeight = (config.screenHeightDp * 0.90f).dp.coerceIn(280.dp, config.screenHeightDp.dp)
 
         // 대시보드 최대한도 100% 풀-블리드 실시간 교통 핀포인트 지도 (화면 높이 90% · 좌우 여백 0dp)
         Column(
@@ -311,9 +346,11 @@ fun DashboardScreen(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(toolPill)
                             .background(Color(0xDC0A0F18))
                             .border(1.dp, Color(0xAAFFB74D), toolPill)
+                            .semantics { role = Role.Button }
                             .clickable {
                                 dashFocused = null
                                 dashFitPinsSeq += 1
@@ -326,9 +363,11 @@ fun DashboardScreen(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(toolPill)
                             .background(Color(0xDC0A0F18))
                             .border(1.dp, Color(0xAAFFD54F), toolPill)
+                            .semantics { role = Role.Button }
                             .clickable { onAttachAlertImage() }
                             .padding(horizontal = 8.dp, vertical = 5.dp),
                     )
@@ -337,9 +376,11 @@ fun DashboardScreen(
                         color = T800Colors.HudCyan,
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(toolPill)
                             .background(Color(0xDC0A0F18))
                             .border(1.dp, Color(0xAA00E5FF), toolPill)
+                            .semantics { role = Role.Button }
                             .clickable { dashTheme = if (dashTheme == "LIGHT") "DARK" else "LIGHT" }
                             .padding(horizontal = 8.dp, vertical = 5.dp),
                     )
@@ -349,8 +390,10 @@ fun DashboardScreen(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(toolPill)
                             .background(Color(0xF000E5FF))
+                            .semantics { role = Role.Button }
                             .clickable { onOpenMap() }
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                     )
@@ -368,7 +411,7 @@ fun DashboardScreen(
                 Text(
                     text = "📡 ${sourceTelemetry.itsStatusText}",
                     color = if (sourceTelemetry.itsCctvCount > 0 || sourceTelemetry.itsLinkCount > 0) Color(0xFF00E676) else T800Colors.TextMuted,
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -379,11 +422,13 @@ fun DashboardScreen(
                 Text(
                     text = "★ 자주길 확정$confirmedPlacesCount${if (learningPlacesCount > 0) "·학습$learningPlacesCount" else ""}",
                     color = Color(0xFF09090B),
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.ExtraBold,
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(Color(0xFFFFD54F))
+                        .semantics { role = Role.Button }
                         .clickable { showFrequentManager = true }
                         .padding(horizontal = 7.dp, vertical = 3.dp),
                 )
@@ -545,22 +590,27 @@ fun DashboardScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                // [접근성] 보조 글자 10sp -> 12sp. 좁은 화면에서 넘치지 않도록 가로 스크롤로 전환한다.
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         text = "■극심",
                         color = Color.White,
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier
                             .background(Color(0xFF09090B))
                             .border(1.dp, Color(0xFFFF1744), RectangleShape)
                             .padding(horizontal = 4.dp, vertical = 1.dp),
                     )
-                    Text("●심함", color = Color(0xFFFF1744), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("●정체", color = Color(0xFFF97316), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    Text("●경미", color = Color(0xFFEAB308), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    Text("⚪CCTV없음", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    Text("★자주길", color = Color(0xFFFFD54F), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text("●심함", color = Color(0xFFFF1744), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("●정체", color = Color(0xFFF97316), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("●경미", color = Color(0xFFEAB308), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("⚪CCTV없음", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("★자주길", color = Color(0xFFFFD54F), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -583,7 +633,9 @@ fun DashboardScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
                         .background(Color(0xFF0E141D))
+                        .semantics { role = Role.Button }
                         .clickable {
                             if (topEvent.lat != null && topEvent.lng != null) {
                                 dashFocused = WaypointLatLng(topEvent.lat, topEvent.lng)
@@ -598,12 +650,14 @@ fun DashboardScreen(
         Text(
             text = if (nearbyEnabled) nearbySummary else "내 주변 ${nearbyRadiusKm}km 감시 꺼짐",
             color = if (nearbyCount > 0 && nearbyEnabled) T800Colors.HudAmber else T800Colors.HudCyan,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .semantics { role = Role.Button }
                 .clickable { onOpenMap() }
                 .padding(horizontal = 2.dp),
         )
@@ -619,6 +673,8 @@ fun DashboardScreen(
             T800HudPanel(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .semantics { role = Role.Button }
                     .clickable { onRequestNotificationPermission() },
                 accentColor = T800Colors.HudDanger,
             ) {
@@ -632,7 +688,15 @@ fun DashboardScreen(
         }
 
         if (snapshot == null) {
-            EmptyRouteState(onOpenSetup = onOpenSetup)
+            // [높음 수정] "경로 미설정" 과 "데이터 로딩 중" 을 구분한다.
+            // 경로가 등록돼 있는데 아직 스냅샷이 없으면 "설정 필요" 안내가 잘못 표시된다.
+            if (hasSavedProfile == null) {
+                LoadingRouteState()
+            } else if (hasSavedProfile) {
+                LoadingRouteState(message = "경로 교통 데이터를 불러오는 중입니다…")
+            } else {
+                EmptyRouteState(onOpenSetup = onOpenSetup)
+            }
             return@Column
         }
 
@@ -798,7 +862,10 @@ private fun QuickNavMiniBar(
                     text = "알림·시간 설정 ▶",
                     color = T800Colors.HudAmber,
                     style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.clickable { onOpenScheduleSetup() },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .semantics { role = Role.Button }
+                        .clickable { onOpenScheduleSetup() },
                 )
             }
 
@@ -814,8 +881,10 @@ private fun QuickNavMiniBar(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
                         .background(T800Colors.BgPrimary)
                         .border(1.dp, T800Colors.HudCyan, RectangleShape)
+                        .semantics { role = Role.Button }
                         .clickable {
                             originText = "범어동"
                             destText = "북구"
@@ -830,8 +899,10 @@ private fun QuickNavMiniBar(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
                         .background(T800Colors.BgPrimary)
                         .border(1.dp, T800Colors.HudAmber, RectangleShape)
+                        .semantics { role = Role.Button }
                         .clickable {
                             originText = "북구"
                             destText = "범어동"
@@ -858,7 +929,9 @@ private fun QuickNavMiniBar(
                     color = T800Colors.HudCyan,
                     style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .border(1.dp, T800Colors.BorderMetal, RectangleShape)
+                        .semantics { role = Role.Button }
                         .clickable {
                             val tmp = originText
                             originText = destText.ifBlank { "범어동" }
@@ -884,7 +957,9 @@ private fun QuickNavMiniBar(
                     color = T800Colors.TextPrimary,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .border(1.dp, T800Colors.BorderMetal, RectangleShape)
+                        .semantics { role = Role.Button }
                         .clickable { originText = "내 위치" }
                         .padding(horizontal = 7.dp, vertical = 6.dp),
                 )
@@ -894,8 +969,10 @@ private fun QuickNavMiniBar(
                         color = if (destText == chip) T800Colors.BgPrimary else T800Colors.HudCyan,
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
                             .background(if (destText == chip) T800Colors.HudCyan else T800Colors.BgPrimary)
                             .border(1.dp, T800Colors.BorderMetal, RectangleShape)
+                            .semantics { role = Role.Button }
                             .clickable {
                                 destText = chip
                                 if (!busy) onStartImmediateDrive(originText.ifBlank { "내 위치" }, chip)
@@ -965,6 +1042,20 @@ private fun RouteCompareCell(title: String, minutes: Int?, recommended: Boolean)
             text = if (minutes != null) "${minutes}분" else "미등록",
             style = MaterialTheme.typography.headlineMedium,
         )
+    }
+}
+
+@Composable
+private fun LoadingRouteState(message: String = "대구 교통 데이터를 불러오는 중…") {
+    T800HudPanel(modifier = Modifier.fillMaxWidth(), accentColor = T800Colors.HudCyan) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(32.dp),
+                color = T800Colors.HudCyan,
+                strokeWidth = 3.dp,
+            )
+            Text(message, style = MaterialTheme.typography.bodyLarge, color = T800Colors.TextPrimary)
+        }
     }
 }
 

@@ -230,6 +230,7 @@ class TrafficApiClient(
             incidentLng = if (primaryInc != null && !primaryInc.isNull("lng")) primaryInc.optDouble("lng") else null,
             watchMode = json.optString("watchMode", "SCHEDULED"),
             activeNavigation = json.optBoolean("activeNavigation", false),
+            displayArea = if (json.has("displayArea") && !json.isNull("displayArea")) json.optString("displayArea") else null,
         )
     }
 
@@ -248,8 +249,9 @@ class TrafficApiClient(
     private fun requestJson(method: String, targetUrl: String, body: JSONObject?): JSONObject {
         val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = method
-            connectTimeout = 5000
-            readTimeout = 5000
+            // [낮음] 경로 검색은 원격 서버 + 외부 API 를 거치므로 5초는 너무 짧다
+            connectTimeout = 8000
+            readTimeout = 15000
             setRequestProperty("Accept", "application/json")
             if (body != null) {
                 doOutput = true

@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -57,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +79,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -125,7 +132,13 @@ private const val APP_USER_AGENT =
  * - 대구교통센터 공식 GeoServer WMS(atms3:moct_link) 실시간 도로 소통 투명 PNG 타일(Z10~Z19, 60초 갱신) 지원
  */
 private object NativeTileStore {
-    private val cache = object : LruCache<String, ImageBitmap>(280) {}
+    // [치명 수정] 타일 캐시 상한을 "엔트리 280개"가 아니라 실제 픽셀 바이트 기준으로 변경.
+    // 256x256 ARGB_8888 타일 1장 = 256KB, 280장 ≈ 70MB 상주가 저RAM 기기 OOM 을 유발했다.
+    private const val TILE_CACHE_BUDGET_BYTES = 24 * 1024 * 1024
+    private val cache = object : LruCache<String, ImageBitmap>(TILE_CACHE_BUDGET_BYTES) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            maxOf(1, value.width * value.height * 4)
+    }
     private val inFlight = Collections.synchronizedSet(HashSet<String>())
     private val pool = Executors.newFixedThreadPool(6)
     val versionFlow = MutableStateFlow(0)
@@ -421,6 +434,11 @@ fun LeafletTrafficMapView(
     onPinCurrentLocation: (Double, Double) -> Unit = { _, _ -> },
     onMapTouchingChange: (Boolean) -> Unit = {},
     onUserDrag: () -> Unit = {},
+    /**
+     * 사용자가 핀/CCTV 점이 아닌 "빈 지도" 를 탭했을 때 그 지점의 위경도를 알린다.
+     *上层(화면) 이 좌표로 앱이 이미 수집한 공개 CCTV 중 가까운 것 찾아 목록·재생으로 연결한다.
+     */
+    onMapTap: (Double, Double) -> Unit = { _, _ -> },
     onMyLocationClicked: () -> Unit = {},
     onEngineReady: (String) -> Unit = {},
 ) {
@@ -645,9 +663,28 @@ fun LeafletTrafficMapView(
     )
     val customAlertBitmap = remember(customAlertImagePath) {
         customAlertImagePath?.let { path ->
-            runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
+            runCatching {
+                // [치명 수정] 카메라 원본(4000x3000 등)을 그대로 디코드하면 ARGB_8888 기준 약 48MB 를
+                // 메인 스레드에서 단발 할당해 ANR/OOM 이 난다. 경계만 먼저 읽어 축소 비율을 구한 뒤 샘플링한다.
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, bounds)
+                val longEdge = maxOf(bounds.outWidth, bounds.outHeight)
+                var sample = 1
+                while (longEdge > 0 && longEdge / sample > 1024) sample *= 2
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
+            }.getOrNull()
         }
     }
+    // [신규] 지도 탭 좌표 → 위경도 변환. pointerInput 의 키가 density 로 고정되어 있어
+    // 매重组마다 갱신되는 좌표 참조가 필요하다 (rememberUpdatedState).
+    val tapToLatLng = rememberUpdatedState<(Float, Float) -> WaypointLatLng?> { sx, sy ->
+        val (cwx, cwy) = latLngToWorldPx(centerLat, centerLng, zoomFloat)
+        val topLeftX = cwx - canvasSize.width / 2.0
+        val topLeftY = cwy - canvasSize.height / 2.0
+        worldPxToLatLng(topLeftX + sx, topLeftY + sy, zoomFloat)
+    }
+    val onMapTapState = rememberUpdatedState(onMapTap)
     val frequentActivePins = remember(pinpoints) {
         pinpoints.filter { it.frequentRouteTag.isNotBlank() }
     }
@@ -666,23 +703,33 @@ fun LeafletTrafficMapView(
         CctvMatcher.findNearby(centerLat, centerLng, cctvCatalog, maxRadiusKm = 2.0, maxCount = 3)
     }
 
-    val labelPaint = remember {
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.WHITE
-            textSize = 31f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-    }
-    val landmarkPaint = remember {
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.parseColor("#64748B")
-            textSize = 28f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-    }
+    // [높음 수정] Canvas 라벨 글자 크기는 px 단위라 그대로 두면 3x 밀도 기기에서 10sp 수준으로 뭉개진다.
+    // density 와 시스템 글꼴 배율(fontScale) 을 반영해 12sp 기준으로 환산한다.
+    val density = LocalDensity.current
+    val mapTextSizePx = 12f * density.fontScale * density.density
+    val tapSlopPx = 8f * density.density
+    val pinHitRadiusPx = 26f * density.density
+    val cctvHitRadiusPx = 24f * density.density
 
     val isDark = mapTheme == "DARK"
     val bgPaper = if (isDark) Color(0xFF141E2B) else Color(0xFFE8EEF5)
+
+    val labelPaint = remember(density, isDark) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = mapTextSizePx
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+    }
+    val landmarkPaint = remember(density, isDark) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            // [중간 수정] 라이트맵 배경(#E8EEF5) 위 지명색 #64748B 는 대비 약 4.1:1 로 AA(4.5:1) 미달.
+            // 테마에 따라 진/밝은 지명색을 갈라 대비를 확보한다.
+            color = android.graphics.Color.parseColor(if (isDark) "#CBD5E1" else "#334155")
+            textSize = mapTextSizePx
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+    }
 
     Box(
         modifier = modifier
@@ -694,7 +741,7 @@ fun LeafletTrafficMapView(
             modifier = Modifier
                 .fillMaxSize()
                 // 부모 스크롤(verticalScroll) 가로채기 원천 차단 + 두 손가락 거리 비율 직접 계산(Pinch Zoom) + 드래그 + 핀 탭
-                .pointerInput(Unit) {
+                .pointerInput(density) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         onMapTouchingChange(true)
@@ -782,12 +829,13 @@ fun LeafletTrafficMapView(
                         }
 
                         // 움직임이 거의 없는 단일 터치였다면 핀포인트 탭(Hit-test)으로 처리
-                        if (maxPointers == 1 && totalMovePx < 22f) {
+                        // [높음 수정] 탭 임계값/히트반경을 px 하드코딩하지 않고 dp 기준으로 환산
+                        if (maxPointers == 1 && totalMovePx < tapSlopPx) {
                             val snapshotPins = renderedPins.toList()
                             val hit = snapshotPins.minByOrNull {
                                 hypot((it.x - tapStart.x).toDouble(), (it.y - tapStart.y).toDouble())
                             }
-                            if (hit != null && hypot((hit.x - tapStart.x).toDouble(), (hit.y - tapStart.y).toDouble()) <= 74.0) {
+                            if (hit != null && hypot((hit.x - tapStart.x).toDouble(), (hit.y - tapStart.y).toDouble()) <= pinHitRadiusPx) {
                                 selectedPin = hit
                                 if (hit.incident.lat != null && hit.incident.lng != null) {
                                     centerLat = hit.incident.lat
@@ -798,7 +846,7 @@ fun LeafletTrafficMapView(
                                 val cctvHit = renderedCctvDots.toList().minByOrNull {
                                     hypot((it.second - tapStart.x).toDouble(), (it.third - tapStart.y).toDouble())
                                 }
-                                if (cctvHit != null && hypot((cctvHit.second - tapStart.x).toDouble(), (cctvHit.third - tapStart.y).toDouble()) <= 56.0) {
+                                if (cctvHit != null && hypot((cctvHit.second - tapStart.x).toDouble(), (cctvHit.third - tapStart.y).toDouble()) <= cctvHitRadiusPx) {
                                     val node = cctvHit.first
                                     val nearList = CctvMatcher.findNearby(node.lat, node.lng, cctvCatalog, maxRadiusKm = 1.5, maxCount = 3)
                                         .ifEmpty { listOf(MatchedCctv(node, 0.0)) }
@@ -806,7 +854,10 @@ fun LeafletTrafficMapView(
                                     activeCctvDialogList = nearList
                                     selectedPin = null
                                 } else {
+                                    // [신규] 핀도 CCTV 점도 아닌 지도를 탭하면 탭한 좌표를 알린다.
                                     selectedPin = null
+                                    val tapped = tapToLatLng.value(tapStart.x, tapStart.y)
+                                    if (tapped != null) onMapTapState.value(tapped.lat, tapped.lng)
                                 }
                             }
                         }
@@ -1053,13 +1104,16 @@ fun LeafletTrafficMapView(
                         center = Offset(p.x, p.y - 28f * pinScale),
                     )
 
-                    val shortTitle = inc.locationText.ifBlank { inc.title }.take(9)
+                    val shortTitle = inc.locationText.ifBlank { inc.title }.let { raw ->
+        if (raw.length > 9) raw.take(8).trimEnd() + "…" else raw
+    }
                     val sev = if (inc.severity.isNotBlank()) " ${inc.severity}" else ""
                     val starPrefix = if (isFrequent) "★" else ""
                     val cctvSuffix = if (inc.nearbyCctvs.isNotEmpty()) " 📹" else ""
                     val label = "$starPrefix[${st.badge}] $shortTitle$sev$cctvSuffix"
                     val tw = labelPaint.measureText(label)
-                    val lx = p.x + 24f
+                    // 우측 가장자리 핀의 라벨이 화면 밖으로 잘려 안 보이지 않도록 좌측 클램프
+                    val lx = (p.x + 24f).coerceIn(0f, (w - tw - 24f).coerceAtLeast(0f))
                     val ly = p.y - 48f
                     drawRoundRect(
                         color = if (st.isExtremeBlack) Color(0xF509090B) else Color(0xE60B0E14),
@@ -1140,13 +1194,15 @@ fun LeafletTrafficMapView(
             Text(
                 text = "★ 자주가는길 ${topSt.badge} ${frequentActivePins.size}건",
                 color = Color.White,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.ExtraBold,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(8.dp)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(pillShape)
                     .background(if (topSt.isExtremeBlack) Color(0xE809090B) else Color(0xE6B91C1C))
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .border(1.5.dp, Color(0xFFFFD54F), pillShape)
                     .clickable {
                         val u = effectiveUserPos ?: DEFAULT_DAEGU_CENTER
@@ -1183,9 +1239,10 @@ fun LeafletTrafficMapView(
             Text(
                 text = "★ 위치등록",
                 color = Color(0xFF09090B),
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.ExtraBold,
                 modifier = Modifier
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(pillShape)
                     .background(Color(0xF0FFD54F))
                     .clickable {
@@ -1204,6 +1261,7 @@ fun LeafletTrafficMapView(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.ExtraBold,
                 modifier = Modifier
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(pillShape)
                     .background(Color(0xF200E5FF))
                     .clickable { jumpToMyLocation() }
@@ -1222,7 +1280,11 @@ fun LeafletTrafficMapView(
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            val worstPin = centerNearbyPins.firstOrNull()
+            // 화면에 가장 위험한 구간이 표기되도록 "첫 번째 핀"이 아니라 등급 최악값을 고른다
+            val worstPin = centerNearbyPins.maxWithOrNull(
+                compareBy<LiveItsIncident> { it.isFullControl }
+                    .thenBy { CongestionLevel.fromRaw(it.congestionLevel)?.rank ?: 0 }
+            )
             val statusSummary = if (centerNearbyPins.isNotEmpty()) {
                 val worstBadge = worstPin?.let { resolvePinVisualStyle(it).badge } ?: "정체"
                 "정체·돌발 ${centerNearbyPins.size}건 ($worstBadge)"
@@ -1232,7 +1294,7 @@ fun LeafletTrafficMapView(
             Text(
                 text = "📍 $centerAreaLabel · $statusSummary",
                 color = if (centerNearbyPins.isNotEmpty()) Color(0xFFFFB74D) else Color(0xFF69F0AE),
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
             )
             if (centerNearbyCctvs.isNotEmpty()) {
@@ -1240,9 +1302,10 @@ fun LeafletTrafficMapView(
                 Text(
                     text = "📹 이 구역 CCTV 보기 · ${nearest.node.name} (${nearest.distanceKm}km)",
                     color = T800Colors.BgPrimary,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.ExtraBold,
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(Color(0xFF00E5FF))
                         .clickable {
@@ -1255,7 +1318,7 @@ fun LeafletTrafficMapView(
                 Text(
                     text = "⚪ 이 구역 반경 2km 내 공개 CCTV 없음",
                     color = T800Colors.TextMuted,
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                 )
             }
         }
@@ -1280,7 +1343,8 @@ fun LeafletTrafficMapView(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "[${sel.badge}] ${sel.incident.locationText.ifBlank { "대구 구간" }}",
+                        // 등급 배지는 탭 순간 스냅샷이 아니라 현재 이벤트 기준으로 다시 계산한다
+                        text = "[${resolvePinVisualStyle(sel.incident).badge}] ${sel.incident.locationText.ifBlank { "대구 구간" }}",
                         color = if (sel.isExtremeBlack) Color(0xFFFF5252) else sel.borderColor,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -1290,7 +1354,13 @@ fun LeafletTrafficMapView(
                         color = T800Colors.TextMuted,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clickable { selectedPin = null },
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .semantics {
+                                contentDescription = "상세 팝업 닫기"
+                                role = Role.Button
+                            }
+                            .clickable { selectedPin = null },
                     )
                 }
                 if (customAlertBitmap != null) {
@@ -1309,36 +1379,48 @@ fun LeafletTrafficMapView(
                     Text(
                         text = "★ ${sel.incident.frequentRouteTag}",
                         color = Color(0xFFFFD54F),
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                     )
                 }
                 Text(
                     text = sel.incident.title,
                     color = T800Colors.TextPrimary,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                 )
+                // 거리도 탭 순간 스냅샷이 아니라 현재 위치 기준으로 다시 계산한다
+                val liveDistKm = remember(sel.incident.lat, sel.incident.lng, effectiveUserPos) {
+                    val lat = sel.incident.lat
+                    val lng = sel.incident.lng
+                    if (lat == null || lng == null) {
+                        sel.distKm
+                    } else {
+                        val u = effectiveUserPos ?: DEFAULT_DAEGU_CENTER
+                        (haversineKmMap(u.lat, u.lng, lat, lng) * 10.0).roundToInt() / 10.0
+                    }
+                }
                 val extraInfo = buildString {
                     if (sel.incident.roadClass.isNotBlank()) append("${sel.incident.roadClass} · ")
                     if (sel.incident.standstillScore >= 50) append("정지보조 ${sel.incident.standstillScore}% · ")
                     append("${sel.incident.sourceName.ifBlank { "대구교통센터" }}")
                     if (sel.incident.timeRange.isNotBlank()) append(" ${sel.incident.timeRange}")
-                    append(" · ${sel.distKm}km")
+                    append(" · ${liveDistKm}km")
                 }
                 Text(
                     text = extraInfo,
                     color = T800Colors.TextMuted,
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                 )
                 if (sel.incident.nearbyCctvs.isNotEmpty()) {
                     val nearestCctv = sel.incident.nearbyCctvs.first()
                     Text(
                         text = "📹 인근 실시간 CCTV 보기 · ${nearestCctv.node.name} (${nearestCctv.distanceKm}km)",
                         color = T800Colors.BgPrimary,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color(0xFF00E5FF))
                             .clickable {
@@ -1351,7 +1433,7 @@ fun LeafletTrafficMapView(
                     Text(
                         text = "⚪ 인근에 연결 가능한 CCTV가 없습니다.",
                         color = Color.White,
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1368,9 +1450,10 @@ fun LeafletTrafficMapView(
                     Text(
                         text = if (customAlertBitmap != null) "🖼 팝업 이미지 변경" else "🖼 알림 팝업 이미지 첨부",
                         color = T800Colors.BgPrimary,
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(7.dp))
                             .background(Color(0xFF38BDF8))
                             .clickable { onAttachAlertImage() }
@@ -1379,9 +1462,11 @@ fun LeafletTrafficMapView(
                     Text(
                         text = "닫기",
                         color = T800Colors.TextMuted,
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(7.dp))
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .border(1.dp, T800Colors.BorderMetal, RoundedCornerShape(7.dp))
                             .clickable { selectedPin = null }
                             .padding(horizontal = 8.dp, vertical = 5.dp),

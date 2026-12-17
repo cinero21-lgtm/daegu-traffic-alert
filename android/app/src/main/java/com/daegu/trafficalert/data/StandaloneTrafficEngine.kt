@@ -568,6 +568,7 @@ object StandaloneTrafficEngine {
                     updatedAtLabel = currentHm(),
                     watchMode = profile.watchMode,
                     activeNavigation = profile.activeNavigation,
+                    displayArea = profile.displayArea,
                 )
                 persistAndNotify(context, profile, snap, null, deltaMin >= 15, fireAlertIfNeeded)
                 return ActiveNavigationSession(
@@ -738,6 +739,7 @@ object StandaloneTrafficEngine {
             incidentLng = primaryInc?.lng,
             watchMode = profile.watchMode,
             activeNavigation = profile.activeNavigation,
+            displayArea = profile.displayArea,
         )
         persistAndNotify(context, profile, snap, primaryInc, isTrueSurge, fireAlertIfNeeded)
         val orderedIncidents = (corridorIncidents + allVerifiedEvents.filterNot { corridorIncidents.contains(it) }).take(20)
@@ -1323,5 +1325,9 @@ object StandaloneTrafficEngine {
         SimpleDateFormat("HH:mm", Locale.KOREA).format(Calendar.getInstance().time)
 
     private fun currentIso(): String =
-        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Calendar.getInstance().time)
+        // UTC 로 저장한다. 이전 구현은 로컬(KST) 시각에 'Z' 를 붙여 저장해
+        // 백엔드/FCM 이 만드는 실제 UTC 문자열과 9시간 어긋나 30분 신선도 필터가 깨졌다.
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+            .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+            .format(Calendar.getInstance().time)
 }

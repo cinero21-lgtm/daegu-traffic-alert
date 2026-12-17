@@ -134,6 +134,7 @@ class TrafficPreferencesStore(private val context: Context) {
         val FREQUENT_CORRIDORS_JSON = stringPreferencesKey("frequent_corridors_json")
         val LAST_FREQUENT_PLACE_ID = stringPreferencesKey("last_frequent_place_id")
         val CUSTOM_ALERT_IMAGE_PATH = stringPreferencesKey("custom_alert_image_path")
+        val DISPLAY_AREA = stringPreferencesKey("display_area")
     }
 
     val snapshotFlow: Flow<RouteDashboardSnapshot?> = context.trafficDataStore.data.map { prefs ->
@@ -152,6 +153,7 @@ class TrafficPreferencesStore(private val context: Context) {
             updatedAtLabel = prefs[Keys.UPDATED_AT_LABEL] ?: "--:--",
             watchMode = prefs[Keys.WATCH_MODE] ?: "SCHEDULED",
             activeNavigation = prefs[Keys.ACTIVE_NAVIGATION] ?: false,
+            displayArea = prefs[Keys.DISPLAY_AREA]?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -263,6 +265,7 @@ class TrafficPreferencesStore(private val context: Context) {
             prefs[Keys.UPDATED_AT_LABEL] = snapshot.updatedAtLabel
             prefs[Keys.WATCH_MODE] = snapshot.watchMode
             prefs[Keys.ACTIVE_NAVIGATION] = snapshot.activeNavigation
+            prefs[Keys.DISPLAY_AREA] = snapshot.displayArea ?: ""
         }
     }
 

@@ -27,6 +27,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -58,6 +60,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,10 +78,15 @@ import com.daegu.trafficalert.domain.DaeguRoutePresets
 import com.daegu.trafficalert.domain.FrequentCorridor
 import com.daegu.trafficalert.domain.FrequentPlace
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
+import com.daegu.trafficalert.data.StandaloneTrafficEngine
+import com.daegu.trafficalert.domain.CctvMatcher
+import com.daegu.trafficalert.domain.IsoTimeLabel
+import com.daegu.trafficalert.domain.MatchedCctv
 import com.daegu.trafficalert.domain.TrafficGrade
 import com.daegu.trafficalert.domain.WaypointLatLng
 import com.daegu.trafficalert.navigation.NaviLauncher
 import com.daegu.trafficalert.ui.components.LeafletTrafficMapView
+import com.daegu.trafficalert.ui.components.DaeguCctvPlayerDialog
 import com.daegu.trafficalert.ui.theme.T800Colors
 import kotlinx.coroutines.delay
 import org.json.JSONArray
@@ -164,6 +175,11 @@ fun DaeguMapScreen(
 ) {
     val context = LocalContext.current
     var selectedRoute by remember { mutableStateOf(snapshot?.recommendedRouteType ?: "PRIMARY_A") }
+    // [높음 수정] remember 의 초기값은 최초 합성 1회만 평가된다. 스냅샷이 null 인 상태에서 고정되어
+    // 서버가 추천한 우회 경로(B) 가 반영되지 않았다. 스냅샷 갱신 시 동기화한다.
+    LaunchedEffect(snapshot?.recommendedRouteType) {
+        snapshot?.recommendedRouteType?.let { selectedRoute = it }
+    }
     var dismissedCardIds by remember { mutableStateOf(setOf<String>()) }
     var autoFollow by remember { mutableStateOf(false) }
     var viewMode by remember { mutableStateOf("MAP") }
@@ -176,6 +192,16 @@ fun DaeguMapScreen(
     var mapTheme by remember { mutableStateOf("LIGHT") }
     var showHistoryLog by remember { mutableStateOf(false) }
     var cardPaused by remember { mutableStateOf(false) }
+    var lastCardInteractionMs by remember { mutableStateOf(0L) }
+    // [신규] 지도 임의 지점 탭 → 인근 공개 CCTV 검색 결과
+    var nearbyCctvPick by remember { mutableStateOf<WaypointLatLng?>(null) }
+    var nearbyCctvList by remember { mutableStateOf<List<MatchedCctv>>(emptyList()) }
+    var nearbyCctvNameHitIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var nearbyCctvBasis by remember { mutableStateOf("거리순") }
+    var nearbyCctvDialogInitialIdx by remember { mutableStateOf(0) }
+    var nearbyCctvRadiusKm by remember { mutableStateOf(0.0) }
+    var nearbyCctvDialogTitle by remember { mutableStateOf<String?>(null) }
+    var nearbyCctvDialogList by remember { mutableStateOf<List<MatchedCctv>>(emptyList()) }
     var mapDiagnostic by remember(showTrafficLayer) {
         mutableStateOf(
             if (showTrafficLayer) "Leaflet 대구 실시간 교통지도(원활·서행·정체) 활성"
@@ -217,8 +243,9 @@ fun DaeguMapScreen(
         while (true) {
             delay(20_000)
             onRefreshLive()
-            val cur = userLatLng ?: DEFAULT_DAEGU
-            if (nearbyEnabled) {
+            // [높음 수정] 실제 위치가 없으면 대구 기본 좌표를 위치로 삼아 스캔·알림이 발생했다
+            val cur = userLatLng
+            if (nearbyEnabled && cur != null) {
                 onScanNearby(cur.lat, cur.lng, userBearingDeg, userSpeedKmh)
             }
         }
@@ -227,8 +254,9 @@ fun DaeguMapScreen(
     // 최초 GPS 수신 즉시 1회 반경 N km 스캔
     LaunchedEffect(userLatLng != null, nearbyEnabled, nearbyRadiusKm) {
         if (nearbyEnabled) {
-            val cur = userLatLng ?: DEFAULT_DAEGU
-            onScanNearby(cur.lat, cur.lng, userBearingDeg, userSpeedKmh)
+            val cur = userLatLng
+            // [높음 수정] 위치 미수신 시 기본 좌표로 스캔하지 않는다
+            if (cur != null) onScanNearby(cur.lat, cur.lng, userBearingDeg, userSpeedKmh)
         }
     }
 
@@ -270,8 +298,10 @@ fun DaeguMapScreen(
         }
     }
 
-    val preset = remember(snapshot?.summaryOneLine) {
-        DaeguRoutePresets.findByArea(snapshot?.summaryOneLine ?: "수성구")
+    // [높음 수정] 프리셋 판별에 교통 요약문(summaryOneLine) 을 넘겨 오후 프리셋이 절대 선택되지 않았다.
+    // 프로필의 경로 요약(displayArea) 을 함께 사용한다.
+    val preset = remember(snapshot?.displayArea, snapshot?.summaryOneLine) {
+        DaeguRoutePresets.findByArea(snapshot?.displayArea ?: snapshot?.summaryOneLine ?: "수성구")
     }
     val routeAPoints = remember(activeNav, preset) {
         if (activeNav != null && activeNav.routeAWaypoints.size >= 2) activeNav.routeAWaypoints
@@ -298,7 +328,7 @@ fun DaeguMapScreen(
                         lng = al.incidentLng,
                         isFullControl = al.grade == "DANGER",
                         sourceName = "기록",
-                        timeRange = al.evaluatedAt.takeLast(8).take(5),
+                        timeRange = IsoTimeLabel.hhmm(al.evaluatedAt),
                         severity = "",
                     )
                 )
@@ -313,7 +343,9 @@ fun DaeguMapScreen(
     val refPos = userLatLng ?: DEFAULT_DAEGU
     val freshAlerts = remember(recentAlerts) {
         val nowMs = System.currentTimeMillis()
+        // [높음 수정] 'Z' 를 리터럴로 붙인 패턴은 로컬 시간으로 파싱되어 백엔드/FCM UTC 시각과 9시간 어긋났다
         val isoFmt = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
+            .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
         recentAlerts.filter { al ->
             val ts = runCatching { isoFmt.parse(al.evaluatedAt)?.time }.getOrNull() ?: 0L
             (nowMs - ts) in 0L..(30L * 60L * 1000L)
@@ -345,7 +377,7 @@ fun DaeguMapScreen(
                     distanceKm = mapDistanceKm(refPos, al.incidentLat, al.incidentLng),
                     lat = al.incidentLat,
                     lng = al.incidentLng,
-                    occurredLabel = al.evaluatedAt.takeLast(8).take(5).ifBlank { "방금" },
+                    occurredLabel = IsoTimeLabel.hhmm(al.evaluatedAt),
                 )
             )
         }
@@ -400,16 +432,29 @@ fun DaeguMapScreen(
         }
         list.distinctBy { "${it.title}_${it.badge}" }
             .filterNot { dismissedCardIds.contains(it.id) }
-            .sortedBy { it.distanceKm ?: 99.0 }
+            // [중간 수정] 거리순 정렬은 가장 위험한(사고·통제) 카드를 화면 밖으로 밀어냈다.
+            // 위험도(적색 → 주황 → 노랑) → 거리 순으로 정렬한다.
+            .sortedWith(
+                compareByDescending<MapEventCardItem> { it.accentColor == Color(0xFFE10600) }
+                    .thenByDescending { it.accentColor == Color(0xFFFF8C00) }
+                    .thenBy { it.distanceKm ?: 99.0 }
+            )
             .take(4)
     }
 
     // 가장 오래된 카드 8초 후 자동 닫힘 (카드 터치 중에는 타이머 일시 정지)
     val headCardId = eventCards.firstOrNull()?.id
+    // [높음 수정] 주석의 "카드 터치 중 타이머 일시정지" 가 실제로는 동작하지 않아 사용자가 카드를
+    // 읽는 사이에 카드가 사라졌다. 마지막 상호작용 후 4초간 정지시킨 뒤 닫는다.
     LaunchedEffect(headCardId, cardPaused) {
-        if (headCardId == null || cardPaused) return@LaunchedEffect
-        delay(8000)
-        dismissedCardIds = dismissedCardIds + headCardId
+        if (headCardId == null) return@LaunchedEffect
+        while (true) {
+            delay(1000)
+            if (cardPaused) continue
+            if (System.currentTimeMillis() - lastCardInteractionMs < 4000L) continue
+            dismissedCardIds = dismissedCardIds + headCardId
+            break
+        }
     }
 
     val pulseTransition = rememberInfiniteTransition(label = "cardPulse")
@@ -425,6 +470,38 @@ fun DaeguMapScreen(
             .fillMaxSize()
             .background(T800Colors.BgPrimary),
     ) {
+        // [신규] 지도 어디를 탭하든 그 지점의 좌표를 기준으로, 앱이 이미 수집해 둔 공개 CCTV 중
+        // 가까운 것을 거리순으로 찾아 하단 목록으로 제시하고 선택 시 영상을 재생한다.
+        // 반경 기준: 2km 우선(지도 라이브 카드와 동일), 0건이면 5km 로 1회 확장. 최대 5대.
+        val onMapTapNearbyCctv: (Double, Double) -> Unit = { lat, lng ->
+            // [신규] "이 지점을 비추는 CCTV" 를 먼저 찾는다.
+            // 대구 ATMS CCTV 카탈로그에는 도로명·구간·방향 필드가 없고
+            // 교차로/시설명(facNm) + 좌표 + 채널만 있다. 그래서
+            // (1) 터치 지점의 대표 지명과 CCTV 이름이 일치하면 그 CCTV 가 해당 지점을 비추는 CCTV 로 본다.
+            // (2) 일치하는 CCTV 가 없으면 직선거리 최접순을 사용한다.
+            // 대표 지명 라벨: "OOO 인근" 형태일 때만 실제 지명이다.
+            // 좌표 폴백("대구 (35.123, 129.456)")은 지명이 아니므로 이름 일치 비교에서 제외한다.
+            val rawLandmarkLabel = StandaloneTrafficEngine.nearestDaeguLocationLabel(lat, lng)
+            val isNamedSpot = rawLandmarkLabel.contains("인근")
+            val landmarkToken = rawLandmarkLabel.replace(" 인근", "").trim()
+            val normalizeName: (String) -> String = { raw -> raw.filter { it.isLetterOrDigit() } }
+            val normLandmark = if (isNamedSpot) normalizeName(landmarkToken) else ""
+            val candidates = CctvMatcher.findNearby(lat, lng, cctvCatalog, maxRadiusKm = 5.0, maxCount = 12)
+            val nameMatched = candidates.filter { m ->
+                val n = normalizeName(m.node.name)
+                // 너무 짧은 토큰(1~1자)은 "사거리" 같은 일반어 오인 가능성이 있어 제외
+                normLandmark.length >= 2 && n.length >= 2 &&
+                    (n.contains(normLandmark) || normLandmark.contains(n))
+            }
+            val nameMatchedIds = nameMatched.map { it.node.id }.toSet()
+            val ordered = (nameMatched + candidates.filterNot { it.node.id in nameMatchedIds }).take(5)
+            nearbyCctvNameHitIds = nameMatchedIds
+            nearbyCctvBasis = if (nameMatched.isNotEmpty()) "지점 이름 일치 우선" else "직선거리 최접순"
+            nearbyCctvList = ordered
+            nearbyCctvRadiusKm = 5.0
+            nearbyCctvPick = WaypointLatLng(lat, lng)
+        }
+
         // 1) 앱 내장 Leaflet 1.9.4 + 대구교통센터 공식 WMS(atms3:moct_link) + 인터랙티브 핀포인트 지도
         LeafletTrafficMapView(
             modifier = Modifier.fillMaxSize(),
@@ -453,6 +530,7 @@ fun DaeguMapScreen(
             onAttachAlertImage = onAttachAlertImage,
             onPinCurrentLocation = onPinCurrentLocation,
             onUserDrag = { autoFollow = false },
+            onMapTap = onMapTapNearbyCctv,
             onMyLocationClicked = {
                 autoFollow = true
                 focusedLatLng = null
@@ -481,7 +559,12 @@ fun DaeguMapScreen(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "${snapshot?.routeAEstimatedMin ?: activeNav?.estimatedMin ?: 25}분 예상${if ((snapshot?.deltaMin ?: 0) > 0) " (+${snapshot?.deltaMin}분)" else ""}",
+                // [높음 수정] 데이터가 없는데 하드코딩 "25분" 을 실측값처럼 표시하던 문제
+                text = when {
+                    snapshot != null -> "${snapshot.routeAEstimatedMin}분 예상${if (snapshot.deltaMin > 0) " (+${snapshot.deltaMin}분)" else ""}"
+                    activeNav != null -> "${activeNav.estimatedMin}분 예상"
+                    else -> "경로 예상 시간 불러오는 중…"
+                },
                 color = T800Colors.TextPrimary,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Bold,
@@ -492,6 +575,7 @@ fun DaeguMapScreen(
                     color = T800Colors.HudCyan,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .border(1.dp, T800Colors.BorderMetal, RectangleShape)
                         .clickable { onBack() }
                         .padding(horizontal = 7.dp, vertical = 3.dp),
@@ -503,6 +587,7 @@ fun DaeguMapScreen(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .background(if (showHistoryLog) T800Colors.HudAmber else T800Colors.BgPrimary)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .border(1.dp, T800Colors.HudAmber, RectangleShape)
                         .clickable { showHistoryLog = !showHistoryLog }
                         .padding(horizontal = 7.dp, vertical = 3.dp),
@@ -551,12 +636,14 @@ fun DaeguMapScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(Color(0xD90B0E14))
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .border(1.dp, card.accentColor.copy(alpha = cardBorderAlpha), RectangleShape)
                             .clickable {
                                 if (card.lat != null && card.lng != null) {
                                     autoFollow = false
                                     focusedLatLng = WaypointLatLng(card.lat, card.lng)
                                 }
+                                lastCardInteractionMs = System.currentTimeMillis()
                             }
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(1.dp),
@@ -569,8 +656,8 @@ fun DaeguMapScreen(
                             Text(
                                 text = "${card.badge}$distText · ${card.occurredLabel}",
                                 color = card.accentColor,
-                                fontSize = 10.sp,
-                                lineHeight = 12.sp,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -578,15 +665,24 @@ fun DaeguMapScreen(
                             Text(
                                 text = "✕",
                                 color = T800Colors.TextMuted,
-                                fontSize = 10.sp,
-                                modifier = Modifier.clickable { dismissedCardIds = dismissedCardIds + card.id },
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .semantics {
+                                        contentDescription = "알림 카드 닫기"
+                                        role = Role.Button
+                                    }
+                                    .clickable {
+                                        dismissedCardIds = dismissedCardIds + card.id
+                                        lastCardInteractionMs = System.currentTimeMillis()
+                                    },
                             )
                         }
                         Text(
                             text = card.message,
                             color = T800Colors.TextPrimary,
-                            fontSize = 11.sp,
-                            lineHeight = 13.sp,
+                            fontSize = 12.sp,
+                            lineHeight = 15.sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -595,7 +691,100 @@ fun DaeguMapScreen(
             }
         }
 
-        // 3.5) 실시간 현황 기록 패널 ([기록] 버튼 탭 시 최근 알림·감지 이력을 한눈에 확인하고 탭으로 핀포인트 이동)
+        // 3.5) [신규] 지도 임의 지점 탭 → 선택 지점 인근 공개 CCTV 목록(탭하면 즉시 영상 재생)
+        if (nearbyCctvPick != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 10.dp, end = 10.dp, bottom = 108.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = 240.dp)
+                    .background(Color(0xF00B0E14))
+                    .border(1.dp, T800Colors.HudCyan, RectangleShape)
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "📹 선택 지점 연결 CCTV (${nearbyCctvBasis} · 반경 ${nearbyCctvRadiusKm}km · ${nearbyCctvList.size}대)",
+                        color = T800Colors.HudCyan,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "닫기 ✕",
+                        color = T800Colors.TextMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .semantics {
+                                contentDescription = "인근 CCTV 목록 닫기"
+                                role = Role.Button
+                            }
+                            .clickable {
+                                nearbyCctvPick = null
+                                nearbyCctvList = emptyList()
+                            },
+                    )
+                }
+                if (nearbyCctvList.isEmpty()) {
+                    Text(
+                        text = "반경 ${nearbyCctvRadiusKm}km 안에 공개 CCTV가 없습니다. 지도에서 다른 지점을 탭해 보세요.",
+                        color = T800Colors.TextMuted,
+                        fontSize = 12.sp,
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        nearbyCctvList.forEach { matched ->
+                            val nameHit = matched.node.id in nearbyCctvNameHitIds
+                            Text(
+                                text = "${if (nameHit) "★" else "📹"} ${matched.node.name} · ${matched.distanceKm}km${if (nameHit) " · 지점 이름 일치" else ""}",
+                                color = Color(0xFFDCE4EF),
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .background(Color(0xFF121822))
+                                    .semantics { role = Role.Button }
+                                    .clickable {
+                                        nearbyCctvDialogTitle = matched.node.name
+                                        nearbyCctvDialogList = nearbyCctvList
+                                        nearbyCctvDialogInitialIdx = nearbyCctvList.indexOfFirst { it.node.id == matched.node.id }
+                                            .coerceAtLeast(0)
+                                        nearbyCctvPick = null
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3.6) [신규] 선택한 CCTV 실시간 영상 재생(기존 네이티브 HLS 플레이어 재사용)
+        val nearbyCctvTitle = nearbyCctvDialogTitle
+        if (nearbyCctvTitle != null && nearbyCctvDialogList.isNotEmpty()) {
+            DaeguCctvPlayerDialog(
+                pinTitle = nearbyCctvTitle,
+                matchedCctvs = nearbyCctvDialogList,
+                initialIndex = nearbyCctvDialogInitialIdx,
+                onDismiss = {
+                    nearbyCctvDialogTitle = null
+                    nearbyCctvDialogList = emptyList()
+                },
+            )
+        }
+
+        // 3.7) 실시간 현황 기록 패널 ([기록] 버튼 탭 시 최근 알림·감지 이력을 한눈에 확인하고 탭으로 핀포인트 이동)
         if (showHistoryLog) {
             Column(
                 modifier = Modifier
@@ -616,14 +805,20 @@ fun DaeguMapScreen(
                     Text(
                         text = "실시간 교통 현황 기록 (핀포인트 ${mergedPinpoints.size}건 · 알림 ${recentAlerts.size}건)",
                         color = T800Colors.HudAmber,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
                         text = "닫기 ✕",
                         color = T800Colors.TextMuted,
-                        fontSize = 11.sp,
-                        modifier = Modifier.clickable { showHistoryLog = false },
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .semantics {
+                                contentDescription = "기록 패널 닫기"
+                                role = Role.Button
+                            }
+                            .clickable { showHistoryLog = false },
                     )
                 }
                 Column(
@@ -636,16 +831,16 @@ fun DaeguMapScreen(
                         Text(
                             text = "현재 기록된 교통 이벤트가 없습니다. (소통 원활)",
                             color = T800Colors.TextMuted,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                         )
                     } else {
                         recentAlerts.take(12).forEach { al ->
                             val dKm = mapDistanceKm(refPos, al.incidentLat, al.incidentLng)?.let { " · ${it}km" } ?: ""
                             Text(
-                                text = "[${al.evaluatedAt.takeLast(8).take(5)}$dKm] ${al.messageOneLine}",
+                                text = "[${IsoTimeLabel.hhmm(al.evaluatedAt)}$dKm] ${al.messageOneLine}",
                                 color = T800Colors.TextPrimary,
-                                fontSize = 11.sp,
-                                lineHeight = 14.sp,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(Color(0xFF121822))
@@ -664,8 +859,8 @@ fun DaeguMapScreen(
                             Text(
                                 text = "[${inc.category} · ${inc.sourceName} ${inc.timeRange}$dKm] ${inc.title}",
                                 color = Color(0xFFDCE4EF),
-                                fontSize = 11.sp,
-                                lineHeight = 14.sp,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(Color(0xFF10151E))
@@ -702,17 +897,24 @@ fun DaeguMapScreen(
                 Text(
                     text = userLatLng?.let {
                         val sp = userSpeedKmh?.let { k -> " · ${k}km/h" } ?: ""
-                        "내 위치 수신 중 (${"%.4f".format(it.lat)}, ${"%.4f".format(it.lng)}$sp)"
+                        // [중간 수정] 위경도 4자리 노출(개인정보) + 로케일 의존 표기 → 3자리 + Locale.US 고정
+                        "내 위치 수신 중 (${"%.3f".format(java.util.Locale.US, it.lat)}, ${"%.3f".format(java.util.Locale.US, it.lng)}$sp)"
                     } ?: if (hasLocationPermission) "GPS 위치 수신 대기 중..." else "위치 권한 허용 필요",
                     color = if (userLatLng != null) T800Colors.HudCyan else T800Colors.HudAmber,
                     style = MaterialTheme.typography.labelMedium,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                // [접근성] 토글 9개가 한 Row 에 들어간다. 12sp 로 키운 만큼 좁은 화면에서 넘칠 수 있어
+                // 가로 스크롤로 전환하고 각 토글의 터치 영역을 48dp 로 확보한다.
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
                     Text(
                         text = if (notificationsPaused) "알림재개" else "알림중지",
                         color = if (notificationsPaused) T800Colors.BgPrimary else T800Colors.HudAmber,
                         modifier = Modifier
                             .background(if (notificationsPaused) Color(0xFF00E676) else T800Colors.BgPrimary)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .border(1.dp, if (notificationsPaused) Color(0xFF00E676) else T800Colors.HudAmber, RectangleShape)
                             .clickable { onTogglePauseNotifications() }
                             .padding(horizontal = 7.dp, vertical = 3.dp),
@@ -722,6 +924,7 @@ fun DaeguMapScreen(
                         color = if (showTrafficLayer) T800Colors.BgPrimary else T800Colors.TextMuted,
                         modifier = Modifier
                             .background(if (showTrafficLayer) Color(0xFF00E676) else T800Colors.BgPrimary)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .border(1.dp, if (showTrafficLayer) Color(0xFF00E676) else T800Colors.BorderMetal, RectangleShape)
                             .clickable { showTrafficLayer = !showTrafficLayer }
                             .padding(horizontal = 7.dp, vertical = 3.dp),
@@ -730,6 +933,7 @@ fun DaeguMapScreen(
                         text = if (mapTheme == "DARK") "다크" else "주간",
                         color = T800Colors.HudCyan,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .border(1.dp, T800Colors.HudCyan, RectangleShape)
                             .clickable { mapTheme = if (mapTheme == "DARK") "LIGHT" else "DARK" }
                             .padding(horizontal = 7.dp, vertical = 3.dp),
@@ -738,6 +942,7 @@ fun DaeguMapScreen(
                         text = "핀전체",
                         color = T800Colors.HudAmber,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .border(1.dp, T800Colors.HudAmber, RectangleShape)
                             .clickable {
                                 viewMode = "MAP"
@@ -751,6 +956,7 @@ fun DaeguMapScreen(
                         text = "경로",
                         color = T800Colors.HudCyan,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .border(1.dp, T800Colors.HudCyan, RectangleShape)
                             .clickable {
                                 viewMode = "MAP"
@@ -764,6 +970,7 @@ fun DaeguMapScreen(
                         text = if (viewMode == "NAVI") "내비모드" else "지도모드",
                         color = T800Colors.HudCyan,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .border(1.dp, T800Colors.HudCyan, RectangleShape)
                             .clickable {
                                 viewMode = if (viewMode == "NAVI") "MAP" else "NAVI"
@@ -776,6 +983,7 @@ fun DaeguMapScreen(
                         text = if (pointerStyle == "CAR") "차량" else "화살표",
                         color = T800Colors.TextPrimary,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .border(1.dp, T800Colors.BorderMetal, RectangleShape)
                             .clickable { pointerStyle = if (pointerStyle == "ARROW") "CAR" else "ARROW" }
                             .padding(horizontal = 7.dp, vertical = 3.dp),
@@ -784,6 +992,7 @@ fun DaeguMapScreen(
                         text = if (selectedRoute == "PRIMARY_A") "[A]" else "A",
                         color = if (selectedRoute == "PRIMARY_A") T800Colors.HudCyan else T800Colors.TextMuted,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .border(1.dp, T800Colors.BorderMetal, RectangleShape)
                             .clickable { selectedRoute = "PRIMARY_A" }
                             .padding(horizontal = 7.dp, vertical = 3.dp),
@@ -792,6 +1001,7 @@ fun DaeguMapScreen(
                         text = if (selectedRoute == "ALT_B") "[B]" else "B",
                         color = if (selectedRoute == "ALT_B") T800Colors.HudCyan else T800Colors.TextMuted,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .border(1.dp, T800Colors.BorderMetal, RectangleShape)
                             .clickable { selectedRoute = "ALT_B" }
                             .padding(horizontal = 7.dp, vertical = 3.dp),

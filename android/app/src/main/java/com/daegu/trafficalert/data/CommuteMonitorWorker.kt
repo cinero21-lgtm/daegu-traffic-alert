@@ -76,14 +76,15 @@ class CommuteMonitorWorker(
             }
         }
 
-        StandaloneTrafficEngine.evaluateProfileLive(
+        val snapshot = StandaloneTrafficEngine.evaluateProfileLive(
             context = applicationContext,
             profile = profile,
             itsApiKey = itsKey,
             googleMapsKey = googleKey,
             fireAlertIfNeeded = true,
         )
-        return Result.success()
+        // [중간 수정] 공공데이터 수집 실패(OUTAGE)인데도 성공으로 보고해 WorkManager 재시도가 동작하지 않았다
+        return if (snapshot.apiStatus == "OUTAGE") Result.retry() else Result.success()
     }
 
     private fun isWithinWatchWindow(profile: CommuteProfile): Boolean {

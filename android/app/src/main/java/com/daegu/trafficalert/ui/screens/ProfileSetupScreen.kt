@@ -38,6 +38,21 @@ import java.util.Calendar
 /**
  * 즉시 운행 vs 직관적 예약 출발 설정(원터치 시간 프리셋, +/-10분 스텝퍼, 요일 토글) 화면.
  */
+/** HH:mm 입력만 허용 (잘못된 값이 "00:00" 으로 조용히 해석되는 것을 막는다) */
+private fun sanitizeHmInput(raw: String): String =
+    raw.filter { it.isDigit() || it == ':' }.take(5)
+
+/**
+ * 네트워크 보안 설정(network_security_config.xml) 이 평문 HTTP 를 허용하는 호스트는
+ * 10.0.2.2 / 127.0.0.1 / localhost 뿐이다. 그 외 http:// 주소는 통신이 차단된다.
+ */
+private fun isCleartextBlocked(url: String): Boolean {
+    val trimmed = url.trim()
+    if (!trimmed.startsWith("http://")) return false
+    val host = trimmed.removePrefix("http://").substringBefore('/').substringBefore(':').trim()
+    return host.isNotEmpty() && host !in setOf("10.0.2.2", "127.0.0.1", "localhost")
+}
+
 @Composable
 fun ProfileSetupScreen(
     initial: CommuteProfile?,
@@ -197,7 +212,8 @@ fun ProfileSetupScreen(
                         HudActionButton("-10분", Modifier.weight(0.28f)) { shiftDeparture(-10) }
                         OutlinedTextField(
                             value = departureTime,
-                            onValueChange = { departureTime = it },
+                            // [견고성] 잘못된 값이 조용히 "00:00" 으로 해석되지 않도록 HH:mm 만 허용한다
+                            onValueChange = { departureTime = sanitizeHmInput(it) },
                             label = { Text("출발 시각 (예상 도착 $computedArrival)") },
                             singleLine = true,
                             modifier = Modifier.weight(0.44f),
@@ -330,14 +346,14 @@ fun ProfileSetupScreen(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = notifStartHm,
-                            onValueChange = { notifStartHm = it; notifSavedNote = false },
+                            onValueChange = { notifStartHm = sanitizeHmInput(it); notifSavedNote = false },
                             label = { Text("시작(HH:mm)") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
                         OutlinedTextField(
                             value = notifEndHm,
-                            onValueChange = { notifEndHm = it; notifSavedNote = false },
+                            onValueChange = { notifEndHm = sanitizeHmInput(it); notifSavedNote = false },
                             label = { Text("종료(HH:mm)") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
@@ -468,6 +484,13 @@ fun ProfileSetupScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (isCleartextBlocked(serverUrlInput)) {
+                    Text(
+                        text = "http:// 주소는 앱 보안 설정(평문 전송 차단)으로 통신이 거부됩니다. https:// 또는 10.0.2.2 / localhost 를 사용하세요.",
+                        color = T800Colors.HudAmber,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
                 Button(
                     onClick = {
                         onSaveOutdoorConfig(itsKeyInput, googleKeyInput, serverUrlInput)

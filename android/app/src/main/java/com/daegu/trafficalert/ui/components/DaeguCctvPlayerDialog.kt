@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.net.Uri
+import android.widget.Toast
 import android.view.Surface
 import android.view.TextureView
 import androidx.compose.foundation.background
@@ -11,6 +12,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.positionChanged
 import kotlin.math.abs
@@ -24,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,6 +51,9 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
@@ -71,12 +78,14 @@ import com.daegu.trafficalert.ui.theme.T800Colors
 fun DaeguCctvPlayerDialog(
     pinTitle: String,
     matchedCctvs: List<MatchedCctv>,
+    /** 목록에서 사용자가 직접 고른 카메라부터 재생(기본 0) */
+    initialIndex: Int = 0,
     onDismiss: () -> Unit,
 ) {
     if (matchedCctvs.isEmpty()) return
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var selectedIdx by remember(matchedCctvs) { mutableIntStateOf(0) }
+    var selectedIdx by remember(matchedCctvs) { mutableIntStateOf(initialIndex.coerceIn(0, maxOf(0, matchedCctvs.lastIndex))) }
     var retrySeq by remember { mutableIntStateOf(0) }
     val current = matchedCctvs.getOrElse(selectedIdx) { matchedCctvs.first() }
     var isLoading by remember(current.node.streamUrl, retrySeq) { mutableStateOf(true) }
@@ -165,27 +174,30 @@ fun DaeguCctvPlayerDialog(
                     Text(
                         text = "연결 지점: $pinTitle · ${current.node.provider}${if (current.node.channel > 0) " CH${current.node.channel}" else ""}",
                         color = T800Colors.TextMuted,
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = if (isMaximized) "🗗 기본" else "⛶ 최대",
                         color = T800Colors.BgPrimary,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color(0xFF00E5FF))
+                            .semantics { role = Role.Button }
                             .clickable { isMaximized = !isMaximized }
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                     Text(
                         text = "✕",
                         color = Color.White,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color(0xFF1E293B))
                             .border(1.dp, T800Colors.BorderMetal, RoundedCornerShape(8.dp))
@@ -200,8 +212,11 @@ fun DaeguCctvPlayerDialog(
 
             // 인근 CCTV 2~3대 전환 칩
             if (matchedCctvs.size > 1) {
+                // [접근성] 글자 크기를 12sp 로 올린 만큼 칩이 넘칠 수 있으므로 가로 스크롤로 전환한다
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     matchedCctvs.forEachIndexed { idx, item ->
@@ -209,11 +224,13 @@ fun DaeguCctvPlayerDialog(
                         Text(
                             text = "${item.node.name} (${item.distanceKm}km)",
                             color = if (active) T800Colors.BgPrimary else T800Colors.HudCyan,
-                            fontSize = 10.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
                                 .background(if (active) T800Colors.HudCyan else Color(0xFF0E141D))
                                 .border(1.dp, T800Colors.HudCyan, RectangleShape)
+                                .semantics { role = Role.Button }
                                 .clickable {
                                     releaseStream()
                                     selectedIdx = idx
@@ -381,7 +398,7 @@ fun DaeguCctvPlayerDialog(
                         Text(
                             text = "실시간 HLS 스트림 수신 중...",
                             color = Color.White,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )
                     }
@@ -391,7 +408,7 @@ fun DaeguCctvPlayerDialog(
                 Text(
                     text = statusText,
                     color = if (hasError) Color(0xFFFFD54F) else Color(0xFF00E676),
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -404,7 +421,7 @@ fun DaeguCctvPlayerDialog(
                 Text(
                     text = "확대 ${"%.1f".format(zoomScale)}x · 더블탭 ${if (isMaximized) "기본크기" else "최대크기"}",
                     color = T800Colors.HudCyan,
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -419,13 +436,15 @@ fun DaeguCctvPlayerDialog(
                     Text(
                         text = "1x 원복",
                         color = T800Colors.BgPrimary,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(8.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color(0xF0FFD54F))
+                            .semantics { role = Role.Button }
                             .clickable { applyZoom(1f) }
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                     )
@@ -440,10 +459,12 @@ fun DaeguCctvPlayerDialog(
                 Text(
                     text = "↻ 재시도",
                     color = T800Colors.BgPrimary,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .background(T800Colors.HudCyan)
+                        .semantics { role = Role.Button }
                         .clickable {
                             releaseStream()
                             retrySeq += 1
@@ -453,14 +474,20 @@ fun DaeguCctvPlayerDialog(
                 Text(
                     text = "🌐 공식 뷰어 열기",
                     color = T800Colors.BgPrimary,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .background(Color(0xFFFFD54F))
+                        .semantics { role = Role.Button }
                         .clickable {
-                            runCatching {
+                            // [중간 수정] 열 수 있는 앱이 없으면 아무 반응이 없어 오류로 오인된다
+                            val opened = runCatching {
                                 val target = current.node.viewerUrl.ifBlank { current.node.streamUrl }
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                            }.isSuccess
+                            if (!opened) {
+                                Toast.makeText(context, "공식 뷰어를 열 수 있는 앱이 없습니다.", Toast.LENGTH_SHORT).show()
                             }
                         }
                         .padding(horizontal = 8.dp, vertical = 5.dp),
