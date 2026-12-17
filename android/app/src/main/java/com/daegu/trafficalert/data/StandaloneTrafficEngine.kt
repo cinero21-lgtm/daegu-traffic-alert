@@ -31,11 +31,14 @@ import com.daegu.trafficalert.domain.NearbyRadiusEvaluator
 import com.daegu.trafficalert.domain.NearbyTrafficSignal
 import com.daegu.trafficalert.domain.NotificationPolicyEvaluator
 import com.daegu.trafficalert.domain.PlaceCongestionForecast
+import com.daegu.trafficalert.domain.RawIncidentCandidate
 import com.daegu.trafficalert.domain.RawWfsRoadLink
 import com.daegu.trafficalert.domain.RoadCycleRecord
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.SpeedObservation
+import com.daegu.trafficalert.domain.TrafficDataVerifier
 import com.daegu.trafficalert.domain.TrafficGrade
+import com.daegu.trafficalert.domain.VerificationTier
 import com.daegu.trafficalert.domain.VerifiedCongestedRoad
 import com.daegu.trafficalert.domain.WaypointLatLng
 import java.util.concurrent.ConcurrentHashMap
@@ -1032,6 +1035,22 @@ object StandaloneTrafficEngine {
                 val severity = it.optString("troublegradeInfo", "")
                 val full = title.contains("전면통제") || title.contains("전면 통제") ||
                     title.contains("양방향 통제") || title.contains("전차로 통제")
+                val endEpoch = parseDaeguDateTimeMs(it.optString("enddateFull", ""))
+                val verified = TrafficDataVerifier.verifyIncident(
+                    candidate = RawIncidentCandidate(
+                        title = title,
+                        category = cat,
+                        locationText = loc,
+                        sourceName = "대구교통센터",
+                        lat = lat,
+                        lng = lng,
+                        isFullControlRaw = full,
+                        endEpochMs = endEpoch,
+                    ),
+                    nearbyDirectedLinks = emptyList(),
+                    nowMs = System.currentTimeMillis(),
+                )
+                if (verified.tier == VerificationTier.REJECTED) continue
                 incidents.add(
                     LiveItsIncident(
                         title = title,
@@ -1039,10 +1058,10 @@ object StandaloneTrafficEngine {
                         locationText = loc,
                         lat = lat,
                         lng = lng,
-                        isFullControl = full,
+                        isFullControl = verified.isTrueFullControl,
                         sourceName = "대구교통센터",
                         timeRange = range,
-                        severity = severity,
+                        severity = if (verified.tier == VerificationTier.VERIFIED_ALERT) "검증 ${verified.confidencePct}%" else "참고",
                     )
                 )
             }
@@ -1060,8 +1079,26 @@ object StandaloneTrafficEngine {
                 val addr = it.optString("address", "").ifBlank { facNm.ifBlank { "대구 구간" } }
                 val lng = it.optDouble("coordX", Double.NaN).takeIf { !it.isNaN() }
                 val lat = it.optDouble("coordY", Double.NaN).takeIf { !it.isNaN() }
-                val uptHm = it.optString("uptDate", "").takeLast(8).take(5)
+                val uptRaw = it.optString("uptDate", "")
+                val uptHm = uptRaw.takeLast(8).take(5)
+                val uptEpoch = parseDaeguDateTimeMs(uptRaw)
                 val full = evNm.contains("통제") || evNm.contains("사고")
+                val verified = TrafficDataVerifier.verifyIncident(
+                    candidate = RawIncidentCandidate(
+                        title = "[$evNm] $addr",
+                        category = evNm,
+                        locationText = addr,
+                        sourceName = "대구레이더",
+                        lat = lat,
+                        lng = lng,
+                        isFullControlRaw = full,
+                        updatedEpochMs = uptEpoch,
+                    ),
+                    nearbyDirectedLinks = emptyList(),
+                    nowMs = System.currentTimeMillis(),
+                )
+                // 보행자침입·자전거길·10분 초과 만료 레이더 이벤트 원천 폐기
+                if (verified.tier == VerificationTier.REJECTED) continue
                 incidents.add(
                     LiveItsIncident(
                         title = "[$evNm] $addr${if (facNm.isNotBlank()) " ($facNm)" else ""}",
@@ -1069,10 +1106,10 @@ object StandaloneTrafficEngine {
                         locationText = addr,
                         lat = lat,
                         lng = lng,
-                        isFullControl = full,
+                        isFullControl = false,
                         sourceName = "대구레이더",
                         timeRange = uptHm,
-                        severity = "실시간",
+                        severity = "참고",
                     )
                 )
             }
@@ -1109,6 +1146,7 @@ object StandaloneTrafficEngine {
                 val roadRank = props.optString("road_rank", "").trim()
                 val lanes = props.optInt("lanes", 0)
                 val maxSpd = props.optDouble("max_spd", 0.0)
+                val lengthM = props.optDouble("shape_stle", 0.0)
                 val coords = f.optJSONObject("geometry")
                     ?.optJSONArray("coordinates")
                     ?.optJSONArray(0)
@@ -1126,6 +1164,7 @@ object StandaloneTrafficEngine {
                         speedKmh = spd,
                         lat = lat,
                         lng = lng,
+                        lengthM = lengthM,
                     )
                 )
             }
@@ -1849,6 +1888,14 @@ object StandaloneTrafficEngine {
             min(haversineKm(pLat, pLng, aLat, aLng), haversineKm(pLat, pLng, bLat, bLng)),
             haversineKm(pLat, pLng, midLat, midLng),
         ) <= thresholdKm
+    }
+
+    private fun parseDaeguDateTimeMs(raw: String): Long? {
+        val clean = raw.trim()
+        if (clean.length < 16) return null
+        return runCatching {
+            SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA).parse(clean)?.time
+        }.getOrNull()
     }
 
     private fun currentHm(): String =

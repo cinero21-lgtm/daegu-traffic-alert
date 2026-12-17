@@ -12,6 +12,7 @@ data class RawWfsRoadLink(
     val speedKmh: Double,
     val lat: Double,
     val lng: Double,
+    val lengthM: Double = 0.0,
 )
 
 /**
@@ -73,15 +74,17 @@ object CongestionTruthFilter {
     }
 
     /**
-     * 1단계: 도로 규격 필터 (이면도로·1차로·제한속도 50 미만 제외).
+     * 1단계: Zero-Trust 도로 규격·초단거리 필터 (80m 미만 정지선 링크 · ~길 골목 · 이면도로 · 1차로 제외).
      */
     fun passesRoadSpec(link: RawWfsRoadLink): Boolean {
-        if (link.roadName.isBlank() || link.speedKmh <= 0.0) return false
-        val rank = link.roadRank.trim()
-        if (rank == "107" || rank == "108") return false
-        if (link.lanes == 1) return false
-        if (link.maxSpeedKmh > 0.0 && link.maxSpeedKmh < 50.0) return false
-        return true
+        if (link.speedKmh <= 0.0) return false
+        return TrafficDataVerifier.isReliableRoadLink(
+            roadName = link.roadName,
+            roadRank = link.roadRank,
+            lanes = link.lanes,
+            maxSpeedKmh = link.maxSpeedKmh,
+            lengthM = link.lengthM,
+        )
     }
 
     fun medianOf(values: List<Double>): Double {
@@ -127,8 +130,9 @@ object CongestionTruthFilter {
                 incRoad.isNotBlank() && (roadName.contains(incRoad) || incRoad.contains(roadName))
             }
 
-            // 2단계: 동일 도로 최소 2개 이상 링크 합의 (공식 사고/통제가 있는 도로만 1링크 허용)
-            if (congestedLinks.size < 2 && !(hasOfficialIncident && congestedLinks.isNotEmpty())) {
+            // 2단계: 동일 도로 최소 2개 이상 링크 + 총 연속 정체 길이 >= 250m 합의 (공식 사고/통제만 1링크 허용)
+            val hasLengthQuorum = TrafficDataVerifier.hasSufficientCongestedLength(congestedLinks.map { it.lengthM })
+            if (!hasLengthQuorum && !(hasOfficialIncident && congestedLinks.isNotEmpty())) {
                 continue
             }
 

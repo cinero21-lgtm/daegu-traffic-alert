@@ -38,10 +38,13 @@ import com.daegu.trafficalert.domain.FrequentRouteTracker
 import com.daegu.trafficalert.domain.IntuitiveVoiceScriptBuilder
 import com.daegu.trafficalert.domain.LiveRoadControlEngine
 import com.daegu.trafficalert.domain.ProactiveDetourAdvisor
+import com.daegu.trafficalert.domain.RawIncidentCandidate
 import com.daegu.trafficalert.domain.RoutePredictor
 import com.daegu.trafficalert.domain.RouteTarget
+import com.daegu.trafficalert.domain.TrafficDataVerifier
 import com.daegu.trafficalert.domain.TrafficGrade
 import com.daegu.trafficalert.domain.TrajectoryPoint
+import com.daegu.trafficalert.domain.VerificationTier
 import com.daegu.trafficalert.domain.VoiceSignalTone
 import com.daegu.trafficalert.fcm.TrafficNotifier
 import com.google.android.gms.location.FusedLocationProviderClient
@@ -461,12 +464,24 @@ class TrafficMonitorService : Service() {
 
         val effectiveBearing = prediction.smoothedBearingDeg ?: bearingDeg
 
-        // V2 핵심: 내 실시간 위치 + 방향 그래프(f_node->t_node) 단일 관제 평가 (대구 전역 어느 도로든 동작)
+        // V2 Zero-Trust 교차검증: 모든 돌발·레이더 이벤트를 주변 WFS 실측 속도와 대조해 VERIFIED_ALERT(75%+)만 통과시킨다.
         val liveIncidents = latestLivePins.mapNotNull { pin ->
             val la = pin.lat ?: return@mapNotNull null
             val ln = pin.lng ?: return@mapNotNull null
-            val official = pin.isFullControl || pin.category.contains("사고") || pin.category.contains("통제") || pin.sourceName.contains("교통센터")
-            if (!official) return@mapNotNull null
+            val verified = TrafficDataVerifier.verifyIncident(
+                candidate = RawIncidentCandidate(
+                    title = pin.title,
+                    category = pin.category,
+                    locationText = pin.locationText,
+                    sourceName = pin.sourceName,
+                    lat = la,
+                    lng = ln,
+                    isFullControlRaw = pin.isFullControl,
+                ),
+                nearbyDirectedLinks = latestDirectedLinks,
+                nowMs = nowMs,
+            )
+            if (verified.tier != VerificationTier.VERIFIED_ALERT) return@mapNotNull null
             ForwardIncidentSignal(pin.title, pin.locationText, la, ln, isOfficialOrRadar = true)
         }
         val liveSnap = LiveRoadControlEngine.evaluate(

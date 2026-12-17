@@ -315,9 +315,18 @@ object LiveRoadControlEngine {
             )
         }
 
-        // Rule 2: 전방 실제 정체 진입 (동일 방향 전방 0.4~2.6km 내 2개 이상 링크 실제 정체)
-        val nearCongested = congestedForward.filter { it.distanceAheadKm in 0.4..2.6 }
-        if (nearCongested.size >= MIN_CONGESTED_LINKS) {
+        // Rule 2: 전방 실제 정체 진입 (신뢰 가능한 >=80m 링크 2개 이상 & 총 정체 길이 >=250m)
+        val nearCongested = congestedForward.filter { sample ->
+            sample.distanceAheadKm in 0.4..2.6 &&
+                TrafficDataVerifier.isReliableRoadLink(
+                    roadName = sample.link.roadName,
+                    roadRank = sample.link.roadRank,
+                    lanes = sample.link.lanes,
+                    maxSpeedKmh = sample.link.maxSpeedKmh,
+                    lengthM = sample.link.lengthM,
+                )
+        }
+        if (TrafficDataVerifier.hasSufficientCongestedLength(nearCongested.map { it.link.lengthM })) {
             val firstJamDist = nearCongested.first().distanceAheadKm
             val jamMedianSpd = CongestionTruthFilter.medianOf(nearCongested.map { it.link.speedKmh })
             val adj = ProactiveDetourAdvisor.evaluateVerifiedComparison(

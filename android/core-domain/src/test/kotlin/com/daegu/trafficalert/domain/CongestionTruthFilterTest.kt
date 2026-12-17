@@ -34,8 +34,8 @@ class CongestionTruthFilterTest {
     @Test
     fun confirmsMultiLinkRoadOnlyAfterTwoDistinctCycles() {
         val raw = listOf(
-            RawWfsRoadLink("s1", "신천대로", roadRank = "102", lanes = 3, maxSpeedKmh = 80.0, speedKmh = 24.0, lat = 35.880, lng = 128.600),
-            RawWfsRoadLink("s2", "신천대로", roadRank = "102", lanes = 3, maxSpeedKmh = 80.0, speedKmh = 28.0, lat = 35.885, lng = 128.598),
+            RawWfsRoadLink("s1", "신천대로", roadRank = "102", lanes = 3, maxSpeedKmh = 80.0, speedKmh = 24.0, lat = 35.880, lng = 128.600, lengthM = 180.0),
+            RawWfsRoadLink("s2", "신천대로", roadRank = "102", lanes = 3, maxSpeedKmh = 80.0, speedKmh = 28.0, lat = 35.885, lng = 128.598, lengthM = 180.0),
         )
         // 1주기: 보류 (아직 1회만 관측됨)
         val c1 = CongestionTruthFilter.filter(raw, emptyMap(), t0)
