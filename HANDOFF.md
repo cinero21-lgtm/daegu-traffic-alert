@@ -1,7 +1,7 @@
 # HANDOFF — Daegu Traffic Alert (T-800 HUD)
 
 - **갱신 시각:** 2026-12-17
-- **기준 빌드:** Android **`B46`** (`DTA-b46.apk`, GitHub Release `b46`)
+- **기준 빌드:** Android **`B47`** (`DTA-b47.apk`, GitHub Release `b47`)
 - **저장소:** https://github.com/cinero21-lgtm/daegu-traffic-alert (private, default branch: `main`)
 
 ---
@@ -32,7 +32,8 @@
 | `B43` | **갤럭시 폴드(펼침/접힘) 화면 배율 맞춤형 초대형 풀-블리드 지도 UI**: `LocalConfiguration` 기반 동적 지도 높이(폴드 펼침 `78%`·최소 `560dp` / 접힘 `72%`·최소 `520dp`) 및 좌우 `4dp` 풀-블리드 확장, 고해상도 폴드 화면 시인성을 위해 타일 렌더링 배율(`BASE_TILE_PX 384→480`)·초기 줌(`12.5→13.2`)·핀포인트 라벨(`26→31px`)·지명 텍스트(`24→28px`) 일괄 확대 | `DashboardScreen.kt`, `LeafletTrafficMapView.kt` |
 | `B44` | **지도·CCTV 두 손가락 핀치 줌 스크롤 가로채기 원천 수정 + ITS 실시간 연결 상태/수집 건수 텔레메트리 표시**: ① 대시보드 지도 터치 시 부모 `verticalScroll`을 즉시 잠그고(`onMapTouchingChange`), `LeafletTrafficMapView`와 `DaeguCctvPlayerDialog` 모두 두 손가락 거리 비율(`currDist/prevDist`)을 직접 계산해 100% 핀치 확대·축소 보장(CCTV `TextureView` 위 투명 터치 캡처 레이어 추가), ② ITS API 키 저장 즉시 `fetchDaeguCctvCatalog(forceRefresh=true)` + 핀포인트 재수집 실행 및 대시보드 지도 하단에 `📡 ITS 활성 · 고속/국도 CCTV +N대 · 소통 N건 · 돌발 N건` 실시간 상태 배지 표시 | `LeafletTrafficMapView.kt`, `DaeguCctvPlayerDialog.kt`, `DashboardScreen.kt`, `StandaloneTrafficEngine.kt`, `MainActivity.kt` |
 | `B45` | **지도 화면 최대한도(화면 높이 `90%` · 최소 `640dp` · 좌우 여백 `0dp`) 풀-블리드 확장**: 대시보드 좌우 패딩과 별도 지도 헤더 바를 제거해 지도 영역이 폰 화면 좌우 끝까지 100% 꽉 차도록 극대화하고, `[내위치]/[핀전체]/[🖼첨부]/[주간·다크]/[전체화면]` 버튼은 지도 우측 상단 내부에 반투명 플로팅 배치 | `DashboardScreen.kt` |
-| **`B46`** | **지도 스크롤 중심 실시간 정체·CCTV 라이브 패널 + `+/-` 버튼 전면 제거 + 라운드 글래스 UI 개편**: ① 지도를 어느 지역으로 스크롤하든 화면 중심 조준점(`+`) 기준 반경 2km의 정체 현황과 가장 가까운 공개 CCTV를 좌측 하단 라이브 카드에 즉시 갱신하고 1탭으로 실시간 재생(지도 위 파란 CCTV 점 직접 탭 재생도 지원), ② 지도·CCTV 뷰어 양쪽에서 중복 `＋/－` 버튼 및 중복 상단 `내위치` 버튼·기술 디버그 배지(`Z13.2`) 삭제, ③ 모든 플로팅 컨트롤·팝업·CCTV 다이얼로그를 세련된 라운드 글래스(`RoundedCornerShape`) 스타일로 통일 | `LeafletTrafficMapView.kt`, `DaeguCctvPlayerDialog.kt`, `DashboardScreen.kt`, `DaeguMapScreen.kt`, `StandaloneTrafficEngine.kt`, `MainActivity.kt` |
+| `B46` | **지도 스크롤 중심 실시간 정체·CCTV 라이브 패널 + `+/-` 버튼 전면 제거 + 라운드 글래스 UI 개편**: ① 지도를 어느 지역으로 스크롤하든 화면 중심 조준점(`+`) 기준 반경 2km의 정체 현황과 가장 가까운 공개 CCTV를 좌측 하단 라이브 카드에 즉시 갱신하고 1탭으로 실시간 재생(지도 위 파란 CCTV 점 직접 탭 재생도 지원), ② 지도·CCTV 뷰어 양쪽에서 중복 `＋/－` 버튼 및 중복 상단 `내위치` 버튼·기술 디버그 배지(`Z13.2`) 삭제, ③ 모든 플로팅 컨트롤·팝업·CCTV 다이얼로그를 세련된 라운드 글래스(`RoundedCornerShape`) 스타일로 통일 | `LeafletTrafficMapView.kt`, `DaeguCctvPlayerDialog.kt`, `DashboardScreen.kt`, `DaeguMapScreen.kt`, `StandaloneTrafficEngine.kt`, `MainActivity.kt` |
+| **`B47`** | **CCTV 팝업 더블 탭 & 원탭 최대 크기(`fillMaxSize`) 전환**: CCTV 영상 위를 빠르게 **더블 탭(`320ms` 이내)**하거나 헤더의 **`[⛶ 최대]`/`[🗗 기본]`** 버튼을 누르면 기본 팝업 창 크기(`265dp`)와 화면 전체 최대 크기(`fillMaxSize`)를 즉시 왕복 전환(두 손가락 핀치 줌·드래그와 무충돌 공존) | `DaeguCctvPlayerDialog.kt` |
 
 ---
 

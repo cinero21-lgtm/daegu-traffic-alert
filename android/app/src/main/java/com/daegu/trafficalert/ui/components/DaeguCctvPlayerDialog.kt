@@ -19,11 +19,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -86,6 +88,8 @@ fun DaeguCctvPlayerDialog(
     var panX by remember(current.node.streamUrl) { mutableFloatStateOf(0f) }
     var panY by remember(current.node.streamUrl) { mutableFloatStateOf(0f) }
     var videoBoxSize by remember { mutableStateOf(IntSize(800, 520)) }
+    var isMaximized by remember { mutableStateOf(false) }
+    var lastTapMs by remember { mutableLongStateOf(0L) }
 
     var activePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var activeSurface by remember { mutableStateOf<Surface?>(null) }
@@ -136,17 +140,15 @@ fun DaeguCctvPlayerDialog(
         },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        val dlgShape = RoundedCornerShape(16.dp)
-        val btnShape = RoundedCornerShape(8.dp)
+        val dlgShape = if (isMaximized) RectangleShape else RoundedCornerShape(16.dp)
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp)
+                .then(if (isMaximized) Modifier.fillMaxSize() else Modifier.fillMaxWidth().padding(horizontal = 12.dp))
                 .clip(dlgShape)
                 .background(Color(0xFA090D16))
-                .border(1.5.dp, Color(0xAA00E5FF), dlgShape)
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .border(if (isMaximized) 0.dp else 1.5.dp, Color(0xAA00E5FF), dlgShape)
+                .padding(if (isMaximized) 8.dp else 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -166,20 +168,34 @@ fun DaeguCctvPlayerDialog(
                         fontSize = 10.sp,
                     )
                 }
-                Text(
-                    text = "✕ 닫기",
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .background(Color(0xFF1E293B))
-                        .border(1.dp, T800Colors.BorderMetal, RectangleShape)
-                        .clickable {
-                            releaseStream()
-                            onDismiss()
-                        }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (isMaximized) "🗗 기본" else "⛶ 최대",
+                        color = T800Colors.BgPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF00E5FF))
+                            .clickable { isMaximized = !isMaximized }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = "✕",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF1E293B))
+                            .border(1.dp, T800Colors.BorderMetal, RoundedCornerShape(8.dp))
+                            .clickable {
+                                releaseStream()
+                                onDismiss()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
             }
 
             // 인근 CCTV 2~3대 전환 칩
@@ -209,11 +225,11 @@ fun DaeguCctvPlayerDialog(
                 }
             }
 
-            // 두 손가락 핀치 줌(1.0x~5.0x) + 팬 지원 네이티브 TextureView HLS 영상 영역
+            // 두 손가락 핀치 줌(1.0x~5.0x) + 팬 + 더블탭 최대/기본 전환 지원 네이티브 TextureView HLS 영상 영역
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(265.dp)
+                    .then(if (isMaximized) Modifier.weight(1f) else Modifier.height(265.dp))
                     .background(Color.Black)
                     .border(1.dp, T800Colors.BorderMetal, RectangleShape)
                     .clipToBounds()
@@ -283,7 +299,7 @@ fun DaeguCctvPlayerDialog(
                     )
                 }
 
-                // TextureView 위에 투명 터치 캡처 레이어를 배치해 두 손가락 확대·축소와 드래그를 100% 수신
+                // TextureView 위에 투명 터치 캡처 레이어를 배치해 두 손가락 확대·축소, 드래그, 더블탭 전체화면을 100% 수신
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -293,9 +309,12 @@ fun DaeguCctvPlayerDialog(
                                 var prevDist = 0f
                                 var prevMid: Offset? = null
                                 var prevSingle = down.position
+                                var maxPointers = 1
+                                var totalMovePx = 0f
                                 do {
                                     val ev = awaitPointerEvent()
                                     val active = ev.changes.filter { it.pressed }
+                                    if (active.size > maxPointers) maxPointers = active.size
                                     if (active.size >= 2) {
                                         val p0 = active[0].position
                                         val p1 = active[1].position
@@ -306,6 +325,7 @@ fun DaeguCctvPlayerDialog(
                                             val dx = mid.x - prevMid.x
                                             val dy = mid.y - prevMid.y
                                             if (abs(ratio - 1f) > 0.002f || hypot(dx.toDouble(), dy.toDouble()) > 0.5) {
+                                                totalMovePx += 50f
                                                 applyZoom(zoomScale * ratio, dx, dy)
                                             }
                                         }
@@ -318,17 +338,32 @@ fun DaeguCctvPlayerDialog(
                                             prevDist = 0f
                                             prevMid = null
                                             prevSingle = cur
-                                        } else if (zoomScale > 1.02f) {
+                                        } else {
                                             val dx = cur.x - prevSingle.x
                                             val dy = cur.y - prevSingle.y
-                                            if (hypot(dx.toDouble(), dy.toDouble()) > 1.0) {
-                                                applyZoom(zoomScale, dx, dy)
+                                            val step = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                                            if (step > 1.0f) {
+                                                totalMovePx += step
+                                                if (zoomScale > 1.02f) {
+                                                    applyZoom(zoomScale, dx, dy)
+                                                }
                                                 prevSingle = cur
                                             }
                                         }
                                         ev.changes.forEach { if (it.positionChanged()) it.consume() }
                                     }
                                 } while (ev.changes.any { it.pressed })
+
+                                // 단일 손가락 더블 탭(320ms 이내) → 최대 크기 ⇄ 기본 팝업 크기 즉시 전환
+                                if (maxPointers == 1 && totalMovePx < 22f) {
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastTapMs <= 320L) {
+                                        isMaximized = !isMaximized
+                                        lastTapMs = 0L
+                                    } else {
+                                        lastTapMs = now
+                                    }
+                                }
                             }
                         },
                 )
@@ -365,9 +400,9 @@ fun DaeguCctvPlayerDialog(
                         .padding(horizontal = 6.dp, vertical = 3.dp),
                 )
 
-                // 좌측 하단 핀치 줌 배율 안내 (두 손가락 확대·축소 지원으로 +/- 버튼 제거)
+                // 좌측 하단 핀치 줌 & 더블탭 최대화 안내
                 Text(
-                    text = "확대 ${"%.1f".format(zoomScale)}x · 두 손가락 확대/축소",
+                    text = "확대 ${"%.1f".format(zoomScale)}x · 더블탭 ${if (isMaximized) "기본크기" else "최대크기"}",
                     color = T800Colors.HudCyan,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
