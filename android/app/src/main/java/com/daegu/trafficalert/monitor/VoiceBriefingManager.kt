@@ -259,6 +259,10 @@ class VoiceBriefingManager(
             if (lastForKey != null && (nowMs - lastForKey) < cooldownMs) {
                 return false
             }
+            // 동일 문구 반복 송출 절대 차단 (10분 이내 같은 문장 재발화 금지)
+            if (message == lastBriefingText && (nowMs - lastAutoSpokenAtMs) < cooldownMs) {
+                return false
+            }
             cooldownMap[dedupKey] = nowMs
             lastAutoSpokenAtMs = nowMs
         }

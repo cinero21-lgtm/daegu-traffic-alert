@@ -8,32 +8,44 @@ import org.junit.Test
 
 class ProactiveDetourAdvisorTest {
     @Test
-    fun recommendsSincheonDongRoWhenSincheonDaeroSlowsDown() {
-        val advice = ProactiveDetourAdvisor.evaluateDetour(
+    fun reportsFactualAdjacentSpeedOnlyWhenActuallyMeasured() {
+        val res = ProactiveDetourAdvisor.evaluateVerifiedComparison(
             primaryRoadName = "신천대로",
             primaryLevel = CongestionLevel.SEVERE,
             primarySpeedKmh = 14.0,
-            liveSpeedByRoad = mapOf("신천대로" to 14.0, "신천동로" to 46.0),
-            distanceKm = 2.0,
-            currentSpeedKmh = 45.0,
-            isEarlyTrendWarning = true,
+            liveSpeedByRoad = mapOf("신천대로" to 14.0, "신천동로" to 44.0),
         )
-        assertEquals("신천동로", advice.recommendedDetourRoad)
-        assertFalse(advice.bothCongested)
-        assertTrue(advice.estimatedSaveMin >= 3)
-        assertTrue(advice.spokenNarration.contains("신천동로"))
+        assertEquals("신천동로", res.verifiedFasterRoad)
+        assertEquals(44, res.verifiedAdjacentSpeedKmh)
+        assertTrue(res.factualNote.contains("실측 시속 44킬로"))
+        // 허위 '분 절약' / '나들목에서 빠지세요' 멘트가 없어야 함
+        assertFalse(res.factualNote.contains("절약"))
+        assertFalse(res.factualNote.contains("아끼"))
+        assertFalse(res.factualNote.contains("나들목"))
     }
 
     @Test
-    fun advisesStayingOnMainlineWhenBothPrimaryAndDetourAreCongested() {
-        val advice = ProactiveDetourAdvisor.evaluateDetour(
+    fun neverInventsDetourWhenAdjacentRoadHasNoLiveMeasurement() {
+        val res = ProactiveDetourAdvisor.evaluateVerifiedComparison(
+            primaryRoadName = "신천대로",
+            primaryLevel = CongestionLevel.SEVERE,
+            primarySpeedKmh = 14.0,
+            liveSpeedByRoad = mapOf("신천대로" to 14.0), // 신천동로 실측값 없음
+        )
+        assertNull(res.verifiedFasterRoad)
+        assertEquals("", res.factualNote)
+    }
+
+    @Test
+    fun reportsBothCongestedWhenAdjacentRoadIsAlsoSlow() {
+        val res = ProactiveDetourAdvisor.evaluateVerifiedComparison(
             primaryRoadName = "신천대로",
             primaryLevel = CongestionLevel.SEVERE,
             primarySpeedKmh = 15.0,
             liveSpeedByRoad = mapOf("신천대로" to 15.0, "신천동로" to 16.0),
         )
-        assertNull(advice.recommendedDetourRoad)
-        assertTrue(advice.bothCongested)
-        assertTrue(advice.spokenNarration.contains("무리하게 우회하지 마시고"))
+        assertNull(res.verifiedFasterRoad)
+        assertTrue(res.bothCongested)
+        assertTrue(res.factualNote.contains("함께 밀리고 있습니다"))
     }
 }

@@ -315,27 +315,20 @@ object LiveRoadControlEngine {
             )
         }
 
-        // Rule 2: 전방 실제 정체 진입 (동일 방향 전방 0.5~2.5km 내 2개 이상 링크 실제 정체)
+        // Rule 2: 전방 실제 정체 진입 (동일 방향 전방 0.4~2.6km 내 2개 이상 링크 실제 정체)
         val nearCongested = congestedForward.filter { it.distanceAheadKm in 0.4..2.6 }
         if (nearCongested.size >= MIN_CONGESTED_LINKS) {
             val firstJamDist = nearCongested.first().distanceAheadKm
-            val eta = IntuitiveVoiceScriptBuilder.distanceToEtaMin(firstJamDist, refSpd)
             val jamMedianSpd = CongestionTruthFilter.medianOf(nearCongested.map { it.link.speedKmh })
-            val detour = ProactiveDetourAdvisor.evaluateDetour(
+            val adj = ProactiveDetourAdvisor.evaluateVerifiedComparison(
                 primaryRoadName = roadName,
                 primaryLevel = worstLevel,
                 primarySpeedKmh = jamMedianSpd,
                 liveSpeedByRoad = liveSpeedByRoad,
-                distanceKm = firstJamDist,
-                currentSpeedKmh = refSpd,
-                isEarlyTrendWarning = false,
             )
-            val detourTail = if (detour.recommendedDetourRoad != null) {
-                " ${detour.recommendedDetourRoad} 우회를 권장합니다."
-            } else {
-                " 미리 감속하세요."
-            }
-            val spoken = "정체 구간. 전방 ${eta}분 거리 $roadName 시속 ${jamMedianSpd.roundToInt()}킬로로 막혀 있습니다.$detourTail"
+            val adjTail = if (adj.factualNote.isNotBlank()) " ${adj.factualNote}" else ""
+            val distText = String.format("%.1f", firstJamDist)
+            val spoken = "정체 구간. 전방 ${distText}킬로미터 $roadName ${nearCongested.size}개 구간이 시속 ${jamMedianSpd.roundToInt()}킬로로 막혀 있습니다.$adjTail"
             val tone = if (worstLevel.rank >= CongestionLevel.SEVERE.rank) VoiceSignalTone.RED_DANGER else VoiceSignalTone.AMBER_CAUTION
             return LiveControlSnapshot(
                 currentRoadName = roadName,
@@ -350,7 +343,7 @@ object LiveRoadControlEngine {
                 speedDropPct = dropPct,
                 activeRule = ControlRuleId.RULE_2_ACTIVE_CONGESTION,
                 tone = tone,
-                headline = "[정체 진입] $roadName 전방 ${"%.1f".format(firstJamDist)}km (${jamMedianSpd.roundToInt()}km/h)",
+                headline = "[정체 진입] $roadName 전방 ${distText}km (${jamMedianSpd.roundToInt()}km/h)",
                 spokenNarration = spoken,
                 decisionReason = "Rule 2: 전방 ${nearCongested.size}개 링크 동시 ${worstLevel.labelKo}",
                 dedupKey = "r2_jam_$roadName",
