@@ -112,9 +112,8 @@ fun DashboardScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(T800Colors.BgPrimary)
-            .verticalScroll(rememberScrollState(), enabled = !isMapInteracting)
-            .padding(horizontal = 4.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .verticalScroll(rememberScrollState(), enabled = !isMapInteracting),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         var showPauseMenu by remember { mutableStateOf(false) }
         val isNotifPaused = !notificationPolicy.enabled || notificationPolicy.isPaused()
@@ -155,7 +154,9 @@ fun DashboardScreen(
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -248,99 +249,19 @@ fun DashboardScreen(
             }
         }
         val config = LocalConfiguration.current
-        val isFoldUnfolded = config.screenWidthDp >= 580
-        val adaptiveMapHeight = if (isFoldUnfolded) {
-            (config.screenHeightDp * 0.78f).dp.coerceAtLeast(560.dp)
-        } else {
-            (config.screenHeightDp * 0.72f).dp.coerceAtLeast(520.dp)
-        }
+        val adaptiveMapHeight = (config.screenHeightDp * 0.90f).dp.coerceAtLeast(640.dp)
 
-        // 대시보드 초대형 풀-블리드 실시간 교통 핀포인트 지도 (폴드 펼침/접힘 화면 비율 자동 대응)
+        // 대시보드 최대한도 100% 풀-블리드 실시간 교통 핀포인트 지도 (화면 높이 90% · 좌우 여백 0dp)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(T800Colors.BgPanel)
-                .border(1.5.dp, if (dashPinpoints.isNotEmpty()) T800Colors.HudAmber else T800Colors.HudCyan, RectangleShape)
-                .padding(horizontal = 4.dp, vertical = 5.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+                .background(T800Colors.BgPanel),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "실시간 지도 · 핀 ${dashPinpoints.size}",
-                    color = T800Colors.HudCyan,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "내위치",
-                        color = T800Colors.BgPrimary,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .background(Color(0xFF00E676))
-                            .clickable {
-                                dashFocused = null
-                                dashMyLocSeq += 1
-                            }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                    )
-                    Text(
-                        text = "핀전체",
-                        color = T800Colors.HudAmber,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .border(1.dp, T800Colors.HudAmber, RectangleShape)
-                            .clickable {
-                                dashFocused = null
-                                dashFitPinsSeq += 1
-                            }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                    )
-                    Text(
-                        text = if (customAlertImagePath != null) "🖼변경" else "🖼첨부",
-                        color = Color(0xFFFFD54F),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .border(1.dp, Color(0xFFFFD54F), RectangleShape)
-                            .clickable { onAttachAlertImage() }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                    )
-                    Text(
-                        text = if (dashTheme == "LIGHT") "주간" else "다크",
-                        color = T800Colors.HudCyan,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier
-                            .border(1.dp, T800Colors.HudCyan, RectangleShape)
-                            .clickable { dashTheme = if (dashTheme == "LIGHT") "DARK" else "LIGHT" }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                    )
-                    Text(
-                        text = "전체화면",
-                        color = T800Colors.BgPrimary,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .background(T800Colors.HudCyan)
-                            .clickable { onOpenMap() }
-                            .padding(horizontal = 7.dp, vertical = 4.dp),
-                    )
-                }
-            }
-
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(adaptiveMapHeight)
-                    .border(1.dp, T800Colors.BorderMetal, RectangleShape),
+                    .height(adaptiveMapHeight),
             ) {
                 LeafletTrafficMapView(
                     modifier = Modifier.fillMaxSize(),
@@ -364,6 +285,73 @@ fun DashboardScreen(
                     onPinCurrentLocation = onPinCurrentLocation,
                     onMapTouchingChange = { isMapInteracting = it },
                 )
+
+                // 우측 상단 플로팅 미니 툴바 (지도 위 공간을 뺏지 않고 지도 내부에 겹쳐 표시)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "내위치",
+                        color = T800Colors.BgPrimary,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(Color(0xE600E676))
+                            .clickable {
+                                dashFocused = null
+                                dashMyLocSeq += 1
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = "핀전체",
+                        color = T800Colors.HudAmber,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(Color(0xD9090D14))
+                            .border(1.dp, T800Colors.HudAmber, RectangleShape)
+                            .clickable {
+                                dashFocused = null
+                                dashFitPinsSeq += 1
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = if (customAlertImagePath != null) "🖼변경" else "🖼첨부",
+                        color = Color(0xFFFFD54F),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(Color(0xD9090D14))
+                            .border(1.dp, Color(0xFFFFD54F), RectangleShape)
+                            .clickable { onAttachAlertImage() }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = if (dashTheme == "LIGHT") "주간" else "다크",
+                        color = T800Colors.HudCyan,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier
+                            .background(Color(0xD9090D14))
+                            .border(1.dp, T800Colors.HudCyan, RectangleShape)
+                            .clickable { dashTheme = if (dashTheme == "LIGHT") "DARK" else "LIGHT" }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = "전체화면",
+                        color = T800Colors.BgPrimary,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(Color(0xE600E5FF))
+                            .clickable { onOpenMap() }
+                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                    )
+                }
             }
 
             // 실시간 ATMS + ITS 연결 상태 및 추가 수집 건수 1줄 표시
@@ -376,14 +364,14 @@ fun DashboardScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
+                    .padding(horizontal = 6.dp),
             )
 
             // 5단계 정체등급 초간결 1줄 범례 (글자 안내 최소화)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
+                    .padding(horizontal = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {

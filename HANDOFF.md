@@ -1,7 +1,7 @@
 # HANDOFF — Daegu Traffic Alert (T-800 HUD)
 
 - **갱신 시각:** 2026-12-17
-- **기준 빌드:** Android **`B44`** (`DTA-b44.apk`, GitHub Release `b44`)
+- **기준 빌드:** Android **`B45`** (`DTA-b45.apk`, GitHub Release `b45`)
 - **저장소:** https://github.com/cinero21-lgtm/daegu-traffic-alert (private, default branch: `main`)
 
 ---
@@ -30,7 +30,8 @@
 | `B41` | **실시간 CCTV 프로덕션 완성판 (대구 ATMS + ITS `cctvInfo` 듀얼 연동 · Single-flight 캐시 · 라이프사이클 리소스 해제 · 흰색 핀 그림자)**: ITS API 키 입력 시 `openapi.its.go.kr:9443/cctvInfo` 고속도로·국도 HLS CCTV 자동 병합(80m 중복 제거), Single-flight 잠금+30분 캐시로 중복 요청 방지, CCTV 플레이어에 로딩 스피너·`[↻ 재시도]`·`LifecycleEventObserver(ON_PAUSE/ON_STOP)` 즉시 스트림 해제 적용, CCTV 없는 흰색 핀에 밝은 지도 가독성용 드롭 섀도우+어두운 테두리 및 `"인근에 연결 가능한 CCTV가 없습니다."` 안내 적용 | `CctvMatcher.kt`, `CctvMatcherTest.kt`, `StandaloneTrafficEngine.kt`, `DaeguCctvPlayerDialog.kt`, `LeafletTrafficMapView.kt` |
 | `B42` | **CCTV 정보화면 두 손가락 핀치 확대·축소(`1.0x~5.0x`) 및 확대 드래그 이동**: `VideoView(SurfaceView)`의 확대/클리핑 제약을 제거하기 위해 **`TextureView + MediaPlayer`**로 전환하고, `detectTransformGestures` + 하드웨어 `scaleX/scaleY/translationX/translationY` + `clipToBounds()`를 적용해 실시간 HLS CCTV 영상을 두 손가락으로 60fps 연속 확대·축소(최대 5배), 확대 상태 드래그 이동, `[1x]` 초기화 및 `[＋]/[－]` 버튼 제어 지원 | `DaeguCctvPlayerDialog.kt` |
 | `B43` | **갤럭시 폴드(펼침/접힘) 화면 배율 맞춤형 초대형 풀-블리드 지도 UI**: `LocalConfiguration` 기반 동적 지도 높이(폴드 펼침 `78%`·최소 `560dp` / 접힘 `72%`·최소 `520dp`) 및 좌우 `4dp` 풀-블리드 확장, 고해상도 폴드 화면 시인성을 위해 타일 렌더링 배율(`BASE_TILE_PX 384→480`)·초기 줌(`12.5→13.2`)·핀포인트 라벨(`26→31px`)·지명 텍스트(`24→28px`) 일괄 확대 | `DashboardScreen.kt`, `LeafletTrafficMapView.kt` |
-| **`B44`** | **지도·CCTV 두 손가락 핀치 줌 스크롤 가로채기 원천 수정 + ITS 실시간 연결 상태/수집 건수 텔레메트리 표시**: ① 대시보드 지도 터치 시 부모 `verticalScroll`을 즉시 잠그고(`onMapTouchingChange`), `LeafletTrafficMapView`와 `DaeguCctvPlayerDialog` 모두 두 손가락 거리 비율(`currDist/prevDist`)을 직접 계산해 100% 핀치 확대·축소 보장(CCTV `TextureView` 위 투명 터치 캡처 레이어 추가), ② ITS API 키 저장 즉시 `fetchDaeguCctvCatalog(forceRefresh=true)` + 핀포인트 재수집 실행 및 대시보드 지도 하단에 `📡 ITS 활성 · 고속/국도 CCTV +N대 · 소통 N건 · 돌발 N건` 실시간 상태 배지 표시 | `LeafletTrafficMapView.kt`, `DaeguCctvPlayerDialog.kt`, `DashboardScreen.kt`, `StandaloneTrafficEngine.kt`, `MainActivity.kt` |
+| `B44` | **지도·CCTV 두 손가락 핀치 줌 스크롤 가로채기 원천 수정 + ITS 실시간 연결 상태/수집 건수 텔레메트리 표시**: ① 대시보드 지도 터치 시 부모 `verticalScroll`을 즉시 잠그고(`onMapTouchingChange`), `LeafletTrafficMapView`와 `DaeguCctvPlayerDialog` 모두 두 손가락 거리 비율(`currDist/prevDist`)을 직접 계산해 100% 핀치 확대·축소 보장(CCTV `TextureView` 위 투명 터치 캡처 레이어 추가), ② ITS API 키 저장 즉시 `fetchDaeguCctvCatalog(forceRefresh=true)` + 핀포인트 재수집 실행 및 대시보드 지도 하단에 `📡 ITS 활성 · 고속/국도 CCTV +N대 · 소통 N건 · 돌발 N건` 실시간 상태 배지 표시 | `LeafletTrafficMapView.kt`, `DaeguCctvPlayerDialog.kt`, `DashboardScreen.kt`, `StandaloneTrafficEngine.kt`, `MainActivity.kt` |
+| **`B45`** | **지도 화면 최대한도(화면 높이 `90%` · 최소 `640dp` · 좌우 여백 `0dp`) 풀-블리드 확장**: 대시보드 좌우 패딩과 별도 지도 헤더 바를 제거해 지도 영역이 폰 화면 좌우 끝까지 100% 꽉 차도록 극대화하고, `[내위치]/[핀전체]/[🖼첨부]/[주간·다크]/[전체화면]` 버튼은 지도 우측 상단 내부에 반투명 플로팅 배치 | `DashboardScreen.kt` |
 
 ---
 
