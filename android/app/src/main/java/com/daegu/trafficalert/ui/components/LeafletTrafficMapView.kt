@@ -20,6 +20,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,8 +35,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.layout.ContentScale
+import com.daegu.trafficalert.domain.CongestionLevel
+import com.daegu.trafficalert.domain.FrequentCorridor
+import com.daegu.trafficalert.domain.FrequentPlace
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -284,8 +290,73 @@ private data class DrawnPinScreenPos(
     val y: Float,
     val badge: String,
     val color: Color,
+    val borderColor: Color,
+    val isFlashing: Boolean,
+    val isExtremeBlack: Boolean,
     val distKm: Double,
 )
+
+private data class PinVisualStyle(
+    val badge: String,
+    val fillColor: Color,
+    val ringColor: Color,
+    val isFlashing: Boolean,
+    val isExtremeBlack: Boolean,
+)
+
+private fun resolvePinVisualStyle(inc: LiveItsIncident): PinVisualStyle {
+    val level = CongestionLevel.fromRaw(inc.congestionLevel)
+    if (level != null) {
+        return when (level) {
+            CongestionLevel.EXTREME -> PinVisualStyle(
+                badge = "극심정체",
+                fillColor = Color(0xFF09090B),      // 극심한 정체: 검정색 코어
+                ringColor = Color(0xFFFF1744),      // + 강렬한 붉은색 이중 고속 점멸
+                isFlashing = true,
+                isExtremeBlack = true,
+            )
+            CongestionLevel.SEVERE -> PinVisualStyle(
+                badge = "심한정체",
+                fillColor = Color(0xFFFF1744),      // 심한 정체: 강렬한 붉은색
+                ringColor = Color(0xFFFF1744),      // + 고속 점멸
+                isFlashing = true,
+                isExtremeBlack = false,
+            )
+            CongestionLevel.MODERATE -> PinVisualStyle(
+                badge = "정체",
+                fillColor = Color(0xFFF97316),      // 정체(서행): 주황색
+                ringColor = Color(0xFFF97316),
+                isFlashing = false,
+                isExtremeBlack = false,
+            )
+            CongestionLevel.LIGHT -> PinVisualStyle(
+                badge = "경미정체",
+                fillColor = Color(0xFFEAB308),      // 경미한 정체: 노랑색
+                ringColor = Color(0xFFEAB308),
+                isFlashing = false,
+                isExtremeBlack = false,
+            )
+            CongestionLevel.FREE -> PinVisualStyle(
+                badge = "원활",
+                fillColor = Color(0xFF10B981),
+                ringColor = Color(0xFF10B981),
+                isFlashing = false,
+                isExtremeBlack = false,
+            )
+        }
+    }
+    val cat = inc.category
+    val det = inc.title
+    val isAcc = cat.contains("사고") || cat.contains("통제") || det.contains("사고") || det.contains("통제") || inc.isFullControl
+    val isStop = cat.contains("정지")
+    val isCong = cat.contains("정체") || cat.contains("급증") || cat.contains("CONGESTION") || cat.contains("SURGE")
+    return when {
+        isAcc -> PinVisualStyle("사고·통제", Color(0xFFFF1744), Color(0xFFFF1744), isFlashing = true, isExtremeBlack = false)
+        isStop -> PinVisualStyle("정지차량", Color(0xFF09090B), Color(0xFFFF1744), isFlashing = true, isExtremeBlack = true)
+        isCong -> PinVisualStyle("정체", Color(0xFFF97316), Color(0xFFF97316), isFlashing = false, isExtremeBlack = false)
+        else -> PinVisualStyle("공사", Color(0xFFEAB308), Color(0xFFEAB308), isFlashing = false, isExtremeBlack = false)
+    }
+}
 
 /**
  * 대시보드 내장 지도 및 전체화면 지도가 100% 동일하게 공유하는 순수 네이티브 Compose GIS 지도.
@@ -315,6 +386,11 @@ fun LeafletTrafficMapView(
     nearbyRadiusKm: Int = 3,
     hasLocationPermission: Boolean = false,
     controlsBottomPadding: Dp = 8.dp,
+    frequentPlaces: List<FrequentPlace> = emptyList(),
+    frequentCorridors: List<FrequentCorridor> = emptyList(),
+    customAlertImagePath: String? = null,
+    onAttachAlertImage: () -> Unit = {},
+    onPinCurrentLocation: (Double, Double) -> Unit = { _, _ -> },
     onUserDrag: () -> Unit = {},
     onMyLocationClicked: () -> Unit = {},
     onEngineReady: (String) -> Unit = {},
@@ -506,16 +582,16 @@ fun LeafletTrafficMapView(
         }
         if (matched != null) {
             val u = effectiveUserPos ?: DEFAULT_DAEGU_CENTER
-            val cat = matched.category
-            val isAcc = cat.contains("사고") || cat.contains("통제")
-            val isStop = cat.contains("정지")
-            val isCong = cat.contains("정체") || cat.contains("급증")
+            val st = resolvePinVisualStyle(matched)
             selectedPin = DrawnPinScreenPos(
                 incident = matched,
                 x = 0f,
                 y = 0f,
-                badge = if (isAcc) "사고·통제" else if (isStop) "정지차량" else if (cat.contains("급증")) "급증" else if (isCong) "정체" else "공사",
-                color = if (isAcc) Color(0xFFE10600) else if (isStop) Color(0xFFD946EF) else if (isCong) Color(0xFFFF8C00) else Color(0xFFF5B800),
+                badge = st.badge,
+                color = st.fillColor,
+                borderColor = st.ringColor,
+                isFlashing = st.isFlashing,
+                isExtremeBlack = st.isExtremeBlack,
                 distKm = (haversineKmMap(u.lat, u.lng, target.lat, target.lng) * 10.0).roundToInt() / 10.0,
             )
         }
@@ -528,6 +604,20 @@ fun LeafletTrafficMapView(
         animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart),
         label = "pinPulse",
     )
+    val fastFlash by pulseAnim.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
+        label = "extremeFastFlash",
+    )
+    val customAlertBitmap = remember(customAlertImagePath) {
+        customAlertImagePath?.let { path ->
+            runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
+        }
+    }
+    val frequentActivePins = remember(pinpoints) {
+        pinpoints.filter { it.frequentRouteTag.isNotBlank() }
+    }
 
     val labelPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -714,6 +804,33 @@ fun LeafletTrafficMapView(
                 drawPath(path = rPath, color = Color(0xFF00F5FF), style = Stroke(width = 8f))
             }
 
+            // 3.5) 스마트폰 GPS로 학습된 자주 가는 경로선(황금 점선) & 자주 가는 위치 마커
+            frequentCorridors.forEach { corr ->
+                val pFrom = project(corr.fromLat, corr.fromLng)
+                val pTo = project(corr.toLat, corr.toLng)
+                drawLine(
+                    color = Color(0xAAFFD54F),
+                    start = pFrom,
+                    end = pTo,
+                    strokeWidth = 6f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f),
+                )
+            }
+            frequentPlaces.forEach { fp ->
+                val p = project(fp.lat, fp.lng)
+                if (p.x in -80f..(w + 80f) && p.y in -40f..(h + 40f)) {
+                    val diamond = Path().apply {
+                        moveTo(p.x, p.y - 13f)
+                        lineTo(p.x + 11f, p.y)
+                        lineTo(p.x, p.y + 13f)
+                        lineTo(p.x - 11f, p.y)
+                        close()
+                    }
+                    drawPath(path = diamond, color = Color(0xFFFFD54F))
+                    drawPath(path = diamond, color = Color(0xFF09090B), style = Stroke(width = 2.5f))
+                }
+            }
+
             // 4) 내 위치 기준 반경 N km(기본 3km) 점선 레이더 원
             val uPos = effectiveUserPos ?: DEFAULT_DAEGU_CENTER
             val meScreen = project(uPos.lat, uPos.lng)
@@ -736,7 +853,7 @@ fun LeafletTrafficMapView(
                 }
             }
 
-            // 5) 대구 전역 실시간 교통 이벤트 핀포인트 마커 + 한글 라벨
+            // 5) 대구 전역 5단계 정체등급 핀포인트 마커 (극심=검정+적점멸, 심함=적점멸, 정체=주황, 경미=노랑, ★자주가는길 강조)
             val newDrawnPins = mutableListOf<DrawnPinScreenPos>()
             pinpoints.forEach { inc ->
                 val lat = inc.lat ?: return@forEach
@@ -744,60 +861,80 @@ fun LeafletTrafficMapView(
                 val p = project(lat, lng)
                 val dKm = (haversineKmMap(uPos.lat, uPos.lng, lat, lng) * 10.0).roundToInt() / 10.0
                 val inRad = !nearbyEnabled || dKm <= nearbyRadiusKm
-                val cat = inc.category
-                val det = inc.title
-                val isStop = cat.contains("정지")
-                val isAcc = cat.contains("사고") || cat.contains("통제") || det.contains("사고") || det.contains("통제")
-                val isCong = cat.contains("정체") || cat.contains("급증") || cat.contains("CONGESTION") || cat.contains("SURGE")
-                val pinColor = when {
-                    isAcc -> Color(0xFFE10600)
-                    isStop -> Color(0xFFD946EF)
-                    isCong -> Color(0xFFFF8C00)
-                    else -> Color(0xFFE69D00)
-                }
-                val badge = when {
-                    isAcc -> "사고·통제"
-                    isStop -> "정지차량"
-                    cat.contains("급증") -> "급증"
-                    isCong -> "정체"
-                    else -> "공사"
-                }
+                val st = resolvePinVisualStyle(inc)
+                val isFrequent = inc.frequentRouteTag.isNotBlank()
 
                 if (p.x in -140f..(w + 140f) && p.y in -140f..(h + 140f)) {
-                    drawCircle(
-                        color = pinColor.copy(alpha = (1f - pulse) * (if (inRad) 0.65f else 0.35f)),
-                        radius = 16f + pulse * 30f,
-                        center = Offset(p.x, p.y - 20f),
-                        style = Stroke(width = 4f),
-                    )
+                    // 극심한 정체 / 심한 정체 / 사고·통제: 강렬한 붉은색 고속 이중 점멸 비콘
+                    if (st.isFlashing) {
+                        drawCircle(
+                            color = st.ringColor.copy(alpha = fastFlash * 0.42f),
+                            radius = 24f + fastFlash * 26f,
+                            center = Offset(p.x, p.y - 23f),
+                        )
+                        drawCircle(
+                            color = st.ringColor.copy(alpha = (1f - pulse) * 0.92f),
+                            radius = 18f + pulse * 44f,
+                            center = Offset(p.x, p.y - 23f),
+                            style = Stroke(width = 5.5f),
+                        )
+                    } else {
+                        drawCircle(
+                            color = st.ringColor.copy(alpha = (1f - pulse) * (if (inRad) 0.55f else 0.30f)),
+                            radius = 15f + pulse * 26f,
+                            center = Offset(p.x, p.y - 20f),
+                            style = Stroke(width = 3.5f),
+                        )
+                    }
+
+                    // 자주 가는 경로/위치에 발생한 이벤트는 황금 링 추가 강조
+                    if (isFrequent) {
+                        drawCircle(
+                            color = Color(0xFFFFD54F).copy(alpha = 0.92f),
+                            radius = 29f,
+                            center = Offset(p.x, p.y - 24f),
+                            style = Stroke(width = 3.5f),
+                        )
+                    }
+
+                    val pinScale = if (st.isFlashing) 1.12f else 1.0f
                     val pinPath = Path().apply {
                         moveTo(p.x, p.y)
-                        cubicTo(p.x - 22f, p.y - 20f, p.x - 24f, p.y - 46f, p.x, p.y - 46f)
-                        cubicTo(p.x + 24f, p.y - 46f, p.x + 22f, p.y - 20f, p.x, p.y)
+                        cubicTo(p.x - 22f * pinScale, p.y - 20f * pinScale, p.x - 24f * pinScale, p.y - 46f * pinScale, p.x, p.y - 46f * pinScale)
+                        cubicTo(p.x + 24f * pinScale, p.y - 46f * pinScale, p.x + 22f * pinScale, p.y - 20f * pinScale, p.x, p.y)
                         close()
                     }
-                    drawPath(path = pinPath, color = pinColor)
-                    drawPath(path = pinPath, color = Color.White, style = Stroke(width = 3.5f))
-                    drawCircle(color = Color.White, radius = 7.5f, center = Offset(p.x, p.y - 28f))
+                    drawPath(path = pinPath, color = st.fillColor)
+                    drawPath(
+                        path = pinPath,
+                        color = if (st.isExtremeBlack) Color(0xFFFF1744).copy(alpha = fastFlash) else Color.White,
+                        style = Stroke(width = if (st.isExtremeBlack) 4.5f else 3.5f),
+                    )
+                    drawCircle(
+                        color = if (st.isExtremeBlack) Color(0xFFFF1744) else Color.White,
+                        radius = 8f,
+                        center = Offset(p.x, p.y - 28f * pinScale),
+                    )
 
                     val shortTitle = inc.locationText.ifBlank { inc.title }.take(9)
                     val sev = if (inc.severity.isNotBlank()) " ${inc.severity}" else ""
-                    val label = "[$badge] $shortTitle$sev"
+                    val starPrefix = if (isFrequent) "★" else ""
+                    val label = "$starPrefix[${st.badge}] $shortTitle$sev"
                     val tw = labelPaint.measureText(label)
-                    val lx = p.x + 22f
-                    val ly = p.y - 44f
+                    val lx = p.x + 24f
+                    val ly = p.y - 45f
                     drawRoundRect(
-                        color = Color(0xE60B0E14),
+                        color = if (st.isExtremeBlack) Color(0xF509090B) else Color(0xE60B0E14),
                         topLeft = Offset(lx, ly),
                         size = Size(tw + 20f, 36f),
                         cornerRadius = CornerRadius(6f, 6f),
                     )
                     drawRoundRect(
-                        color = pinColor,
+                        color = if (st.isFlashing) st.ringColor.copy(alpha = fastFlash) else st.ringColor,
                         topLeft = Offset(lx, ly),
                         size = Size(tw + 20f, 36f),
                         cornerRadius = CornerRadius(6f, 6f),
-                        style = Stroke(width = 2.2f),
+                        style = Stroke(width = if (st.isFlashing) 3.0f else 2.2f),
                     )
                     drawContext.canvas.nativeCanvas.drawText(label, lx + 10f, ly + 26f, labelPaint)
                 }
@@ -807,8 +944,11 @@ fun LeafletTrafficMapView(
                         incident = inc,
                         x = p.x,
                         y = p.y - 23f,
-                        badge = badge,
-                        color = pinColor,
+                        badge = st.badge,
+                        color = st.fillColor,
+                        borderColor = st.ringColor,
+                        isFlashing = st.isFlashing,
+                        isExtremeBlack = st.isExtremeBlack,
                         distKm = dKm,
                     )
                 )
@@ -851,7 +991,44 @@ fun LeafletTrafficMapView(
             }
         }
 
-        // 우측 하단: 원클릭 [◎ 내 위치] + 초고배율 [＋] [－] 컨트롤 (대시보드 & 전체화면 공통)
+        // 좌측 상단: 자주 가는 경로/위치 현재 출발시각 이벤트 발생 시 원클릭 팝업 배지
+        if (frequentActivePins.isNotEmpty() && selectedPin == null) {
+            val topFreq = frequentActivePins.first()
+            val topSt = resolvePinVisualStyle(topFreq)
+            Text(
+                text = "★ 자주가는길 ${topSt.badge} ${frequentActivePins.size}건 · 팝업보기",
+                color = Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .background(if (topSt.isExtremeBlack) Color(0xEE09090B) else Color(0xE6B91C1C))
+                    .border(1.5.dp, Color(0xFFFFD54F), RectangleShape)
+                    .clickable {
+                        val u = effectiveUserPos ?: DEFAULT_DAEGU_CENTER
+                        val lat = topFreq.lat ?: DEFAULT_DAEGU_CENTER.lat
+                        val lng = topFreq.lng ?: DEFAULT_DAEGU_CENTER.lng
+                        centerLat = lat
+                        centerLng = lng
+                        zoomFloat = max(zoomFloat, 15.5f)
+                        selectedPin = DrawnPinScreenPos(
+                            incident = topFreq,
+                            x = 0f,
+                            y = 0f,
+                            badge = topSt.badge,
+                            color = topSt.fillColor,
+                            borderColor = topSt.ringColor,
+                            isFlashing = topSt.isFlashing,
+                            isExtremeBlack = topSt.isExtremeBlack,
+                            distKm = (haversineKmMap(u.lat, u.lng, lat, lng) * 10.0).roundToInt() / 10.0,
+                        )
+                    }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            )
+        }
+
+        // 우측 하단: 원클릭 [◎ 내 위치] + [★ 위치등록] + 초고배율 [＋] [－] 컨트롤 (대시보드 & 전체화면 공통)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -869,6 +1046,24 @@ fun LeafletTrafficMapView(
                     .border(1.dp, Color.White, RectangleShape)
                     .clickable { jumpToMyLocation() }
                     .padding(horizontal = 9.dp, vertical = 6.dp),
+            )
+            Text(
+                text = "★ 위치등록",
+                color = Color(0xFF09090B),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier
+                    .background(Color(0xFFFFD54F))
+                    .border(1.dp, Color.White, RectangleShape)
+                    .clickable {
+                        val pos = effectiveUserPos
+                        if (pos != null) {
+                            onPinCurrentLocation(pos.lat, pos.lng)
+                        } else {
+                            jumpToMyLocation()
+                        }
+                    }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
             )
             Text(
                 text = "＋",
@@ -896,7 +1091,7 @@ fun LeafletTrafficMapView(
 
         // 좌측 하단 실시간 네이티브 지도 상태 배지
         Text(
-            text = "Z${"%.1f".format(zoomFloat)} · 핀${pinpoints.size}${if (effectiveUserPos != null) " · GPS수신" else ""}",
+            text = "Z${"%.1f".format(zoomFloat)} · 핀${pinpoints.size}${if (effectiveUserPos != null) " · GPS" else ""}",
             color = T800Colors.HudCyan,
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
@@ -908,18 +1103,18 @@ fun LeafletTrafficMapView(
                 .padding(horizontal = 6.dp, vertical = 3.dp),
         )
 
-        // 핀포인트 탭 시 나타나는 네이티브 상세 팝업 카드
+        // 핀포인트 탭 또는 자주 가는 경로 이벤트 선택 시 나타나는 네이티브 상세 팝업 카드 (사용자 첨부 이미지 지원)
         val sel = selectedPin
         if (sel != null) {
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(8.dp)
-                    .widthIn(max = 280.dp)
-                    .background(Color(0xF20B0E14))
-                    .border(1.5.dp, sel.color, RectangleShape)
-                    .padding(9.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                    .widthIn(max = 300.dp)
+                    .background(if (sel.isExtremeBlack) Color(0xFA09090B) else Color(0xF40B0E14))
+                    .border(2.dp, sel.borderColor, RectangleShape)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -928,15 +1123,35 @@ fun LeafletTrafficMapView(
                 ) {
                     Text(
                         text = "[${sel.badge}] ${sel.incident.locationText.ifBlank { "대구 구간" }}",
-                        color = sel.color,
+                        color = if (sel.isExtremeBlack) Color(0xFFFF5252) else sel.borderColor,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.ExtraBold,
                     )
                     Text(
                         text = "✕",
                         color = T800Colors.TextMuted,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
                         modifier = Modifier.clickable { selectedPin = null },
+                    )
+                }
+                if (customAlertBitmap != null) {
+                    Image(
+                        bitmap = customAlertBitmap,
+                        contentDescription = "사용자 첨부 알림 이미지",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(110.dp)
+                            .border(1.dp, sel.borderColor, RectangleShape),
+                    )
+                }
+                if (sel.incident.frequentRouteTag.isNotBlank()) {
+                    Text(
+                        text = "★ ${sel.incident.frequentRouteTag}",
+                        color = Color(0xFFFFD54F),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
                     )
                 }
                 Text(
@@ -944,11 +1159,43 @@ fun LeafletTrafficMapView(
                     color = T800Colors.TextPrimary,
                     fontSize = 11.sp,
                 )
+                val extraInfo = buildString {
+                    if (sel.incident.roadClass.isNotBlank()) append("${sel.incident.roadClass} · ")
+                    if (sel.incident.standstillScore >= 50) append("정지보조 ${sel.incident.standstillScore}% · ")
+                    append("${sel.incident.sourceName.ifBlank { "대구교통센터" }}")
+                    if (sel.incident.timeRange.isNotBlank()) append(" ${sel.incident.timeRange}")
+                    append(" · ${sel.distKm}km")
+                }
                 Text(
-                    text = "출처: ${sel.incident.sourceName.ifBlank { "대구교통센터" }}${if (sel.incident.timeRange.isNotBlank()) " · ${sel.incident.timeRange}" else ""} · 내 위치에서 ${sel.distKm}km",
+                    text = extraInfo,
                     color = T800Colors.TextMuted,
                     fontSize = 10.sp,
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (customAlertBitmap != null) "🖼 팝업 이미지 변경" else "🖼 알림 팝업 이미지 첨부",
+                        color = T800Colors.BgPrimary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(T800Colors.HudCyan)
+                            .clickable { onAttachAlertImage() }
+                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = "닫기",
+                        color = T800Colors.TextMuted,
+                        fontSize = 10.sp,
+                        modifier = Modifier
+                            .border(1.dp, T800Colors.BorderMetal, RectangleShape)
+                            .clickable { selectedPin = null }
+                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                    )
+                }
             }
         }
     }

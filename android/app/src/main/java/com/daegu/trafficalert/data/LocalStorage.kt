@@ -18,9 +18,15 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import com.daegu.trafficalert.BuildConfig
 import com.daegu.trafficalert.domain.CommuteProfile
+import com.daegu.trafficalert.domain.FrequentCorridor
+import com.daegu.trafficalert.domain.FrequentPlace
+import com.daegu.trafficalert.domain.FrequentRouteTracker
 import com.daegu.trafficalert.domain.NotificationPolicy
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
+import android.net.Uri
+import java.io.File
+import java.util.Calendar
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -122,6 +128,10 @@ class TrafficPreferencesStore(private val context: Context) {
         val NEARBY_SUMMARY_TEXT = stringPreferencesKey("nearby_summary_text")
         val NEARBY_EVENT_COUNT = intPreferencesKey("nearby_event_count")
         val NEARBY_COOLDOWNS_JSON = stringPreferencesKey("nearby_cooldowns_json")
+        val FREQUENT_PLACES_JSON = stringPreferencesKey("frequent_places_json")
+        val FREQUENT_CORRIDORS_JSON = stringPreferencesKey("frequent_corridors_json")
+        val LAST_FREQUENT_PLACE_ID = stringPreferencesKey("last_frequent_place_id")
+        val CUSTOM_ALERT_IMAGE_PATH = stringPreferencesKey("custom_alert_image_path")
     }
 
     val snapshotFlow: Flow<RouteDashboardSnapshot?> = context.trafficDataStore.data.map { prefs ->
@@ -165,6 +175,15 @@ class TrafficPreferencesStore(private val context: Context) {
     }
     val nearbyEventCountFlow: Flow<Int> = context.trafficDataStore.data.map {
         it[Keys.NEARBY_EVENT_COUNT] ?: 0
+    }
+    val customAlertImagePathFlow: Flow<String?> = context.trafficDataStore.data.map {
+        it[Keys.CUSTOM_ALERT_IMAGE_PATH]?.takeIf { p -> p.isNotBlank() && File(p).exists() }
+    }
+    val frequentPlacesFlow: Flow<List<FrequentPlace>> = context.trafficDataStore.data.map { prefs ->
+        parseFrequentPlaces(prefs[Keys.FREQUENT_PLACES_JSON])
+    }
+    val frequentCorridorsFlow: Flow<List<FrequentCorridor>> = context.trafficDataStore.data.map { prefs ->
+        parseFrequentCorridors(prefs[Keys.FREQUENT_CORRIDORS_JSON])
     }
 
     val notificationPolicyFlow: Flow<NotificationPolicy> = context.trafficDataStore.data.map { prefs ->
@@ -374,5 +393,160 @@ class TrafficPreferencesStore(private val context: Context) {
             alertDao.clearAll()
             context.trafficDataStore.edit { it[Keys.ALERT_CACHE_SCHEMA_VER] = 27 }
         }
+    }
+
+    private fun parseFrequentPlaces(raw: String?): List<FrequentPlace> {
+        val now = System.currentTimeMillis()
+        if (raw.isNullOrBlank()) return FrequentRouteTracker.defaultDaeguPlaces(now)
+        return runCatching {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<FrequentPlace>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                list.add(
+                    FrequentPlace(
+                        id = o.optString("id", "fp_$i"),
+                        name = o.optString("name", "자주 가는 곳"),
+                        lat = o.optDouble("lat", 35.8714),
+                        lng = o.optDouble("lng", 128.6014),
+                        visitCount = o.optInt("visitCount", 1),
+                        lastVisitedEpochMs = o.optLong("lastVisitedEpochMs", now),
+                        pinnedByUser = o.optBoolean("pinnedByUser", false),
+                    )
+                )
+            }
+            if (list.isEmpty()) FrequentRouteTracker.defaultDaeguPlaces(now) else list
+        }.getOrElse { FrequentRouteTracker.defaultDaeguPlaces(now) }
+    }
+
+    private fun parseFrequentCorridors(raw: String?): List<FrequentCorridor> {
+        val now = System.currentTimeMillis()
+        if (raw.isNullOrBlank()) return FrequentRouteTracker.defaultDaeguCorridors(now)
+        return runCatching {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<FrequentCorridor>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                list.add(
+                    FrequentCorridor(
+                        id = o.optString("id", "fc_$i"),
+                        label = o.optString("label", "수성구(범어동) ⇄ 대구 북구"),
+                        fromLat = o.optDouble("fromLat", 35.8590),
+                        fromLng = o.optDouble("fromLng", 128.6260),
+                        toLat = o.optDouble("toLat", 35.8942),
+                        toLng = o.optDouble("toLng", 128.5910),
+                        tripCount = o.optInt("tripCount", 1),
+                        typicalHour = o.optInt("typicalHour", 8),
+                        lastUsedEpochMs = o.optLong("lastUsedEpochMs", now),
+                    )
+                )
+            }
+            if (list.isEmpty()) FrequentRouteTracker.defaultDaeguCorridors(now) else list
+        }.getOrElse { FrequentRouteTracker.defaultDaeguCorridors(now) }
+    }
+
+    private fun encodeFrequentPlaces(places: List<FrequentPlace>): String {
+        val arr = JSONArray()
+        places.forEach { p ->
+            arr.put(
+                JSONObject()
+                    .put("id", p.id)
+                    .put("name", p.name)
+                    .put("lat", p.lat)
+                    .put("lng", p.lng)
+                    .put("visitCount", p.visitCount)
+                    .put("lastVisitedEpochMs", p.lastVisitedEpochMs)
+                    .put("pinnedByUser", p.pinnedByUser)
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun encodeFrequentCorridors(corridors: List<FrequentCorridor>): String {
+        val arr = JSONArray()
+        corridors.forEach { c ->
+            arr.put(
+                JSONObject()
+                    .put("id", c.id)
+                    .put("label", c.label)
+                    .put("fromLat", c.fromLat)
+                    .put("fromLng", c.fromLng)
+                    .put("toLat", c.toLat)
+                    .put("toLng", c.toLng)
+                    .put("tripCount", c.tripCount)
+                    .put("typicalHour", c.typicalHour)
+                    .put("lastUsedEpochMs", c.lastUsedEpochMs)
+            )
+        }
+        return arr.toString()
+    }
+
+    /**
+     * 스마트폰 GPS 위치를 기기 내부에만 누적 학습해 자주 가는 위치·경로를 자동 갱신한다.
+     */
+    suspend fun recordGpsForFrequentLearning(
+        lat: Double,
+        lng: Double,
+        labelHint: String = "",
+        pinnedByUser: Boolean = false,
+    ) {
+        val now = System.currentTimeMillis()
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val prefs = context.trafficDataStore.data.first()
+        val existingPlaces = parseFrequentPlaces(prefs[Keys.FREQUENT_PLACES_JSON])
+        val existingCorridors = parseFrequentCorridors(prefs[Keys.FREQUENT_CORRIDORS_JSON])
+        val lastPlaceId = prefs[Keys.LAST_FREQUENT_PLACE_ID]
+        val prevPlace = existingPlaces.firstOrNull { it.id == lastPlaceId }
+
+        val (nextPlaces, currentPlace) = FrequentRouteTracker.recordLocationVisit(
+            existingPlaces = existingPlaces,
+            lat = lat,
+            lng = lng,
+            labelHint = labelHint,
+            nowMs = now,
+            pinnedByUser = pinnedByUser,
+        )
+        val nextCorridors = if (prevPlace != null && prevPlace.id != currentPlace.id) {
+            FrequentRouteTracker.recordTripTransition(
+                existingCorridors = existingCorridors,
+                from = prevPlace,
+                to = currentPlace,
+                nowMs = now,
+                hourOfDay = hour,
+            )
+        } else {
+            existingCorridors
+        }
+
+        context.trafficDataStore.edit { edit ->
+            edit[Keys.FREQUENT_PLACES_JSON] = encodeFrequentPlaces(nextPlaces)
+            edit[Keys.FREQUENT_CORRIDORS_JSON] = encodeFrequentCorridors(nextCorridors)
+            edit[Keys.LAST_FREQUENT_PLACE_ID] = currentPlace.id
+        }
+    }
+
+    /**
+     * 사용자가 갤러리에서 선택한 이미지를 앱 내부 저장소로 복사해 자주 가는 경로 팝업 이미지로 영구 저장한다.
+     */
+    suspend fun saveCustomAlertImageFromUri(uri: Uri): String? {
+        return runCatching {
+            val dir = File(context.filesDir, "custom_alert_images").apply { mkdirs() }
+            val outFile = File(dir, "frequent_alert_popup_${System.currentTimeMillis()}.jpg")
+            dir.listFiles()?.forEach { old -> if (old.name != outFile.name) old.delete() }
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                outFile.outputStream().use { output -> input.copyTo(output) }
+            } ?: return null
+            if (!outFile.exists() || outFile.length() == 0L) return null
+            context.trafficDataStore.edit { it[Keys.CUSTOM_ALERT_IMAGE_PATH] = outFile.absolutePath }
+            outFile.absolutePath
+        }.getOrNull()
+    }
+
+    suspend fun clearCustomAlertImage() {
+        val current = context.trafficDataStore.data.first()[Keys.CUSTOM_ALERT_IMAGE_PATH]
+        if (!current.isNullOrBlank()) {
+            runCatching { File(current).delete() }
+        }
+        context.trafficDataStore.edit { it.remove(Keys.CUSTOM_ALERT_IMAGE_PATH) }
     }
 }

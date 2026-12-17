@@ -68,6 +68,8 @@ import com.daegu.trafficalert.data.ActiveNavigationSession
 import com.daegu.trafficalert.data.CachedAlertEntity
 import com.daegu.trafficalert.data.LiveItsIncident
 import com.daegu.trafficalert.domain.DaeguRoutePresets
+import com.daegu.trafficalert.domain.FrequentCorridor
+import com.daegu.trafficalert.domain.FrequentPlace
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
 import com.daegu.trafficalert.domain.WaypointLatLng
@@ -147,6 +149,11 @@ fun DaeguMapScreen(
     nearbyEnabled: Boolean = true,
     nearbyRadiusKm: Int = 3,
     notificationsPaused: Boolean = false,
+    frequentPlaces: List<FrequentPlace> = emptyList(),
+    frequentCorridors: List<FrequentCorridor> = emptyList(),
+    customAlertImagePath: String? = null,
+    onAttachAlertImage: () -> Unit = {},
+    onPinCurrentLocation: (Double, Double) -> Unit = { _, _ -> },
     onTogglePauseNotifications: () -> Unit = {},
     onScanNearby: (Double, Double, Float?, Int?) -> Unit = { _, _, _, _ -> },
     onRefreshLive: () -> Unit,
@@ -437,6 +444,11 @@ fun DaeguMapScreen(
             nearbyRadiusKm = nearbyRadiusKm,
             hasLocationPermission = hasLocationPermission,
             controlsBottomPadding = 116.dp,
+            frequentPlaces = frequentPlaces,
+            frequentCorridors = frequentCorridors,
+            customAlertImagePath = customAlertImagePath,
+            onAttachAlertImage = onAttachAlertImage,
+            onPinCurrentLocation = onPinCurrentLocation,
             onUserDrag = { autoFollow = false },
             onMyLocationClicked = {
                 autoFollow = true

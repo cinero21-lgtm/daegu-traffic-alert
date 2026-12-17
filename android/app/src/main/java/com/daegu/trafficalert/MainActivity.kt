@@ -10,6 +10,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -91,7 +92,19 @@ class MainActivity : ComponentActivity() {
                 val nearbyRadiusKm by prefs.nearbyRadiusKmFlow.collectAsState(initial = 3)
                 val nearbySummary by prefs.nearbySummaryFlow.collectAsState(initial = "내 주변 3km 도로상황 감시 대기 중")
                 val nearbyCount by prefs.nearbyEventCountFlow.collectAsState(initial = 0)
+                val frequentPlaces by prefs.frequentPlacesFlow.collectAsState(initial = emptyList())
+                val frequentCorridors by prefs.frequentCorridorsFlow.collectAsState(initial = emptyList())
+                val customAlertImagePath by prefs.customAlertImagePathFlow.collectAsState(initial = null)
                 val alerts by alertDao.observeRecentAlerts().collectAsState(initial = emptyList())
+                val imagePickerLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.GetContent()
+                ) { uri ->
+                    if (uri != null) {
+                        scope.launch {
+                            prefs.saveCustomAlertImageFromUri(uri)
+                        }
+                    }
+                }
                 var splashDone by rememberSaveable { mutableStateOf(false) }
                 var screen by remember { mutableStateOf<AppScreen>(AppScreen.Dashboard) }
                 var activeNav by remember { mutableStateOf<ActiveNavigationSession?>(null) }
@@ -107,11 +120,15 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // 대구 전역 실시간 교통 핀포인트(WFS 정체 + 레이더 돌발 + 공식 공사/사고) 30초마다 상시 수집
-                LaunchedEffect(itsKey) {
+                // 대구 전역 실시간 교통 핀포인트(WFS 5단계 정체 + 레이더 돌발 + 공식 공사/사고 + 자주 가는 경로 매칭) 30초마다 상시 수집
+                LaunchedEffect(itsKey, frequentPlaces, frequentCorridors) {
                     while (true) {
                         runCatching {
-                            val allLive = StandaloneTrafficEngine.fetchDaeguAllLivePinpoints(itsKey)
+                            val allLive = StandaloneTrafficEngine.fetchDaeguAllLivePinpoints(
+                                itsApiKey = itsKey,
+                                frequentPlaces = frequentPlaces,
+                                frequentCorridors = frequentCorridors,
+                            )
                             if (allLive.isNotEmpty()) {
                                 nearbyPinpoints = allLive
                             }
@@ -120,13 +137,15 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // 앱 실행 중 반경 3km 실시간 대구 도로상황을 30초마다 수신해 신규 이벤트 즉시 알림
+                // 앱 실행 중 반경 3km 실시간 대구 도로상황 + 스마트폰 GPS 기반 자주 가는 위치/경로 자동 학습
                 LaunchedEffect(nearbyEnabled, nearbyRadiusKm, itsKey) {
                     if (!nearbyEnabled) return@LaunchedEffect
                     while (true) {
                         runCatching {
                             val gps = readLastKnownGps()
                             if (gps != null) {
+                                val label = StandaloneTrafficEngine.nearestDaeguLocationLabel(gps.first, gps.second)
+                                prefs.recordGpsForFrequentLearning(gps.first, gps.second, label, pinnedByUser = false)
                                 StandaloneTrafficEngine.evaluateNearbyRadius(
                                     context = this@MainActivity,
                                     userLat = gps.first,
@@ -170,6 +189,16 @@ class MainActivity : ComponentActivity() {
                         recentAlerts = alerts,
                         activeNav = activeNav,
                         userLatLng = readLastKnownGps()?.let { WaypointLatLng(it.first, it.second) },
+                        frequentPlaces = frequentPlaces,
+                        frequentCorridors = frequentCorridors,
+                        customAlertImagePath = customAlertImagePath,
+                        onAttachAlertImage = { imagePickerLauncher.launch("image/*") },
+                        onPinCurrentLocation = { lat, lng ->
+                            scope.launch {
+                                val label = StandaloneTrafficEngine.nearestDaeguLocationLabel(lat, lng)
+                                prefs.recordGpsForFrequentLearning(lat, lng, label, pinnedByUser = true)
+                            }
+                        },
                         onToggleNearby = { enabled ->
                             scope.launch {
                                 prefs.setNearby3kmEnabled(enabled)
@@ -252,6 +281,16 @@ class MainActivity : ComponentActivity() {
                         nearbyEnabled = nearbyEnabled,
                         nearbyRadiusKm = nearbyRadiusKm,
                         notificationsPaused = !notificationPolicy.enabled || notificationPolicy.isPaused(),
+                        frequentPlaces = frequentPlaces,
+                        frequentCorridors = frequentCorridors,
+                        customAlertImagePath = customAlertImagePath,
+                        onAttachAlertImage = { imagePickerLauncher.launch("image/*") },
+                        onPinCurrentLocation = { lat, lng ->
+                            scope.launch {
+                                val label = StandaloneTrafficEngine.nearestDaeguLocationLabel(lat, lng)
+                                prefs.recordGpsForFrequentLearning(lat, lng, label, pinnedByUser = true)
+                            }
+                        },
                         onTogglePauseNotifications = {
                             scope.launch {
                                 val pausedNow = !notificationPolicy.enabled || notificationPolicy.isPaused()
@@ -262,7 +301,13 @@ class MainActivity : ComponentActivity() {
                         onScanNearby = { lat, lng, bearing, speed ->
                             scope.launch {
                                 runCatching {
-                                    val allLive = StandaloneTrafficEngine.fetchDaeguAllLivePinpoints(itsKey)
+                                    val label = StandaloneTrafficEngine.nearestDaeguLocationLabel(lat, lng)
+                                    prefs.recordGpsForFrequentLearning(lat, lng, label, pinnedByUser = false)
+                                    val allLive = StandaloneTrafficEngine.fetchDaeguAllLivePinpoints(
+                                        itsApiKey = itsKey,
+                                        frequentPlaces = frequentPlaces,
+                                        frequentCorridors = frequentCorridors,
+                                    )
                                     if (allLive.isNotEmpty()) nearbyPinpoints = allLive
                                     StandaloneTrafficEngine.evaluateNearbyRadius(
                                         context = this@MainActivity,

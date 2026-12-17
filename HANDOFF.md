@@ -1,7 +1,7 @@
 # HANDOFF — Daegu Traffic Alert (T-800 HUD)
 
-- **갱신 시각:** 2026-12-16
-- **기준 빌드:** Android **`B38`** (`DTA-b38.apk`, GitHub Release `b38`)
+- **갱신 시각:** 2026-12-17
+- **기준 빌드:** Android **`B39`** (`DTA-b39.apk`, GitHub Release `b39`)
 - **저장소:** https://github.com/cinero21-lgtm/daegu-traffic-alert (private, default branch: `main`)
 
 ---
@@ -24,7 +24,8 @@
 | `B35` | **대시보드 내장 실시간 교통 핀포인트 지도 중심 구동 전환**: 앱 첫 화면(교통이벤트 알림 현황 대시보드) 최상단 핵심 영역에 실시간 Leaflet 핀포인트 지도 직접 배치 (`LeafletTrafficMapView` 공통 컴포넌트 분리, `requestDisallowInterceptTouchEvent`로 스크롤-지도 터치 충돌 방지, `mapReady` 타이밍 보강), 지도 아래 실시간 이벤트 문구 탭 시 대시보드 지도에서 즉시 핀포인트 포커스+팝업, `[전체화면]` 1탭 확장 | `LeafletTrafficMapView.kt`, `DashboardScreen.kt`, `DaeguMapScreen.kt`, `MainActivity.kt` |
 | `B36` | **대시보드 검은 화면(지도 미표현) 4중 원인 완벽 복구 (WebView 시도)** | `LeafletTrafficMapView.kt`, `daegu_map.html` |
 | `B37` | **WebView 완전 폐기 → 100% 순수 네이티브 Jetpack Compose GIS 지도 엔진 전면 전환(Pivot)**: 삼성폰에서 `AndroidView(WebView)` 자체가 검은 화면으로 실패하던 근본 원인을 완전히 제거. T-800 그래픽에서 실기기 렌더링이 이미 검증된 **순수 Compose `Canvas` + Kotlin `HttpURLConnection`/`BitmapFactory` + `LruCache`**로 아키텍처 전면 전환. ① 0ms 즉시 대구 벡터 간선도로·한글 지명 베이스 표시(절대 검은 화면 불가), ② 네이티브 HTTP 타일 로더(OSM 한글 타일 + Voyager 폴백 + 대구교통센터 공식 WMS 소통 투명 PNG 타일), ③ 한글 라벨 발광 핀포인트 + 네이티브 탭 팝업 카드 + `[+]/[-]` 줌 & 드래그 | `LeafletTrafficMapView.kt`, `StandaloneTrafficEngine.kt`, `DaeguMapScreen.kt` |
-| **`B38`** | **원클릭 `[◎ 내 위치]` 이동 + 두 손가락 핀치 줌(Pinch-to-Zoom) + `Z20.5` 초고배율 확대 (대시보드 & 전체화면 공통)**: 단일 `awaitEachGesture` 멀티터치 루프로 핀 탭·1손 드래그·2손 손가락 중심점 기준 60fps 연속 확대/축소 통합, 타일 `Z19` + 연속 오버줌 `Z20.5` 지원, 대시보드·전체화면 양쪽 모두 `[◎ 내 위치]` 원클릭 이동 및 하단 컨트롤 여백(`controlsBottomPadding=116.dp`) 정렬 | `LeafletTrafficMapView.kt`, `DaeguMapScreen.kt`, `DashboardScreen.kt` |
+| `B38` | **원클릭 `[◎ 내 위치]` 이동 + 두 손가락 핀치 줌(Pinch-to-Zoom) + `Z20.5` 초고배율 확대 (대시보드 & 전체화면 공통)**: 단일 `awaitEachGesture` 멀티터치 루프로 핀 탭·1손 드래그·2손 손가락 중심점 기준 60fps 연속 확대/축소 통합, 타일 `Z19` + 연속 오버줌 `Z20.5` 지원, 대시보드·전체화면 양쪽 모두 `[◎ 내 위치]` 원클릭 이동 및 하단 컨트롤 여백(`controlsBottomPadding=116.dp`) 정렬 | `LeafletTrafficMapView.kt`, `DaeguMapScreen.kt`, `DashboardScreen.kt` |
+| **`B39`** | **도로유형별 5단계 정체등급(극심=검정+적점멸 · 심함=적점멸 · 정체=주황 · 경미=노랑) + GPS 자주 가는 경로 학습 & 사용자 첨부 이미지 팝업 + 대형 지도 UI**: 고속도로/도시고속·국도/도심 일반도로별 평균속도 임계값과 극심정체 자체 정지보조신호(`CongestionGradeEvaluator` + JUnit 테스트) 적용, 폰 GPS 기반 자주 가는 위치·경로 자동 학습 및 원클릭 `[★ 위치등록]` + 출발시각 이벤트 `★` 우선 표시(`FrequentRouteTracker`), 갤러리 이미지 첨부(`[🖼첨부]`/`[🖼 팝업 이미지 변경]`) 영구 저장 및 핀 팝업 출력, 대시보드 지도 `440dp` 대형화 및 글자 안내 최소화 | `CongestionGradeEvaluator.kt`, `FrequentRouteTracker.kt`, `CongestionGradeEvaluatorTest.kt`, `StandaloneTrafficEngine.kt`, `LocalStorage.kt`, `LeafletTrafficMapView.kt`, `DashboardScreen.kt`, `DaeguMapScreen.kt`, `MainActivity.kt` |
 
 ---
 

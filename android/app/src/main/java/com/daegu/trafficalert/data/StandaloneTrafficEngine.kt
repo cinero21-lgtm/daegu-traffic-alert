@@ -4,8 +4,13 @@ import android.content.Context
 import android.net.Uri
 import com.daegu.trafficalert.domain.AlertEventKind
 import com.daegu.trafficalert.domain.CommuteProfile
+import com.daegu.trafficalert.domain.CongestionGradeEvaluator
+import com.daegu.trafficalert.domain.CongestionLevel
 import com.daegu.trafficalert.domain.DaeguRoutePresets
 import com.daegu.trafficalert.domain.DepartureCalculator
+import com.daegu.trafficalert.domain.FrequentCorridor
+import com.daegu.trafficalert.domain.FrequentPlace
+import com.daegu.trafficalert.domain.FrequentRouteTracker
 import com.daegu.trafficalert.domain.NearbyEventInput
 import com.daegu.trafficalert.domain.NearbyEventMatch
 import com.daegu.trafficalert.domain.NearbyRadiusEvaluator
@@ -58,6 +63,11 @@ data class LiveItsIncident(
     val sourceName: String = "대구교통센터",
     val timeRange: String = "",
     val severity: String = "",
+    val speedKmh: Double? = null,
+    val roadClass: String = "",
+    val congestionLevel: String = "",
+    val standstillScore: Int = 0,
+    val frequentRouteTag: String = "",
 )
 
 /**
@@ -246,9 +256,14 @@ object StandaloneTrafficEngine {
 
     /**
      * 경로 설정·GPS 유무·3km 범위와 무관하게 대구 전역의 실측 교통 이벤트
-     * (WFS 정체 링크 + 레이더 돌발 + 공식 돌발·공사 + ITS)를 수집해 지도 핀포인트로 반환한다.
+     * (WFS 5단계 정체 링크 + 레이더 돌발 + 공식 돌발·공사 + ITS)를 수집해
+     * 도로유형별 5단계 정체등급과 자주 가는 경로 매칭을 입혀 지도 핀포인트로 반환한다.
      */
-    suspend fun fetchDaeguAllLivePinpoints(itsApiKey: String = ""): List<LiveItsIncident> = withContext(Dispatchers.IO) {
+    suspend fun fetchDaeguAllLivePinpoints(
+        itsApiKey: String = "",
+        frequentPlaces: List<FrequentPlace> = emptyList(),
+        frequentCorridors: List<FrequentCorridor> = emptyList(),
+    ): List<LiveItsIncident> = withContext(Dispatchers.IO) {
         val (portalLinks, portalIncidents, _) = fetchDaeguPortalLive()
         val wfsCongested = fetchDaeguWfsCongestedLinks()
         val (_, itsIncidents, _) = if (itsApiKey.isNotBlank()) {
@@ -256,28 +271,61 @@ object StandaloneTrafficEngine {
         } else {
             Triple(emptyList(), emptyList(), false)
         }
-        val portalDelayPins = portalLinks.filter { it.distKm >= 0.8 && it.speedKmh <= 18.0 }.mapNotNull { link ->
+        val portalDelayPins = portalLinks.filter { it.distKm >= 0.8 }.mapNotNull { link ->
+            val assess = CongestionGradeEvaluator.evaluate(link.roadName, link.speedKmh)
+            if (assess.level == CongestionLevel.FREE) return@mapNotNull null
             val pt = resolveDaeguPinpoint(link.roadName) ?: return@mapNotNull null
             LiveItsIncident(
-                title = "${link.roadName} (${"%.1f".format(link.distKm)}km · ${link.speedKmh.roundToInt()}km/h 정체)",
-                category = "정체",
+                title = "${link.roadName} · ${assess.level.labelKo} (${assess.roadClass.labelKo} ${link.speedKmh.roundToInt()}km/h)",
+                category = assess.level.labelKo,
                 locationText = link.roadName,
                 lat = pt.first,
                 lng = pt.second,
-                isFullControl = false,
+                isFullControl = assess.level == CongestionLevel.EXTREME,
                 sourceName = "대구교통센터",
                 timeRange = currentHm(),
                 severity = "${link.speedKmh.roundToInt()}km/h",
+                speedKmh = link.speedKmh,
+                roadClass = assess.roadClass.labelKo,
+                congestionLevel = assess.level.name,
+                standstillScore = assess.standstillScore,
             )
         }
         (portalIncidents + itsIncidents + wfsCongested + portalDelayPins)
             .mapNotNull { inc ->
                 val lat = inc.lat ?: resolveDaeguPinpoint(inc.locationText)?.first ?: return@mapNotNull null
                 val lng = inc.lng ?: resolveDaeguPinpoint(inc.locationText)?.second ?: return@mapNotNull null
-                inc.copy(lat = lat, lng = lng)
+                val freqMatch = if (frequentPlaces.isNotEmpty() || frequentCorridors.isNotEmpty()) {
+                    FrequentRouteTracker.matchEvent(lat, lng, frequentPlaces, frequentCorridors)
+                } else {
+                    null
+                }
+                inc.copy(
+                    lat = lat,
+                    lng = lng,
+                    frequentRouteTag = freqMatch?.label ?: inc.frequentRouteTag,
+                )
             }
-            .distinctBy { "${it.locationText}_${it.category}" }
-            .take(35)
+            .distinctBy { "${it.locationText}_${it.congestionLevel.ifBlank { it.category }}" }
+            .sortedWith(
+                compareByDescending<LiveItsIncident> { it.frequentRouteTag.isNotBlank() }
+                    .thenByDescending { CongestionLevel.fromRaw(it.congestionLevel)?.rank ?: if (it.isFullControl) 4 else 2 }
+                    .thenByDescending { it.standstillScore }
+            )
+            .take(40)
+    }
+
+    fun nearestDaeguLocationLabel(lat: Double, lng: Double): String {
+        val nearest = pinpointTable.minByOrNull { (_, pt) ->
+            val dLat = pt.first - lat
+            val dLng = pt.second - lng
+            dLat * dLat + dLng * dLng
+        }
+        if (nearest != null) {
+            val dKm = FrequentRouteTracker.haversineKm(lat, lng, nearest.second.first, nearest.second.second)
+            if (dKm <= 2.2) return "${nearest.first} 인근"
+        }
+        return "대구 (${"%.3f".format(lat)}, ${"%.3f".format(lng)})"
     }
 
     /**
@@ -800,14 +848,15 @@ object StandaloneTrafficEngine {
 
     /**
      * 지도 위 빨강/노랑/초록 도로와 100% 동일한 원본 GeoServer WFS(atms3:moct_link)에서
-     * 현재 정체(link_info_cd='03') 상태인 대구 도로 링크의 정확한 GPS 좌표와 실측 속도를 수집한다.
+     * 현재 정체/서행(link_info_cd='03' 또는 '02') 상태인 대구 도로 링크의 정확한 GPS 좌표와 실측 속도를 수집하고,
+     * 도로유형(고속도로 / 도시고속·국도 / 도심 일반도로)별 5단계 정체등급을 판정한다.
      */
     private fun fetchDaeguWfsCongestedLinks(): List<LiveItsIncident> {
         return runCatching {
             val url = "https://car.daegu.go.kr:8443/geoserver/atms3/ows" +
                 "?service=WFS&version=1.0.0&request=GetFeature&typeName=atms3:moct_link" +
-                "&maxFeatures=60&srsName=EPSG:4326&outputFormat=application/json" +
-                "&cql_filter=link_info_cd%3D'03'%20AND%20link_speed%3E0"
+                "&maxFeatures=90&srsName=EPSG:4326&outputFormat=application/json" +
+                "&cql_filter=(link_info_cd%3D'03'%20OR%20link_info_cd%3D'02')%20AND%20link_speed%3E0"
             val json = httpGetJson(url)
             val feats = json.optJSONArray("features") ?: return emptyList()
             val out = mutableListOf<LiveItsIncident>()
@@ -817,9 +866,13 @@ object StandaloneTrafficEngine {
                 val f = feats.optJSONObject(i) ?: continue
                 val props = f.optJSONObject("properties") ?: continue
                 val road = props.optString("road_name", "").ifBlank { props.optString("link_nm", "") }.trim()
-                if (road.isBlank() || !seenRoads.add(road)) continue
+                if (road.isBlank()) continue
                 val spd = props.optDouble("link_speed", 0.0)
-                if (spd <= 0.0 || spd > 22.0) continue
+                if (spd <= 0.0) continue
+                val assess = CongestionGradeEvaluator.evaluate(roadName = road, speedKmh = spd)
+                if (assess.level == CongestionLevel.FREE) continue
+                val dedupKey = "${road}_${assess.level.name}"
+                if (!seenRoads.add(dedupKey)) continue
                 val coords = f.optJSONObject("geometry")
                     ?.optJSONArray("coordinates")
                     ?.optJSONArray(0)
@@ -827,22 +880,25 @@ object StandaloneTrafficEngine {
                 val lng = coords.optDouble(0, Double.NaN)
                 val lat = coords.optDouble(1, Double.NaN)
                 if (lat.isNaN() || lng.isNaN()) continue
-                val isSurge = spd <= 10.0
                 out.add(
                     LiveItsIncident(
-                        title = "$road 실측 ${spd.roundToInt()}km/h ${if (isSurge) "교통량 급증" else "정체"}",
-                        category = if (isSurge) "교통량 급증" else "정체",
+                        title = "$road · ${assess.level.labelKo} (${assess.roadClass.labelKo} ${spd.roundToInt()}km/h · 자유류대비 ${assess.freeFlowRatioPct}%)",
+                        category = assess.level.labelKo,
                         locationText = road,
                         lat = lat,
                         lng = lng,
-                        isFullControl = false,
+                        isFullControl = assess.level == CongestionLevel.EXTREME,
                         sourceName = "대구실측",
                         timeRange = nowHm,
                         severity = "${spd.roundToInt()}km/h",
+                        speedKmh = spd,
+                        roadClass = assess.roadClass.labelKo,
+                        congestionLevel = assess.level.name,
+                        standstillScore = assess.standstillScore,
                     )
                 )
             }
-            out
+            out.sortedByDescending { CongestionLevel.fromRaw(it.congestionLevel)?.rank ?: 0 }
         }.getOrDefault(emptyList())
     }
 
