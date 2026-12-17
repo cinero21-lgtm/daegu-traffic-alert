@@ -10,9 +10,17 @@
 
 ---
 
-## 최신 Android APK 다운로드
+## 최신 Android APK 다운로드 (로그인 불필요 · 바로 설치)
 
-👉 **[GitHub Releases 최신 버전 (`b47`) 다운로드](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/tag/b47)**
+👉 **[GitHub Releases 최신 버전 (`b47`) 다운로드](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/tag/b47)**  
+👉 **[APK 파일 바로 받기 (`DTA-b47.apk`)](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/download/b47/DTA-b47.apk)**
+
+<p align="left">
+  <img src="docs/qr_install_b47.png" width="220" alt="DTA b47 바로 설치 QR 코드" />
+</p>
+
+> 스마트폰 카메라로 위 QR 코드를 촬영하면 GitHub 로그인 없이 **`DTA-b47.apk`**가 바로 다운로드됩니다.  
+> 설치 시 *"출처를 알 수 없는 앱"* 안내가 나오면 **`설정 → 이 출처 허용`**을 켜고 **`설치`**를 눌러 주세요.
 
 | 플랫폼 | 파일명 | 설명 |
 | :--- | :--- | :--- |
