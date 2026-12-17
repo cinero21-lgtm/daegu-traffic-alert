@@ -1236,6 +1236,10 @@ object StandaloneTrafficEngine {
                     recommendedLeaveAt = warning.mode.badgeKo,
                     messageOneLine = "⚠️ ${warning.headline} · ${warning.detailOneLine}",
                 )
+                DrivingTtsAnnouncer.speak(
+                    context,
+                    "${warning.headline}입니다. ${warning.medianSpeedKmh?.let { "현재 시속 ${it.roundToInt()}킬로미터입니다." } ?: ""}"
+                )
             }
         }
     }

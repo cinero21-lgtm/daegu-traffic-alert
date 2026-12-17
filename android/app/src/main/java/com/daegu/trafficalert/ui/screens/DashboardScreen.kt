@@ -41,6 +41,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +90,8 @@ import com.daegu.trafficalert.domain.PlaceCongestionForecast
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
 import com.daegu.trafficalert.domain.WaypointLatLng
+import com.daegu.trafficalert.fcm.DrivingTtsAnnouncer
+import com.daegu.trafficalert.fcm.DrivingVoiceForegroundService
 import com.daegu.trafficalert.ui.components.DaeguCctvPlayerDialog
 import com.daegu.trafficalert.ui.components.LeafletTrafficMapView
 import com.daegu.trafficalert.ui.theme.T800Colors
@@ -254,6 +257,81 @@ fun DashboardScreen(
                         .semantics { role = Role.Button }
                         .clickable { onOpenSetup() }
                         .padding(horizontal = 8.dp, vertical = 5.dp),
+                )
+            }
+        }
+
+        // 백그라운드 고품질 무료 한국어 TTS 음성 주행 감시 바 (화면 꺼짐·타 내비 사용 중 동작 + 배터리 절약)
+        val bgVoiceRunning by DrivingVoiceForegroundService.isRunning.collectAsState()
+        val bgVoiceStatus by DrivingVoiceForegroundService.statusText.collectAsState()
+        val activeTtsLabel by DrivingTtsAnnouncer.activeVoiceLabel.collectAsState()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp)
+                .background(if (bgVoiceRunning) Color(0xFF0A2418) else T800Colors.BgPanel)
+                .border(
+                    1.dp,
+                    if (bgVoiceRunning) Color(0xFF00E676) else T800Colors.BorderMetal,
+                    RoundedCornerShape(8.dp),
+                )
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f).padding(end = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                Text(
+                    text = if (bgVoiceRunning) "🚗 $bgVoiceStatus" else "🚗 백그라운드 음성 주행 감시 (배터리 절약)",
+                    color = if (bgVoiceRunning) Color(0xFF00E676) else T800Colors.TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (bgVoiceRunning) "$activeTtsLabel · 정차 20분 시 자동 종료" else "화면 꺼짐·타 내비 중에도 전방 정체/돌발 무료 음성 보고",
+                    color = T800Colors.TextMuted,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "🎙 테스트",
+                    color = T800Colors.HudCyan,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(T800Colors.BgPrimary)
+                        .border(1.dp, T800Colors.HudCyan, RoundedCornerShape(6.dp))
+                        .semantics { role = Role.Button }
+                        .clickable { DrivingTtsAnnouncer.speakTest(context) }
+                        .padding(horizontal = 7.dp, vertical = 6.dp),
+                )
+                Text(
+                    text = if (bgVoiceRunning) "■ 중지" else "▶ 시작",
+                    color = Color(0xFF09090B),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (bgVoiceRunning) T800Colors.HudDanger else Color(0xFF00E676))
+                        .semantics { role = Role.Button }
+                        .clickable {
+                            if (bgVoiceRunning) {
+                                DrivingVoiceForegroundService.stop(context)
+                            } else {
+                                DrivingVoiceForegroundService.start(context)
+                            }
+                        }
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
                 )
             }
         }
