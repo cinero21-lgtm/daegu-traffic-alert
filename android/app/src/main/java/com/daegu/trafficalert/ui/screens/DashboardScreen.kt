@@ -73,17 +73,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.daegu.trafficalert.domain.CctvMatcher
 import com.daegu.trafficalert.domain.CongestionLevel
 import com.daegu.trafficalert.domain.DaeguCctvNode
+import com.daegu.trafficalert.domain.ForwardExpresswayWarning
 import com.daegu.trafficalert.domain.FrequentCorridor
 import com.daegu.trafficalert.domain.FrequentPlace
 import com.daegu.trafficalert.domain.FreshnessState
 import com.daegu.trafficalert.domain.IsoTimeLabel
+import com.daegu.trafficalert.domain.MatchedCctv
 import com.daegu.trafficalert.domain.NotificationPolicy
 import com.daegu.trafficalert.domain.PlaceCongestionForecast
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.TrafficGrade
 import com.daegu.trafficalert.domain.WaypointLatLng
+import com.daegu.trafficalert.ui.components.DaeguCctvPlayerDialog
 import com.daegu.trafficalert.ui.components.LeafletTrafficMapView
 import com.daegu.trafficalert.ui.theme.T800Colors
 import com.daegu.trafficalert.ui.theme.T800HudPanel
@@ -110,6 +114,7 @@ fun DashboardScreen(
     frequentPlaces: List<FrequentPlace> = emptyList(),
     frequentCorridors: List<FrequentCorridor> = emptyList(),
     placeForecasts: Map<String, PlaceCongestionForecast> = emptyMap(),
+    forwardWarning: ForwardExpresswayWarning? = null,
     cctvCatalog: List<DaeguCctvNode> = emptyList(),
     customAlertImagePath: String? = null,
     sourceTelemetry: LiveSourceTelemetry = LiveSourceTelemetry(),
@@ -421,6 +426,77 @@ fun DashboardScreen(
                 }
             }
 
+            // 전방 고속화도로 정체 조짐 조기 경보 배너 (주행 중 감지 시 표시 + CCTV 원클릭)
+            var dashForwardCctvTitle by remember { mutableStateOf<String?>(null) }
+            var dashForwardCctvs by remember { mutableStateOf<List<MatchedCctv>>(emptyList()) }
+            if (forwardWarning != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp)
+                        .background(Color(0xEC1B1108))
+                        .border(1.dp, T800Colors.HudAmber, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "⚠ ${forwardWarning.headline}",
+                            color = T800Colors.HudAmber,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = forwardWarning.detailOneLine,
+                            color = T800Colors.TextPrimary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = "📹 CCTV",
+                        color = Color(0xFF09090B),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(T800Colors.HudAmber)
+                            .semantics { role = Role.Button }
+                            .clickable {
+                                val near = CctvMatcher.findNearby(
+                                    lat = forwardWarning.lat,
+                                    lng = forwardWarning.lng,
+                                    catalog = cctvCatalog,
+                                    maxRadiusKm = 2.0,
+                                    maxCount = 3,
+                                )
+                                if (near.isNotEmpty()) {
+                                    dashForwardCctvTitle = "${forwardWarning.roadName} 전방 CCTV"
+                                    dashForwardCctvs = near
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
+            }
+            val fwdCctvTitle = dashForwardCctvTitle
+            if (fwdCctvTitle != null && dashForwardCctvs.isNotEmpty()) {
+                DaeguCctvPlayerDialog(
+                    pinTitle = fwdCctvTitle,
+                    matchedCctvs = dashForwardCctvs,
+                    initialIndex = 0,
+                    onDismiss = {
+                        dashForwardCctvTitle = null
+                        dashForwardCctvs = emptyList()
+                    },
+                )
+            }
+
             // 실시간 ATMS + ITS 연결 상태 및 자주 가는 위치/경로 관리 버튼 1줄 표시
             Row(
                 modifier = Modifier
@@ -429,8 +505,11 @@ fun DashboardScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val filterSuffix = if (sourceTelemetry.rawWfsLinkCount > 0) {
+                    " · 필터 ${sourceTelemetry.rawWfsLinkCount}→검증${sourceTelemetry.verifiedWfsRoadCount}"
+                } else ""
                 Text(
-                    text = "📡 ${sourceTelemetry.itsStatusText}",
+                    text = "📡 ${sourceTelemetry.itsStatusText}$filterSuffix",
                     color = if (sourceTelemetry.itsCctvCount > 0 || sourceTelemetry.itsLinkCount > 0) Color(0xFF00E676) else T800Colors.TextMuted,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,

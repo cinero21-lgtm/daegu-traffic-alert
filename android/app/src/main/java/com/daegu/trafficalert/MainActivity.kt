@@ -98,6 +98,7 @@ class MainActivity : ComponentActivity() {
                 val sourceTelemetry by StandaloneTrafficEngine.telemetryFlow.collectAsState()
                 val cctvCatalog by StandaloneTrafficEngine.cctvCatalogFlow.collectAsState()
                 val placeForecasts by StandaloneTrafficEngine.placeForecastsFlow.collectAsState()
+                val forwardWarning by StandaloneTrafficEngine.forwardWarningFlow.collectAsState()
                 val alerts by alertDao.observeRecentAlerts().collectAsState(initial = emptyList())
                 val imagePickerLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.GetContent()
@@ -166,14 +167,18 @@ class MainActivity : ComponentActivity() {
                     if (!nearbyEnabled) return@LaunchedEffect
                     while (true) {
                         runCatching {
-                            val gps = readLastKnownGps()
-                            if (gps != null) {
-                                val label = StandaloneTrafficEngine.nearestDaeguLocationLabel(gps.first, gps.second)
-                                prefs.recordGpsForFrequentLearning(gps.first, gps.second, label, pinnedByUser = false)
+                            val loc = readLastKnownLocation()
+                            if (loc != null) {
+                                val speedKmh = if (loc.hasSpeed()) (loc.speed * 3.6f).toInt() else null
+                                val bearingDeg = if (loc.hasBearing()) loc.bearing else null
+                                val label = StandaloneTrafficEngine.nearestDaeguLocationLabel(loc.latitude, loc.longitude)
+                                prefs.recordGpsForFrequentLearning(loc.latitude, loc.longitude, label, pinnedByUser = false, speedKmh = speedKmh)
                                 StandaloneTrafficEngine.evaluateNearbyRadius(
                                     context = this@MainActivity,
-                                    userLat = gps.first,
-                                    userLng = gps.second,
+                                    userLat = loc.latitude,
+                                    userLng = loc.longitude,
+                                    userBearingDeg = bearingDeg,
+                                    userSpeedKmh = speedKmh,
                                     radiusKm = nearbyRadiusKm.toDouble(),
                                     itsApiKey = itsKey,
                                     fireAlertIfNeeded = true,
@@ -216,6 +221,7 @@ class MainActivity : ComponentActivity() {
                         frequentPlaces = frequentPlaces,
                         frequentCorridors = frequentCorridors,
                         placeForecasts = placeForecasts,
+                        forwardWarning = forwardWarning,
                         cctvCatalog = cctvCatalog,
                         customAlertImagePath = customAlertImagePath,
                         sourceTelemetry = sourceTelemetry,
@@ -334,6 +340,8 @@ class MainActivity : ComponentActivity() {
                         frequentPlaces = frequentPlaces,
                         frequentCorridors = frequentCorridors,
                         placeForecasts = placeForecasts,
+                        forwardWarning = forwardWarning,
+                        sourceTelemetry = sourceTelemetry,
                         cctvCatalog = cctvCatalog,
                         customAlertImagePath = customAlertImagePath,
                         onAttachAlertImage = { imagePickerLauncher.launch("image/*") },
@@ -488,15 +496,20 @@ class MainActivity : ComponentActivity() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun readLastKnownGps(): Pair<Double, Double>? {
+    private fun readLastKnownLocation(): android.location.Location? {
         val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!fine && !coarse) return null
         val manager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
-        val loc = runCatching {
+        return runCatching {
             manager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
                 ?: manager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-        }.getOrNull() ?: return null
+        }.getOrNull()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun readLastKnownGps(): Pair<Double, Double>? {
+        val loc = readLastKnownLocation() ?: return null
         return loc.latitude to loc.longitude
     }
 }

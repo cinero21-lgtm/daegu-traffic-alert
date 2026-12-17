@@ -73,8 +73,10 @@ import androidx.core.content.ContextCompat
 import com.daegu.trafficalert.data.ActiveNavigationSession
 import com.daegu.trafficalert.data.CachedAlertEntity
 import com.daegu.trafficalert.data.LiveItsIncident
+import com.daegu.trafficalert.data.LiveSourceTelemetry
 import com.daegu.trafficalert.domain.DaeguCctvNode
 import com.daegu.trafficalert.domain.DaeguRoutePresets
+import com.daegu.trafficalert.domain.ForwardExpresswayWarning
 import com.daegu.trafficalert.domain.FrequentCorridor
 import com.daegu.trafficalert.domain.FrequentPlace
 import com.daegu.trafficalert.domain.PlaceCongestionForecast
@@ -165,6 +167,8 @@ fun DaeguMapScreen(
     frequentPlaces: List<FrequentPlace> = emptyList(),
     frequentCorridors: List<FrequentCorridor> = emptyList(),
     placeForecasts: Map<String, PlaceCongestionForecast> = emptyMap(),
+    forwardWarning: ForwardExpresswayWarning? = null,
+    sourceTelemetry: LiveSourceTelemetry = LiveSourceTelemetry(),
     cctvCatalog: List<DaeguCctvNode> = emptyList(),
     customAlertImagePath: String? = null,
     onAttachAlertImage: () -> Unit = {},
@@ -606,7 +610,11 @@ fun DaeguMapScreen(
                 Text("● 정체", color = Color(0xFFFF1744), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
             }
             Text(
-                text = "핀포인트 ${mergedPinpoints.size}건 표시 중 · 탭하여 상세 확인",
+                text = if (sourceTelemetry.rawWfsLinkCount > 0) {
+                    "핀 ${mergedPinpoints.size}건 · 필터 ${sourceTelemetry.rawWfsLinkCount}→검증${sourceTelemetry.verifiedWfsRoadCount}"
+                } else {
+                    "핀포인트 ${mergedPinpoints.size}건 표시 중 · 탭하여 상세 확인"
+                },
                 color = if (mergedPinpoints.isNotEmpty()) T800Colors.HudAmber else T800Colors.TextMuted,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
@@ -789,6 +797,73 @@ fun DaeguMapScreen(
                     nearbyCctvDialogList = emptyList()
                 },
             )
+        }
+
+        // 3.65) 전방 고속화도로(신천대로·신천동로 등) 정체 조짐 조기 경보 배너 + CCTV 원클릭 확인
+        if (forwardWarning != null && !showHistoryLog) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 10.dp, end = 10.dp, bottom = 114.dp)
+                    .fillMaxWidth()
+                    .background(Color(0xEC1B1108))
+                    .border(1.5.dp, T800Colors.HudAmber, RectangleShape)
+                    .clickable {
+                        autoFollow = false
+                        focusedLatLng = WaypointLatLng(forwardWarning.lat, forwardWarning.lng)
+                    }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "⚠ ${forwardWarning.headline}",
+                        color = T800Colors.HudAmber,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = forwardWarning.detailOneLine,
+                        color = T800Colors.TextPrimary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = "📹 CCTV",
+                    color = T800Colors.BgPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                        .background(T800Colors.HudAmber)
+                        .semantics { role = Role.Button }
+                        .clickable {
+                            autoFollow = false
+                            focusedLatLng = WaypointLatLng(forwardWarning.lat, forwardWarning.lng)
+                            val near = CctvMatcher.findNearby(
+                                lat = forwardWarning.lat,
+                                lng = forwardWarning.lng,
+                                catalog = cctvCatalog,
+                                maxRadiusKm = 2.0,
+                                maxCount = 3,
+                            )
+                            if (near.isNotEmpty()) {
+                                nearbyCctvDialogTitle = "${forwardWarning.roadName} 전방 CCTV"
+                                nearbyCctvDialogList = near
+                                nearbyCctvDialogInitialIdx = 0
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+            }
         }
 
         // 3.7) 실시간 현황 기록 패널 ([기록] 버튼 탭 시 최근 알림·감지 이력을 한눈에 확인하고 탭으로 핀포인트 이동)

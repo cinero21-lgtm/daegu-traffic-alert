@@ -8,10 +8,15 @@ import com.daegu.trafficalert.domain.CommuteProfile
 import com.daegu.trafficalert.domain.CongestionForecastEngine
 import com.daegu.trafficalert.domain.CongestionGradeEvaluator
 import com.daegu.trafficalert.domain.CongestionLevel
+import com.daegu.trafficalert.domain.CongestionTruthFilter
 import com.daegu.trafficalert.domain.DaeguCctvNode
 import com.daegu.trafficalert.domain.DaeguRoutePresets
 import com.daegu.trafficalert.domain.DepartureCalculator
+import com.daegu.trafficalert.domain.DrivingTelemetry
 import com.daegu.trafficalert.domain.ForecastLevel
+import com.daegu.trafficalert.domain.ForwardExpresswayDetector
+import com.daegu.trafficalert.domain.ForwardExpresswayWarning
+import com.daegu.trafficalert.domain.ForwardIncidentSignal
 import com.daegu.trafficalert.domain.FrequentCorridor
 import com.daegu.trafficalert.domain.FrequentPlace
 import com.daegu.trafficalert.domain.FrequentRouteTracker
@@ -22,9 +27,12 @@ import com.daegu.trafficalert.domain.NearbyRadiusEvaluator
 import com.daegu.trafficalert.domain.NearbyTrafficSignal
 import com.daegu.trafficalert.domain.NotificationPolicyEvaluator
 import com.daegu.trafficalert.domain.PlaceCongestionForecast
+import com.daegu.trafficalert.domain.RawWfsRoadLink
+import com.daegu.trafficalert.domain.RoadCycleRecord
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
 import com.daegu.trafficalert.domain.SpeedObservation
 import com.daegu.trafficalert.domain.TrafficGrade
+import com.daegu.trafficalert.domain.VerifiedCongestedRoad
 import com.daegu.trafficalert.domain.WaypointLatLng
 import java.util.concurrent.ConcurrentHashMap
 import com.daegu.trafficalert.fcm.TrafficNotifier
@@ -89,6 +97,8 @@ data class LiveSourceTelemetry(
     val itsCctvCount: Int = 0,
     val itsLinkCount: Int = 0,
     val itsIncidentCount: Int = 0,
+    val rawWfsLinkCount: Int = 0,
+    val verifiedWfsRoadCount: Int = 0,
     val itsStatusText: String = "대구 ATMS 단독 (ITS 키 미입력)",
 )
 
@@ -104,7 +114,15 @@ object StandaloneTrafficEngine {
     val cctvCatalogFlow: StateFlow<List<DaeguCctvNode>> = _cctvCatalogFlow.asStateFlow()
     private val _placeForecastsFlow = MutableStateFlow<Map<String, PlaceCongestionForecast>>(emptyMap())
     val placeForecastsFlow: StateFlow<Map<String, PlaceCongestionForecast>> = _placeForecastsFlow.asStateFlow()
+    private val _forwardWarningFlow = MutableStateFlow<ForwardExpresswayWarning?>(null)
+    val forwardWarningFlow: StateFlow<ForwardExpresswayWarning?> = _forwardWarningFlow.asStateFlow()
     private val placeSpeedHistory = ConcurrentHashMap<String, MutableList<SpeedObservation>>()
+    private val forwardCooldowns = ConcurrentHashMap<String, Long>()
+    private val wfsLock = Any()
+    @Volatile
+    private var wfsCycleHistory: Map<String, RoadCycleRecord> = emptyMap()
+    @Volatile
+    private var lastVerifiedWfsRoads: List<VerifiedCongestedRoad> = emptyList()
     private val cctvFetchLock = Any()
     @Volatile
     private var cachedCctvCatalog: List<DaeguCctvNode> = emptyList()
@@ -301,7 +319,8 @@ object StandaloneTrafficEngine {
         frequentCorridors: List<FrequentCorridor> = emptyList(),
     ): List<LiveItsIncident> = withContext(Dispatchers.IO) {
         val (portalLinks, portalIncidents, _) = fetchDaeguPortalLive()
-        val wfsCongested = fetchDaeguWfsCongestedLinks()
+        val officialRoads = portalIncidents.map { it.locationText }.filter { it.isNotBlank() }.toSet()
+        val wfsCongested = fetchDaeguWfsCongestedLinks(officialRoads)
         val cctvCatalog = fetchDaeguCctvCatalog(itsApiKey = itsApiKey)
         val catalogLoaded = cctvCatalog.isNotEmpty()
         val (itsLinks, itsIncidents, itsOk) = if (itsApiKey.isNotBlank()) {
@@ -321,25 +340,33 @@ object StandaloneTrafficEngine {
             itsIncidentCount = itsIncidents.size,
             itsStatusText = itsStatus,
         )
-        val portalDelayPins = portalLinks.filter { it.distKm >= 0.8 }.mapNotNull { link ->
-            val assess = CongestionGradeEvaluator.evaluate(link.roadName, link.speedKmh)
-            if (assess.level == CongestionLevel.FREE) return@mapNotNull null
-            val pt = resolveDaeguPinpoint(link.roadName) ?: return@mapNotNull null
-            LiveItsIncident(
-                title = "${link.roadName} · ${assess.level.labelKo} (${assess.roadClass.labelKo} ${link.speedKmh.roundToInt()}km/h)",
-                category = assess.level.labelKo,
-                locationText = link.roadName,
-                lat = pt.first,
-                lng = pt.second,
-                isFullControl = assess.level == CongestionLevel.EXTREME,
-                sourceName = "대구교통센터",
-                timeRange = currentHm(),
-                severity = "${link.speedKmh.roundToInt()}km/h",
-                speedKmh = link.speedKmh,
-                roadClass = assess.roadClass.labelKo,
-                congestionLevel = assess.level.name,
-                standstillScore = assess.standstillScore,
-            )
+        val curHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val isLateNight = curHour >= 23 || curHour < 6
+        // getDelayTrafficInfo 는 정수 분 반올림으로 일반 시내 신호대기도 지체로 오탐하므로,
+        // 심야 제외 + 1.2km 이상 구간 + 12km/h 이하 명백한 정체만 보조 핀으로 제한한다.
+        val portalDelayPins = if (isLateNight) {
+            emptyList()
+        } else {
+            portalLinks.filter { it.distKm >= 1.2 && it.speedKmh <= 12.0 }.mapNotNull { link ->
+                val assess = CongestionGradeEvaluator.evaluate(link.roadName, link.speedKmh)
+                if (assess.level.rank < CongestionLevel.SEVERE.rank) return@mapNotNull null
+                val pt = resolveDaeguPinpoint(link.roadName) ?: return@mapNotNull null
+                LiveItsIncident(
+                    title = "${link.roadName} · ${assess.level.labelKo} (${assess.roadClass.labelKo} ${link.speedKmh.roundToInt()}km/h)",
+                    category = assess.level.labelKo,
+                    locationText = link.roadName,
+                    lat = pt.first,
+                    lng = pt.second,
+                    isFullControl = assess.level == CongestionLevel.EXTREME,
+                    sourceName = "대구교통센터",
+                    timeRange = currentHm(),
+                    severity = "${link.speedKmh.roundToInt()}km/h",
+                    speedKmh = link.speedKmh,
+                    roadClass = assess.roadClass.labelKo,
+                    congestionLevel = assess.level.name,
+                    standstillScore = assess.standstillScore,
+                )
+            }
         }
         (portalIncidents + itsIncidents + wfsCongested + portalDelayPins)
             .mapNotNull { inc ->
@@ -498,12 +525,25 @@ object StandaloneTrafficEngine {
         }
 
         val (portalLinks, portalIncidents, _) = fetchDaeguPortalLive()
-        val wfsCongested = fetchDaeguWfsCongestedLinks()
+        val officialRoads = portalIncidents.map { it.locationText }.filter { it.isNotBlank() }.toSet()
+        val wfsCongested = fetchDaeguWfsCongestedLinks(officialRoads)
         val (itsLinks, itsIncidents, _) = if (itsApiKey.isNotBlank()) {
             fetchItsLive(itsApiKey)
         } else {
             Triple(emptyList(), emptyList(), false)
         }
+
+        // 포그라운드 주행 텔레메트리 기반 전방 고속화도로(신천대로·신천동로 등) 조기 경보 평가
+        evaluateForwardExpresswayWarning(
+            context = context,
+            prefs = prefs,
+            userLat = userLat,
+            userLng = userLng,
+            userSpeedKmh = userSpeedKmh,
+            userBearingDeg = userBearingDeg,
+            incidents = portalIncidents + itsIncidents,
+            fireAlertIfNeeded = fireAlertIfNeeded,
+        )
 
         val currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         val isLateNight = currentHour >= 23 || currentHour < 6
@@ -998,20 +1038,20 @@ object StandaloneTrafficEngine {
 
     /**
      * 지도 위 빨강/노랑/초록 도로와 100% 동일한 원본 GeoServer WFS(atms3:moct_link)에서
-     * 현재 정체/서행(link_info_cd='03' 또는 '02') 상태인 대구 도로 링크의 정확한 GPS 좌표와 실측 속도를 수집하고,
-     * 도로유형(고속도로 / 도시고속·국도 / 도심 일반도로)별 5단계 정체등급을 판정한다.
+     * 현재 정체/서행(link_info_cd='03' 또는 '02') 링크를 수집하고,
+     * 3중 진위 필터(도로규격 + 동일 도로 2링크 이상 중앙값 + 2주기 지속성)를 통과한 구간만 반환한다.
      */
-    private fun fetchDaeguWfsCongestedLinks(): List<LiveItsIncident> {
+    private fun fetchDaeguWfsCongestedLinks(
+        officialIncidentRoads: Set<String> = emptySet(),
+    ): List<LiveItsIncident> {
         return runCatching {
             val url = "https://car.daegu.go.kr:8443/geoserver/atms3/ows" +
                 "?service=WFS&version=1.0.0&request=GetFeature&typeName=atms3:moct_link" +
-                "&maxFeatures=90&srsName=EPSG:4326&outputFormat=application/json" +
+                "&maxFeatures=240&srsName=EPSG:4326&outputFormat=application/json" +
                 "&cql_filter=(link_info_cd%3D'03'%20OR%20link_info_cd%3D'02')%20AND%20link_speed%3E0"
             val json = httpGetJson(url)
             val feats = json.optJSONArray("features") ?: return emptyList()
-            val out = mutableListOf<LiveItsIncident>()
-            val seenRoads = mutableSetOf<String>()
-            val nowHm = currentHm()
+            val rawLinks = mutableListOf<RawWfsRoadLink>()
             for (i in 0 until feats.length()) {
                 val f = feats.optJSONObject(i) ?: continue
                 val props = f.optJSONObject("properties") ?: continue
@@ -1019,10 +1059,10 @@ object StandaloneTrafficEngine {
                 if (road.isBlank()) continue
                 val spd = props.optDouble("link_speed", 0.0)
                 if (spd <= 0.0) continue
-                val assess = CongestionGradeEvaluator.evaluate(roadName = road, speedKmh = spd)
-                if (assess.level == CongestionLevel.FREE) continue
-                val dedupKey = "${road}_${assess.level.name}"
-                if (!seenRoads.add(dedupKey)) continue
+                val linkId = props.optString("link_id", "lnk_$i")
+                val roadRank = props.optString("road_rank", "").trim()
+                val lanes = props.optInt("lanes", 0)
+                val maxSpd = props.optDouble("max_spd", 0.0)
                 val coords = f.optJSONObject("geometry")
                     ?.optJSONArray("coordinates")
                     ?.optJSONArray(0)
@@ -1030,26 +1070,128 @@ object StandaloneTrafficEngine {
                 val lng = coords.optDouble(0, Double.NaN)
                 val lat = coords.optDouble(1, Double.NaN)
                 if (lat.isNaN() || lng.isNaN()) continue
-                out.add(
-                    LiveItsIncident(
-                        title = "$road · ${assess.level.labelKo} (${assess.roadClass.labelKo} ${spd.roundToInt()}km/h · 자유류대비 ${assess.freeFlowRatioPct}%)",
-                        category = assess.level.labelKo,
-                        locationText = road,
+                rawLinks.add(
+                    RawWfsRoadLink(
+                        linkId = linkId,
+                        roadName = road,
+                        roadRank = roadRank,
+                        lanes = lanes,
+                        maxSpeedKmh = maxSpd,
+                        speedKmh = spd,
                         lat = lat,
                         lng = lng,
-                        isFullControl = assess.level == CongestionLevel.EXTREME,
-                        sourceName = "대구실측",
-                        timeRange = nowHm,
-                        severity = "${spd.roundToInt()}km/h",
-                        speedKmh = spd,
-                        roadClass = assess.roadClass.labelKo,
-                        congestionLevel = assess.level.name,
-                        standstillScore = assess.standstillScore,
                     )
                 )
             }
-            out.sortedByDescending { CongestionLevel.fromRaw(it.congestionLevel)?.rank ?: 0 }
+            val nowMs = System.currentTimeMillis()
+            val filterResult = synchronized(wfsLock) {
+                val res = CongestionTruthFilter.filter(
+                    rawLinks = rawLinks,
+                    previousHistory = wfsCycleHistory,
+                    nowMs = nowMs,
+                    officialIncidentRoads = officialIncidentRoads,
+                )
+                wfsCycleHistory = res.updatedHistory
+                lastVerifiedWfsRoads = res.verifiedRoads
+                res
+            }
+            _telemetryFlow.value = _telemetryFlow.value.copy(
+                rawWfsLinkCount = filterResult.rawLinkCount,
+                verifiedWfsRoadCount = filterResult.verifiedRoads.size,
+            )
+            val nowHm = currentHm()
+            filterResult.verifiedRoads.map { road ->
+                val assess = road.assessment
+                val spdInt = road.medianSpeedKmh.roundToInt()
+                LiveItsIncident(
+                    title = "${road.roadName} · ${assess.level.labelKo} (${assess.roadClass.labelKo} ${spdInt}km/h · ${road.congestedLinkCount}구간 검증)",
+                    category = assess.level.labelKo,
+                    locationText = road.roadName,
+                    lat = road.lat,
+                    lng = road.lng,
+                    isFullControl = assess.level == CongestionLevel.EXTREME,
+                    sourceName = "대구실측(검증)",
+                    timeRange = nowHm,
+                    severity = "${spdInt}km/h",
+                    speedKmh = road.medianSpeedKmh,
+                    roadClass = assess.roadClass.labelKo,
+                    congestionLevel = assess.level.name,
+                    standstillScore = assess.standstillScore,
+                )
+            }
         }.getOrDefault(emptyList())
+    }
+
+    private suspend fun evaluateForwardExpresswayWarning(
+        context: Context,
+        prefs: TrafficPreferencesStore,
+        userLat: Double,
+        userLng: Double,
+        userSpeedKmh: Int?,
+        userBearingDeg: Float?,
+        incidents: List<LiveItsIncident>,
+        fireAlertIfNeeded: Boolean,
+    ) {
+        val speedKmh = userSpeedKmh?.toDouble() ?: 0.0
+        val bearing = userBearingDeg?.toDouble()?.takeIf { speedKmh >= 15.0 }
+        val verifiedRoads = lastVerifiedWfsRoads
+        val nowMs = System.currentTimeMillis()
+        val cal = Calendar.getInstance()
+        val dow = cal.get(Calendar.DAY_OF_WEEK)
+        val isWeekday = dow != Calendar.SATURDAY && dow != Calendar.SUNDAY
+        val hourOfDay = cal.get(Calendar.HOUR_OF_DAY)
+
+        // 고속화도로 요일×시간대 온디바이스 기준선 조회 및 EMA 누적
+        val baselines = mutableMapOf<String, Double>()
+        for (road in verifiedRoads) {
+            if (!road.isExpresswayOrHighway) continue
+            val key = "road_${road.roadName}"
+            prefs.getPlaceHourBaseline(key, isWeekday, hourOfDay)?.let { baselines[road.roadName] = it }
+            runCatching { prefs.updatePlaceHourBaseline(key, isWeekday, hourOfDay, road.medianSpeedKmh) }
+        }
+
+        val forwardIncidents = incidents.mapNotNull { inc ->
+            val la = inc.lat ?: return@mapNotNull null
+            val ln = inc.lng ?: return@mapNotNull null
+            ForwardIncidentSignal(
+                title = inc.title,
+                roadName = inc.locationText,
+                lat = la,
+                lng = ln,
+                isOfficialOrRadar = inc.sourceName.contains("교통센터") || inc.sourceName.contains("레이더") || inc.sourceName.contains("ITS"),
+            )
+        }
+
+        val warning = ForwardExpresswayDetector.evaluate(
+            telemetry = DrivingTelemetry(
+                lat = userLat,
+                lng = userLng,
+                speedKmh = speedKmh,
+                bearingDeg = bearing,
+            ),
+            verifiedRoads = verifiedRoads,
+            incidents = forwardIncidents,
+            historicalBaselineByRoad = baselines,
+        )
+        _forwardWarningFlow.value = warning
+
+        if (warning != null && fireAlertIfNeeded) {
+            val policy = prefs.notificationPolicyFlow.first()
+            val quiet = prefs.quietModeFlow.first()
+            val allowed = !quiet && NotificationPolicyEvaluator.shouldAllow(policy, AlertEventKind.CONGESTION, currentHm())
+            val lastFired = forwardCooldowns[warning.cooldownKey] ?: 0L
+            val cooldownMs = warning.cooldownMin * 60_000L
+            if (allowed && (nowMs - lastFired) >= cooldownMs) {
+                forwardCooldowns[warning.cooldownKey] = nowMs
+                TrafficNotifier.show(
+                    context = context,
+                    grade = TrafficGrade.WARNING,
+                    deltaMin = 0,
+                    recommendedLeaveAt = warning.mode.badgeKo,
+                    messageOneLine = "⚠️ ${warning.headline} · ${warning.detailOneLine}",
+                )
+            }
+        }
     }
 
     private data class OsrmRouteResult(
