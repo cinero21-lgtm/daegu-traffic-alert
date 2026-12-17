@@ -354,9 +354,9 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "■극심(검정)",
+                            text = "■극심",
                             color = Color.White,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.ExtraBold,
@@ -365,9 +365,10 @@ fun DashboardScreen(
                                 .border(1.dp, Color(0xFFFF1744), RectangleShape)
                                 .padding(horizontal = 4.dp, vertical = 1.dp),
                         )
-                        Text("●심함(적점멸)", color = Color(0xFFFF1744), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("●심함", color = Color(0xFFFF1744), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
                         Text("●정체", color = Color(0xFFF97316), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         Text("●경미", color = Color(0xFFEAB308), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text("⚪CCTV없음", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         Text("★자주길", color = Color(0xFFFFD54F), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                 }

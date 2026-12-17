@@ -293,6 +293,7 @@ private data class DrawnPinScreenPos(
     val borderColor: Color,
     val isFlashing: Boolean,
     val isExtremeBlack: Boolean,
+    val isNoCctvWhite: Boolean,
     val distKm: Double,
 )
 
@@ -302,18 +303,21 @@ private data class PinVisualStyle(
     val ringColor: Color,
     val isFlashing: Boolean,
     val isExtremeBlack: Boolean,
+    val isNoCctvWhite: Boolean,
 )
 
 private fun resolvePinVisualStyle(inc: LiveItsIncident): PinVisualStyle {
+    val noCctv = inc.cctvCatalogLoaded && inc.nearbyCctvs.isEmpty()
     val level = CongestionLevel.fromRaw(inc.congestionLevel)
-    if (level != null) {
-        return when (level) {
+    val base = if (level != null) {
+        when (level) {
             CongestionLevel.EXTREME -> PinVisualStyle(
                 badge = "극심정체",
                 fillColor = Color(0xFF09090B),      // 극심한 정체: 검정색 코어
                 ringColor = Color(0xFFFF1744),      // + 강렬한 붉은색 이중 고속 점멸
                 isFlashing = true,
                 isExtremeBlack = true,
+                isNoCctvWhite = false,
             )
             CongestionLevel.SEVERE -> PinVisualStyle(
                 badge = "심한정체",
@@ -321,6 +325,7 @@ private fun resolvePinVisualStyle(inc: LiveItsIncident): PinVisualStyle {
                 ringColor = Color(0xFFFF1744),      // + 고속 점멸
                 isFlashing = true,
                 isExtremeBlack = false,
+                isNoCctvWhite = false,
             )
             CongestionLevel.MODERATE -> PinVisualStyle(
                 badge = "정체",
@@ -328,6 +333,7 @@ private fun resolvePinVisualStyle(inc: LiveItsIncident): PinVisualStyle {
                 ringColor = Color(0xFFF97316),
                 isFlashing = false,
                 isExtremeBlack = false,
+                isNoCctvWhite = false,
             )
             CongestionLevel.LIGHT -> PinVisualStyle(
                 badge = "경미정체",
@@ -335,6 +341,7 @@ private fun resolvePinVisualStyle(inc: LiveItsIncident): PinVisualStyle {
                 ringColor = Color(0xFFEAB308),
                 isFlashing = false,
                 isExtremeBlack = false,
+                isNoCctvWhite = false,
             )
             CongestionLevel.FREE -> PinVisualStyle(
                 badge = "원활",
@@ -342,19 +349,33 @@ private fun resolvePinVisualStyle(inc: LiveItsIncident): PinVisualStyle {
                 ringColor = Color(0xFF10B981),
                 isFlashing = false,
                 isExtremeBlack = false,
+                isNoCctvWhite = false,
             )
         }
+    } else {
+        val cat = inc.category
+        val det = inc.title
+        val isAcc = cat.contains("사고") || cat.contains("통제") || det.contains("사고") || det.contains("통제") || inc.isFullControl
+        val isStop = cat.contains("정지")
+        val isCong = cat.contains("정체") || cat.contains("급증") || cat.contains("CONGESTION") || cat.contains("SURGE")
+        when {
+            isAcc -> PinVisualStyle("사고·통제", Color(0xFFFF1744), Color(0xFFFF1744), isFlashing = true, isExtremeBlack = false, isNoCctvWhite = false)
+            isStop -> PinVisualStyle("정지차량", Color(0xFF09090B), Color(0xFFFF1744), isFlashing = true, isExtremeBlack = true, isNoCctvWhite = false)
+            isCong -> PinVisualStyle("정체", Color(0xFFF97316), Color(0xFFF97316), isFlashing = false, isExtremeBlack = false, isNoCctvWhite = false)
+            else -> PinVisualStyle("공사", Color(0xFFEAB308), Color(0xFFEAB308), isFlashing = false, isExtremeBlack = false, isNoCctvWhite = false)
+        }
     }
-    val cat = inc.category
-    val det = inc.title
-    val isAcc = cat.contains("사고") || cat.contains("통제") || det.contains("사고") || det.contains("통제") || inc.isFullControl
-    val isStop = cat.contains("정지")
-    val isCong = cat.contains("정체") || cat.contains("급증") || cat.contains("CONGESTION") || cat.contains("SURGE")
-    return when {
-        isAcc -> PinVisualStyle("사고·통제", Color(0xFFFF1744), Color(0xFFFF1744), isFlashing = true, isExtremeBlack = false)
-        isStop -> PinVisualStyle("정지차량", Color(0xFF09090B), Color(0xFFFF1744), isFlashing = true, isExtremeBlack = true)
-        isCong -> PinVisualStyle("정체", Color(0xFFF97316), Color(0xFFF97316), isFlashing = false, isExtremeBlack = false)
-        else -> PinVisualStyle("공사", Color(0xFFEAB308), Color(0xFFEAB308), isFlashing = false, isExtremeBlack = false)
+    // 주변에 연결 가능한 공개 CCTV가 없으면 핀포인트를 흰색으로 표현
+    return if (noCctv) {
+        base.copy(
+            fillColor = Color(0xFFFFFFFF),
+            ringColor = Color(0xFFCBD5E1),
+            isFlashing = false,
+            isExtremeBlack = false,
+            isNoCctvWhite = true,
+        )
+    } else {
+        base
     }
 }
 
@@ -417,6 +438,7 @@ fun LeafletTrafficMapView(
     var centerLat by remember { mutableStateOf(effectiveUserPos?.lat ?: DEFAULT_DAEGU_CENTER.lat) }
     var centerLng by remember { mutableStateOf(effectiveUserPos?.lng ?: DEFAULT_DAEGU_CENTER.lng) }
     var selectedPin by remember { mutableStateOf<DrawnPinScreenPos?>(null) }
+    var activeCctvDialogPin by remember { mutableStateOf<LiveItsIncident?>(null) }
     var hasAutoFittedInitialPins by remember { mutableStateOf(false) }
     val renderedPins = remember { CopyOnWriteArrayList<DrawnPinScreenPos>() }
 
@@ -592,6 +614,7 @@ fun LeafletTrafficMapView(
                 borderColor = st.ringColor,
                 isFlashing = st.isFlashing,
                 isExtremeBlack = st.isExtremeBlack,
+                isNoCctvWhite = st.isNoCctvWhite,
                 distKm = (haversineKmMap(u.lat, u.lng, target.lat, target.lng) * 10.0).roundToInt() / 10.0,
             )
         }
@@ -907,11 +930,19 @@ fun LeafletTrafficMapView(
                     drawPath(path = pinPath, color = st.fillColor)
                     drawPath(
                         path = pinPath,
-                        color = if (st.isExtremeBlack) Color(0xFFFF1744).copy(alpha = fastFlash) else Color.White,
+                        color = when {
+                            st.isNoCctvWhite -> Color(0xFF1E293B)
+                            st.isExtremeBlack -> Color(0xFFFF1744).copy(alpha = fastFlash)
+                            else -> Color.White
+                        },
                         style = Stroke(width = if (st.isExtremeBlack) 4.5f else 3.5f),
                     )
                     drawCircle(
-                        color = if (st.isExtremeBlack) Color(0xFFFF1744) else Color.White,
+                        color = when {
+                            st.isNoCctvWhite -> Color(0xFF475569)
+                            st.isExtremeBlack -> Color(0xFFFF1744)
+                            else -> Color.White
+                        },
                         radius = 8f,
                         center = Offset(p.x, p.y - 28f * pinScale),
                     )
@@ -919,7 +950,8 @@ fun LeafletTrafficMapView(
                     val shortTitle = inc.locationText.ifBlank { inc.title }.take(9)
                     val sev = if (inc.severity.isNotBlank()) " ${inc.severity}" else ""
                     val starPrefix = if (isFrequent) "★" else ""
-                    val label = "$starPrefix[${st.badge}] $shortTitle$sev"
+                    val cctvSuffix = if (inc.nearbyCctvs.isNotEmpty()) " 📹" else ""
+                    val label = "$starPrefix[${st.badge}] $shortTitle$sev$cctvSuffix"
                     val tw = labelPaint.measureText(label)
                     val lx = p.x + 24f
                     val ly = p.y - 45f
@@ -949,6 +981,7 @@ fun LeafletTrafficMapView(
                         borderColor = st.ringColor,
                         isFlashing = st.isFlashing,
                         isExtremeBlack = st.isExtremeBlack,
+                        isNoCctvWhite = st.isNoCctvWhite,
                         distKm = dKm,
                     )
                 )
@@ -1021,6 +1054,7 @@ fun LeafletTrafficMapView(
                             borderColor = topSt.ringColor,
                             isFlashing = topSt.isFlashing,
                             isExtremeBlack = topSt.isExtremeBlack,
+                            isNoCctvWhite = topSt.isNoCctvWhite,
                             distKm = (haversineKmMap(u.lat, u.lng, lat, lng) * 10.0).roundToInt() / 10.0,
                         )
                     }
@@ -1171,6 +1205,34 @@ fun LeafletTrafficMapView(
                     color = T800Colors.TextMuted,
                     fontSize = 10.sp,
                 )
+                // 인근 공개 CCTV 실시간 연결 버튼 또는 CCTV 미설치 안내
+                if (sel.incident.nearbyCctvs.isNotEmpty()) {
+                    val nearestCctv = sel.incident.nearbyCctvs.first()
+                    Text(
+                        text = "📹 인근 실시간 CCTV 보기 · ${nearestCctv.node.name} (${nearestCctv.distanceKm}km)",
+                        color = T800Colors.BgPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF00E5FF))
+                            .border(1.dp, Color.White, RectangleShape)
+                            .clickable { activeCctvDialogPin = sel.incident }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                } else if (sel.isNoCctvWhite) {
+                    Text(
+                        text = "⚪ 반경 1.2km 내 연결 가능한 공개 CCTV 없음 (흰색 핀 표시)",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF1E293B))
+                            .border(1.dp, Color.White, RectangleShape)
+                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1197,6 +1259,16 @@ fun LeafletTrafficMapView(
                     )
                 }
             }
+        }
+
+        // 실시간 대구 ATMS 공개 CCTV 네이티브 HLS 뷰어 다이얼로그
+        val cctvPin = activeCctvDialogPin
+        if (cctvPin != null && cctvPin.nearbyCctvs.isNotEmpty()) {
+            DaeguCctvPlayerDialog(
+                pinTitle = cctvPin.locationText.ifBlank { cctvPin.title },
+                matchedCctvs = cctvPin.nearbyCctvs,
+                onDismiss = { activeCctvDialogPin = null },
+            )
         }
     }
 }

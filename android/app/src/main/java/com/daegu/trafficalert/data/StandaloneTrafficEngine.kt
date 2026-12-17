@@ -3,14 +3,17 @@ package com.daegu.trafficalert.data
 import android.content.Context
 import android.net.Uri
 import com.daegu.trafficalert.domain.AlertEventKind
+import com.daegu.trafficalert.domain.CctvMatcher
 import com.daegu.trafficalert.domain.CommuteProfile
 import com.daegu.trafficalert.domain.CongestionGradeEvaluator
 import com.daegu.trafficalert.domain.CongestionLevel
+import com.daegu.trafficalert.domain.DaeguCctvNode
 import com.daegu.trafficalert.domain.DaeguRoutePresets
 import com.daegu.trafficalert.domain.DepartureCalculator
 import com.daegu.trafficalert.domain.FrequentCorridor
 import com.daegu.trafficalert.domain.FrequentPlace
 import com.daegu.trafficalert.domain.FrequentRouteTracker
+import com.daegu.trafficalert.domain.MatchedCctv
 import com.daegu.trafficalert.domain.NearbyEventInput
 import com.daegu.trafficalert.domain.NearbyEventMatch
 import com.daegu.trafficalert.domain.NearbyRadiusEvaluator
@@ -68,6 +71,8 @@ data class LiveItsIncident(
     val congestionLevel: String = "",
     val standstillScore: Int = 0,
     val frequentRouteTag: String = "",
+    val nearbyCctvs: List<MatchedCctv> = emptyList(),
+    val cctvCatalogLoaded: Boolean = false,
 )
 
 /**
@@ -76,6 +81,10 @@ data class LiveItsIncident(
  */
 object StandaloneTrafficEngine {
     private const val DAEGU_BBOX = "minX=128.450000&maxX=128.780000&minY=35.750000&maxY=35.980000"
+    @Volatile
+    private var cachedCctvCatalog: List<DaeguCctvNode> = emptyList()
+    @Volatile
+    private var cachedCctvFetchedAtMs: Long = 0L
 
     private val hubs = listOf(
         DaeguHub("beomeo", "수성구(범어동)", 35.8590, 128.6260, listOf("달구벌대로", "동대구로", "범어네거리"), listOf("범어", "수성구", "범어동")),
@@ -266,6 +275,8 @@ object StandaloneTrafficEngine {
     ): List<LiveItsIncident> = withContext(Dispatchers.IO) {
         val (portalLinks, portalIncidents, _) = fetchDaeguPortalLive()
         val wfsCongested = fetchDaeguWfsCongestedLinks()
+        val cctvCatalog = fetchDaeguCctvCatalog()
+        val catalogLoaded = cctvCatalog.isNotEmpty()
         val (_, itsIncidents, _) = if (itsApiKey.isNotBlank()) {
             fetchItsLive(itsApiKey)
         } else {
@@ -300,10 +311,17 @@ object StandaloneTrafficEngine {
                 } else {
                     null
                 }
+                val nearCctvs = if (catalogLoaded) {
+                    CctvMatcher.findNearby(lat, lng, cctvCatalog, maxRadiusKm = CctvMatcher.DEFAULT_MATCH_RADIUS_KM, maxCount = 3)
+                } else {
+                    emptyList()
+                }
                 inc.copy(
                     lat = lat,
                     lng = lng,
                     frequentRouteTag = freqMatch?.label ?: inc.frequentRouteTag,
+                    nearbyCctvs = nearCctvs,
+                    cctvCatalogLoaded = catalogLoaded,
                 )
             }
             .distinctBy { "${it.locationText}_${it.congestionLevel.ifBlank { it.category }}" }
@@ -936,6 +954,70 @@ object StandaloneTrafficEngine {
             val durMin = max(5, (durationSec / 60.0).roundToInt())
             OsrmRouteResult(wps, durMin, distM / 1000.0)
         }.getOrNull()
+    }
+
+    /**
+     * 대구광역시 교통종합정보센터(car.daegu.go.kr) 공식 공개 CCTV 목록(약 186대, 무인증)을
+     * 30분 캐시로 불러와 좌표와 실시간 HLS(.m3u8) 스트림 URL을 매핑한다.
+     */
+    fun fetchDaeguCctvCatalog(forceRefresh: Boolean = false): List<DaeguCctvNode> {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && cachedCctvCatalog.isNotEmpty() && (now - cachedCctvFetchedAtMs) < 30L * 60L * 1000L) {
+            return cachedCctvCatalog
+        }
+        val loaded = runCatching {
+            val conn = (URL("https://car.daegu.go.kr/map/ajax/getCCTVList/").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 5000
+                readTimeout = 6000
+                doOutput = true
+                setRequestProperty("X-Requested-With", "XMLHttpRequest")
+                setRequestProperty("Referer", "https://car.daegu.go.kr/map/")
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            val text = try {
+                conn.outputStream.use { it.write("fac_typ_cd=04".toByteArray(Charsets.UTF_8)) }
+                if (conn.responseCode !in 200..299) return@runCatching emptyList()
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } finally {
+                conn.disconnect()
+            }
+            val arr = JSONObject(text).optJSONArray("result") ?: return@runCatching emptyList()
+            val out = mutableListOf<DaeguCctvNode>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val ch = o.optInt("cctv", 0)
+                val lng = o.optDouble("coordX", Double.NaN)
+                val lat = o.optDouble("coordY", Double.NaN)
+                if (ch <= 0 || lat.isNaN() || lng.isNaN()) continue
+                val facTypCd = o.optString("facTypCd", "05").ifBlank { "05" }
+                val facSn = o.optInt("facSn", i)
+                val name = o.optString("facNm", "대구 CCTV").ifBlank { "대구 CCTV" }
+                val useYn = o.optString("useYn", "Y")
+                val statCd = o.optString("facStatCd", "01")
+                val active = !useYn.equals("N", ignoreCase = true) && statCd != "09"
+                out.add(
+                    DaeguCctvNode(
+                        id = "$facTypCd-$facSn",
+                        name = name,
+                        channel = ch,
+                        lat = lat,
+                        lng = lng,
+                        streamUrl = CctvMatcher.buildDaeguHlsUrl(ch),
+                        viewerUrl = CctvMatcher.buildDaeguViewerUrl(facTypCd, facSn),
+                        active = active,
+                    )
+                )
+            }
+            out
+        }.getOrDefault(emptyList())
+
+        if (loaded.isNotEmpty()) {
+            cachedCctvCatalog = loaded
+            cachedCctvFetchedAtMs = now
+        }
+        return cachedCctvCatalog
     }
 
     private fun httpPostPortalJson(urlStr: String): JSONObject {
