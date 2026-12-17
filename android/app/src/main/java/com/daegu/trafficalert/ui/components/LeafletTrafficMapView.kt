@@ -109,7 +109,7 @@ private const val MERC_ORIGIN = 20037508.342789244
 private const val MIN_ZOOM_FLOAT = 10.0f
 private const val MAX_ZOOM_FLOAT = 20.5f
 private const val MAX_TILE_Z = 19
-private const val BASE_TILE_PX = 384f
+private const val BASE_TILE_PX = 480f
 private const val APP_USER_AGENT =
     "DaeguTrafficAlert/1.0 (Android 14; NativeComposeMap; +https://github.com/cinero21-lgtm/daegu-traffic-alert)"
 
@@ -419,7 +419,7 @@ fun LeafletTrafficMapView(
     val context = LocalContext.current
     val tileVersion by NativeTileStore.versionFlow.collectAsState()
     var canvasSize by remember { mutableStateOf(IntSize(800, 600)) }
-    var zoomFloat by remember { mutableFloatStateOf(if (viewMode == "NAVI") 16.0f else 12.5f) }
+    var zoomFloat by remember { mutableFloatStateOf(if (viewMode == "NAVI") 16.2f else 13.2f) }
     var liveGps by remember { mutableStateOf<WaypointLatLng?>(null) }
     var liveBearing by remember { mutableFloatStateOf(0f) }
 
@@ -588,7 +588,7 @@ fun LeafletTrafficMapView(
             centerLat = (lats.min() + lats.max()) / 2.0
             centerLng = (lngs.min() + lngs.max()) / 2.0
             val spanDeg = max(lats.max() - lats.min(), lngs.max() - lngs.min())
-            zoomFloat = if (spanDeg > 0.08) 12.2f else 13.4f
+            zoomFloat = if (spanDeg > 0.08) 12.8f else 13.8f
         }
     }
 
@@ -645,14 +645,14 @@ fun LeafletTrafficMapView(
     val labelPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.WHITE
-            textSize = 26f
+            textSize = 31f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
     }
     val landmarkPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.parseColor("#64748B")
-            textSize = 24f
+            textSize = 28f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
     }
@@ -972,21 +972,21 @@ fun LeafletTrafficMapView(
                     val label = "$starPrefix[${st.badge}] $shortTitle$sev$cctvSuffix"
                     val tw = labelPaint.measureText(label)
                     val lx = p.x + 24f
-                    val ly = p.y - 45f
+                    val ly = p.y - 48f
                     drawRoundRect(
                         color = if (st.isExtremeBlack) Color(0xF509090B) else Color(0xE60B0E14),
                         topLeft = Offset(lx, ly),
-                        size = Size(tw + 20f, 36f),
+                        size = Size(tw + 24f, 42f),
                         cornerRadius = CornerRadius(6f, 6f),
                     )
                     drawRoundRect(
                         color = if (st.isFlashing) st.ringColor.copy(alpha = fastFlash) else st.ringColor,
                         topLeft = Offset(lx, ly),
-                        size = Size(tw + 20f, 36f),
+                        size = Size(tw + 24f, 42f),
                         cornerRadius = CornerRadius(6f, 6f),
                         style = Stroke(width = if (st.isFlashing) 3.0f else 2.2f),
                     )
-                    drawContext.canvas.nativeCanvas.drawText(label, lx + 10f, ly + 26f, labelPaint)
+                    drawContext.canvas.nativeCanvas.drawText(label, lx + 12f, ly + 31f, labelPaint)
                 }
 
                 newDrawnPins.add(

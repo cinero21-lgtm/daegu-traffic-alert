@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -109,8 +110,8 @@ fun DashboardScreen(
             .fillMaxSize()
             .background(T800Colors.BgPrimary)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         var showPauseMenu by remember { mutableStateOf(false) }
         val isNotifPaused = !notificationPolicy.enabled || notificationPolicy.isPaused()
@@ -243,164 +244,178 @@ fun DashboardScreen(
                 }
             }
         }
-        // 대시보드 대형 실시간 교통 이벤트 핀포인트 지도 (글자 안내는 최소화하고 지도 가시성을 극대화)
-        T800HudPanel(
-            modifier = Modifier.fillMaxWidth(),
-            accentColor = if (dashPinpoints.isNotEmpty()) T800Colors.HudAmber else T800Colors.HudCyan,
+        val config = LocalConfiguration.current
+        val isFoldUnfolded = config.screenWidthDp >= 580
+        val adaptiveMapHeight = if (isFoldUnfolded) {
+            (config.screenHeightDp * 0.78f).dp.coerceAtLeast(560.dp)
+        } else {
+            (config.screenHeightDp * 0.72f).dp.coerceAtLeast(520.dp)
+        }
+
+        // 대시보드 초대형 풀-블리드 실시간 교통 핀포인트 지도 (폴드 펼침/접힘 화면 비율 자동 대응)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(T800Colors.BgPanel)
+                .border(1.5.dp, if (dashPinpoints.isNotEmpty()) T800Colors.HudAmber else T800Colors.HudCyan, RectangleShape)
+                .padding(horizontal = 4.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "실시간 지도 · 핀 ${dashPinpoints.size}",
+                    color = T800Colors.HudCyan,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "실시간 지도 · 핀 ${dashPinpoints.size}",
-                        color = T800Colors.HudCyan,
-                        style = MaterialTheme.typography.labelLarge,
+                        text = "내위치",
+                        color = T800Colors.BgPrimary,
+                        style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "내위치",
-                            color = T800Colors.BgPrimary,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .background(Color(0xFF00E676))
-                                .clickable {
-                                    dashFocused = null
-                                    dashMyLocSeq += 1
-                                }
-                                .padding(horizontal = 5.dp, vertical = 3.dp),
-                        )
-                        Text(
-                            text = "핀전체",
-                            color = T800Colors.HudAmber,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .border(1.dp, T800Colors.HudAmber, RectangleShape)
-                                .clickable {
-                                    dashFocused = null
-                                    dashFitPinsSeq += 1
-                                }
-                                .padding(horizontal = 5.dp, vertical = 3.dp),
-                        )
-                        Text(
-                            text = if (customAlertImagePath != null) "🖼변경" else "🖼첨부",
-                            color = Color(0xFFFFD54F),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .border(1.dp, Color(0xFFFFD54F), RectangleShape)
-                                .clickable { onAttachAlertImage() }
-                                .padding(horizontal = 5.dp, vertical = 3.dp),
-                        )
-                        Text(
-                            text = if (dashTheme == "LIGHT") "주간" else "다크",
-                            color = T800Colors.HudCyan,
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier
-                                .border(1.dp, T800Colors.HudCyan, RectangleShape)
-                                .clickable { dashTheme = if (dashTheme == "LIGHT") "DARK" else "LIGHT" }
-                                .padding(horizontal = 5.dp, vertical = 3.dp),
-                        )
-                        Text(
-                            text = "전체화면",
-                            color = T800Colors.BgPrimary,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .background(T800Colors.HudCyan)
-                                .clickable { onOpenMap() }
-                                .padding(horizontal = 6.dp, vertical = 3.dp),
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(440.dp)
-                        .border(1.dp, T800Colors.BorderMetal, RectangleShape),
-                ) {
-                    LeafletTrafficMapView(
-                        modifier = Modifier.fillMaxSize(),
-                        routePoints = activeNav?.routeAWaypoints ?: emptyList(),
-                        pinpoints = dashPinpoints,
-                        userLatLng = userLatLng,
-                        autoFollow = false,
-                        viewMode = "MAP",
-                        fitPinsSeq = dashFitPinsSeq,
-                        centerMyLocationSeq = dashMyLocSeq,
-                        focusedLatLng = dashFocused,
-                        showTrafficLayer = true,
-                        mapTheme = dashTheme,
-                        nearbyEnabled = nearbyEnabled,
-                        nearbyRadiusKm = nearbyRadiusKm,
-                        hasLocationPermission = hasLocPerm,
-                        frequentPlaces = frequentPlaces,
-                        frequentCorridors = frequentCorridors,
-                        customAlertImagePath = customAlertImagePath,
-                        onAttachAlertImage = onAttachAlertImage,
-                        onPinCurrentLocation = onPinCurrentLocation,
-                    )
-                }
-
-                // 5단계 정체등급 초간결 1줄 범례 (글자 안내 최소화)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "■극심",
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            modifier = Modifier
-                                .background(Color(0xFF09090B))
-                                .border(1.dp, Color(0xFFFF1744), RectangleShape)
-                                .padding(horizontal = 4.dp, vertical = 1.dp),
-                        )
-                        Text("●심함", color = Color(0xFFFF1744), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
-                        Text("●정체", color = Color(0xFFF97316), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        Text("●경미", color = Color(0xFFEAB308), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        Text("⚪CCTV없음", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        Text("★자주길", color = Color(0xFFFFD54F), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                // 핵심 1줄만 요약 표시 (탭 시 해당 핀으로 이동)
-                val topEvent = dashPinpoints.firstOrNull()
-                if (topEvent != null) {
-                    val topColor = when (CongestionLevel.fromRaw(topEvent.congestionLevel)) {
-                        CongestionLevel.EXTREME -> Color(0xFFFF5252)
-                        CongestionLevel.SEVERE -> Color(0xFFFF1744)
-                        CongestionLevel.MODERATE -> Color(0xFFF97316)
-                        CongestionLevel.LIGHT -> Color(0xFFEAB308)
-                        else -> if (topEvent.isFullControl) Color(0xFFFF1744) else T800Colors.HudAmber
-                    }
-                    Text(
-                        text = "${if (topEvent.frequentRouteTag.isNotBlank()) "★ " else "▶ "}[${topEvent.category}] ${topEvent.locationText} ${topEvent.severity}",
-                        color = topColor,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color(0xFF0E141D))
+                            .background(Color(0xFF00E676))
                             .clickable {
-                                if (topEvent.lat != null && topEvent.lng != null) {
-                                    dashFocused = WaypointLatLng(topEvent.lat, topEvent.lng)
-                                }
+                                dashFocused = null
+                                dashMyLocSeq += 1
                             }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = "핀전체",
+                        color = T800Colors.HudAmber,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .border(1.dp, T800Colors.HudAmber, RectangleShape)
+                            .clickable {
+                                dashFocused = null
+                                dashFitPinsSeq += 1
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = if (customAlertImagePath != null) "🖼변경" else "🖼첨부",
+                        color = Color(0xFFFFD54F),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .border(1.dp, Color(0xFFFFD54F), RectangleShape)
+                            .clickable { onAttachAlertImage() }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = if (dashTheme == "LIGHT") "주간" else "다크",
+                        color = T800Colors.HudCyan,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier
+                            .border(1.dp, T800Colors.HudCyan, RectangleShape)
+                            .clickable { dashTheme = if (dashTheme == "LIGHT") "DARK" else "LIGHT" }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = "전체화면",
+                        color = T800Colors.BgPrimary,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(T800Colors.HudCyan)
+                            .clickable { onOpenMap() }
                             .padding(horizontal = 7.dp, vertical = 4.dp),
                     )
                 }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(adaptiveMapHeight)
+                    .border(1.dp, T800Colors.BorderMetal, RectangleShape),
+            ) {
+                LeafletTrafficMapView(
+                    modifier = Modifier.fillMaxSize(),
+                    routePoints = activeNav?.routeAWaypoints ?: emptyList(),
+                    pinpoints = dashPinpoints,
+                    userLatLng = userLatLng,
+                    autoFollow = false,
+                    viewMode = "MAP",
+                    fitPinsSeq = dashFitPinsSeq,
+                    centerMyLocationSeq = dashMyLocSeq,
+                    focusedLatLng = dashFocused,
+                    showTrafficLayer = true,
+                    mapTheme = dashTheme,
+                    nearbyEnabled = nearbyEnabled,
+                    nearbyRadiusKm = nearbyRadiusKm,
+                    hasLocationPermission = hasLocPerm,
+                    frequentPlaces = frequentPlaces,
+                    frequentCorridors = frequentCorridors,
+                    customAlertImagePath = customAlertImagePath,
+                    onAttachAlertImage = onAttachAlertImage,
+                    onPinCurrentLocation = onPinCurrentLocation,
+                )
+            }
+
+            // 5단계 정체등급 초간결 1줄 범례 (글자 안내 최소화)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "■극심",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier
+                            .background(Color(0xFF09090B))
+                            .border(1.dp, Color(0xFFFF1744), RectangleShape)
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                    )
+                    Text("●심함", color = Color(0xFFFF1744), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("●정체", color = Color(0xFFF97316), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text("●경미", color = Color(0xFFEAB308), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text("⚪CCTV없음", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text("★자주길", color = Color(0xFFFFD54F), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            // 핵심 1줄만 요약 표시 (탭 시 해당 핀으로 이동)
+            val topEvent = dashPinpoints.firstOrNull()
+            if (topEvent != null) {
+                val topColor = when (CongestionLevel.fromRaw(topEvent.congestionLevel)) {
+                    CongestionLevel.EXTREME -> Color(0xFFFF5252)
+                    CongestionLevel.SEVERE -> Color(0xFFFF1744)
+                    CongestionLevel.MODERATE -> Color(0xFFF97316)
+                    CongestionLevel.LIGHT -> Color(0xFFEAB308)
+                    else -> if (topEvent.isFullControl) Color(0xFFFF1744) else T800Colors.HudAmber
+                }
+                Text(
+                    text = "${if (topEvent.frequentRouteTag.isNotBlank()) "★ " else "▶ "}[${topEvent.category}] ${topEvent.locationText} ${topEvent.severity}",
+                    color = topColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF0E141D))
+                        .clickable {
+                            if (topEvent.lat != null && topEvent.lng != null) {
+                                dashFocused = WaypointLatLng(topEvent.lat, topEvent.lng)
+                            }
+                        }
+                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                )
             }
         }
 
