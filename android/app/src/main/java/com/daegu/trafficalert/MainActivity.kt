@@ -112,6 +112,7 @@ class MainActivity : ComponentActivity() {
                 val placeForecasts by StandaloneTrafficEngine.placeForecastsFlow.collectAsState()
                 val forwardWarning by StandaloneTrafficEngine.forwardWarningFlow.collectAsState()
                 val corridorAlert by StandaloneTrafficEngine.corridorAlertFlow.collectAsState()
+                val commuteDecision by StandaloneTrafficEngine.commuteDecisionFlow.collectAsState()
                 val alerts by alertDao.observeRecentAlerts().collectAsState(initial = emptyList())
                 val imagePickerLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.GetContent()
@@ -134,6 +135,7 @@ class MainActivity : ComponentActivity() {
                 // [중간 수정] 위치 조회를 조합(composition) 중이 아니라 30초 주기로 갱신한다.
                 // 조합 단계의 동기 IPC 호출은 리컴포지션마다 메인 스레드를 블로킹했다.
                 var userGps by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+                var selectedCommutePresetId by remember { mutableStateOf<String?>(null) }
 
                 LaunchedEffect(Unit) {
                     askLocationPermissionIfNeeded()
@@ -169,6 +171,10 @@ class MainActivity : ComponentActivity() {
                                 places = frequentPlaces,
                                 livePinpoints = nearbyPinpoints,
                                 fireAlertIfNeeded = true,
+                            )
+                            StandaloneTrafficEngine.refreshCommuteRouteDecision(
+                                context = this@MainActivity,
+                                forcePresetId = selectedCommutePresetId,
                             )
                         }
                         delay(30_000)
@@ -236,6 +242,16 @@ class MainActivity : ComponentActivity() {
                         placeForecasts = placeForecasts,
                         forwardWarning = forwardWarning,
                         corridorAlert = corridorAlert,
+                        commuteDecision = commuteDecision,
+                        onSwitchCommutePreset = { presetId ->
+                            selectedCommutePresetId = presetId
+                            scope.launch {
+                                StandaloneTrafficEngine.refreshCommuteRouteDecision(
+                                    context = this@MainActivity,
+                                    forcePresetId = presetId,
+                                )
+                            }
+                        },
                         cctvCatalog = cctvCatalog,
                         customAlertImagePath = customAlertImagePath,
                         sourceTelemetry = sourceTelemetry,

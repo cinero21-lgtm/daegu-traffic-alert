@@ -5,7 +5,9 @@ import android.net.Uri
 import com.daegu.trafficalert.domain.AlertCertainty
 import com.daegu.trafficalert.domain.AlertEventKind
 import com.daegu.trafficalert.domain.CctvMatcher
+import com.daegu.trafficalert.domain.CommuteCorridorEngine
 import com.daegu.trafficalert.domain.CommuteProfile
+import com.daegu.trafficalert.domain.CommuteRouteDecision
 import com.daegu.trafficalert.domain.CongestionForecastEngine
 import com.daegu.trafficalert.domain.CongestionGradeEvaluator
 import com.daegu.trafficalert.domain.CongestionLevel
@@ -126,6 +128,8 @@ object StandaloneTrafficEngine {
     val forwardWarningFlow: StateFlow<ForwardExpresswayWarning?> = _forwardWarningFlow.asStateFlow()
     private val _corridorAlertFlow = MutableStateFlow<CorridorAlert?>(null)
     val corridorAlertFlow: StateFlow<CorridorAlert?> = _corridorAlertFlow.asStateFlow()
+    private val _commuteDecisionFlow = MutableStateFlow<CommuteRouteDecision?>(null)
+    val commuteDecisionFlow: StateFlow<CommuteRouteDecision?> = _commuteDecisionFlow.asStateFlow()
     private val placeSpeedHistory = ConcurrentHashMap<String, MutableList<SpeedObservation>>()
     private val forwardCooldowns = ConcurrentHashMap<String, Long>()
     private val corridorCooldowns = ConcurrentHashMap<String, Pair<Long, Int>>()
@@ -1361,16 +1365,34 @@ object StandaloneTrafficEngine {
     fun fetchLiveLocalDirectedLinks(
         userLat: Double,
         userLng: Double,
+        deltaDeg: Double = 0.035,
+        maxFeatures: Int = 300,
+    ): List<DirectedRoadLink> {
+        return fetchDirectedLinksInBbox(
+            minLng = userLng - deltaDeg,
+            minLat = userLat - deltaDeg,
+            maxLng = userLng + deltaDeg,
+            maxLat = userLat + deltaDeg,
+            maxFeatures = maxFeatures,
+        )
+    }
+
+    private fun fetchDirectedLinksInBbox(
+        minLng: Double,
+        minLat: Double,
+        maxLng: Double,
+        maxLat: Double,
+        maxFeatures: Int = 350,
     ): List<DirectedRoadLink> {
         return runCatching {
-            val minLng = String.format(Locale.US, "%.5f", userLng - 0.035)
-            val maxLng = String.format(Locale.US, "%.5f", userLng + 0.035)
-            val minLat = String.format(Locale.US, "%.5f", userLat - 0.035)
-            val maxLat = String.format(Locale.US, "%.5f", userLat + 0.035)
+            val sMinLng = String.format(Locale.US, "%.5f", minLng)
+            val sMaxLng = String.format(Locale.US, "%.5f", maxLng)
+            val sMinLat = String.format(Locale.US, "%.5f", minLat)
+            val sMaxLat = String.format(Locale.US, "%.5f", maxLat)
             val url = "https://car.daegu.go.kr:8443/geoserver/atms3/ows" +
                 "?service=WFS&version=1.0.0&request=GetFeature&typeName=atms3:moct_link" +
-                "&maxFeatures=300&srsName=EPSG:4326&outputFormat=application/json" +
-                "&bbox=$minLng,$minLat,$maxLng,$maxLat,EPSG:4326"
+                "&maxFeatures=$maxFeatures&srsName=EPSG:4326&outputFormat=application/json" +
+                "&bbox=$sMinLng,$sMinLat,$sMaxLng,$sMaxLat,EPSG:4326"
             val json = httpGetJson(url)
             val feats = json.optJSONArray("features") ?: return emptyList()
             val out = ArrayList<DirectedRoadLink>(feats.length())
@@ -1429,6 +1451,56 @@ object StandaloneTrafficEngine {
             }
             out
         }.getOrDefault(emptyList())
+    }
+
+    /**
+     * 출퇴근 주 경로(A: 신천대로 축) vs 우회 경로(B: 동대구로·아양교 축) 전체 코리더의
+     * 실제 WFS 방향성 링크를 조회해 공간평균속도(SMS) 소요시간과 P50/P85·Buffer Index 기반 우회 판정을 갱신한다.
+     */
+    suspend fun refreshCommuteRouteDecision(
+        context: Context,
+        forcePresetId: String? = null,
+    ): CommuteRouteDecision = withContext(Dispatchers.IO) {
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val defaultId = if (hour < 14) "beomeo_to_buk_am" else "buk_to_beomeo_pm"
+        val targetId = forcePresetId ?: defaultId
+        val preset = DaeguRoutePresets.presets.firstOrNull { it.id == targetId } ?: DaeguRoutePresets.presets.first()
+
+        val allWps = preset.routeAWaypoints + preset.routeBWaypoints
+        val minLat = (allWps.minOfOrNull { it.lat } ?: 35.855) - 0.008
+        val maxLat = (allWps.maxOfOrNull { it.lat } ?: 35.910) + 0.008
+        val minLng = (allWps.minOfOrNull { it.lng } ?: 128.580) - 0.008
+        val maxLng = (allWps.maxOfOrNull { it.lng } ?: 128.635) + 0.008
+
+        val corridorLinks = fetchDirectedLinksInBbox(minLng, minLat, maxLng, maxLat, maxFeatures = 500)
+        val sp = context.applicationContext.getSharedPreferences("commute_reliability_hist", Context.MODE_PRIVATE)
+        val histKey = "hist_${preset.id}"
+        val lastRecordKey = "last_ts_${preset.id}"
+        val rawHist = sp.getString(histKey, "").orEmpty()
+        val histList = rawHist.split(",").mapNotNull { it.trim().toIntOrNull() }.toMutableList()
+
+        val decision = CommuteCorridorEngine.evaluateCommuteDecision(
+            preset = preset,
+            primaryRouteLabel = "신천대로 주경로(A)",
+            detourRouteLabel = "동대구로·아양교 우회로(B)",
+            allLinks = corridorLinks,
+            historyMinutes = histList,
+        )
+
+        // 실측 성공 시 10분 간격으로 P50/P85 이력 자동 누적 (최대 최근 30회 보관)
+        val nowMs = System.currentTimeMillis()
+        val lastRecMs = sp.getLong(lastRecordKey, 0L)
+        if (decision.primaryA.isLiveMeasured && (nowMs - lastRecMs) >= 10L * 60_000L) {
+            histList.add(decision.primaryA.estimatedMinutes)
+            while (histList.size > 30) histList.removeAt(0)
+            sp.edit()
+                .putString(histKey, histList.joinToString(","))
+                .putLong(lastRecordKey, nowMs)
+                .apply()
+        }
+
+        _commuteDecisionFlow.value = decision
+        decision
     }
 
     private fun fetchNationwideExpresswayItsCached(

@@ -78,6 +78,7 @@ import com.daegu.trafficalert.BuildConfig
 import com.daegu.trafficalert.domain.AlertCertainty
 import com.daegu.trafficalert.domain.ApproachState
 import com.daegu.trafficalert.domain.CctvMatcher
+import com.daegu.trafficalert.domain.CommuteRouteDecision
 import com.daegu.trafficalert.domain.CongestionLevel
 import com.daegu.trafficalert.domain.CorridorAlert
 import com.daegu.trafficalert.domain.DaeguCctvNode
@@ -126,6 +127,8 @@ fun DashboardScreen(
     placeForecasts: Map<String, PlaceCongestionForecast> = emptyMap(),
     forwardWarning: ForwardExpresswayWarning? = null,
     corridorAlert: CorridorAlert? = null,
+    commuteDecision: CommuteRouteDecision? = null,
+    onSwitchCommutePreset: (String) -> Unit = {},
     cctvCatalog: List<DaeguCctvNode> = emptyList(),
     customAlertImagePath: String? = null,
     sourceTelemetry: LiveSourceTelemetry = LiveSourceTelemetry(),
@@ -550,6 +553,80 @@ fun DashboardScreen(
                         )
                     }
                 }
+            }
+        }
+
+        // [3회 리서치 기반] 출퇴근·주행 A/B 실측 소요시간(공간평균속도) & P50/P85·우회 의사결정 카드
+        if (commuteDecision != null) {
+            val isDetourRec = commuteDecision.recommendedRoute == "DETOUR_B"
+            val cardBorder = if (isDetourRec) T800Colors.HudAmber else Color(0xFF00E676)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp)
+                    .background(Color(0xFF0E1621), RoundedCornerShape(9.dp))
+                    .border(1.dp, cardBorder, RoundedCornerShape(9.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (isDetourRec) "🟠 ${commuteDecision.decisionBadgeKo}" else "🟢 ${commuteDecision.decisionBadgeKo}",
+                        color = cardBorder,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        val nextId = if (commuteDecision.presetId == "beomeo_to_buk_am") "buk_to_beomeo_pm" else "beomeo_to_buk_am"
+                        val modeChip = if (commuteDecision.presetId == "beomeo_to_buk_am") "오전출근⇄" else "오후퇴근⇄"
+                        Text(
+                            text = modeChip,
+                            color = T800Colors.HudCyan,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(T800Colors.BgPrimary)
+                                .border(1.dp, T800Colors.HudCyan, RoundedCornerShape(5.dp))
+                                .clickable { onSwitchCommutePreset(nextId) }
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                        )
+                        Text(
+                            text = "🔊브리핑",
+                            color = Color(0xFF09090B),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(cardBorder)
+                                .clickable {
+                                    TrafficMonitorService.speakCustomBriefing(context, commuteDecision.voiceBriefingKo)
+                                }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = "A 신천대로 ${commuteDecision.primaryA.estimatedMinutes}분(${commuteDecision.primaryA.spaceMeanSpeedKmh}km/h·${commuteDecision.primaryA.matchedLinkCount}링크)  |  B 동대구·아양 ${commuteDecision.detourB.estimatedMinutes}분(${commuteDecision.detourB.spaceMeanSpeedKmh}km/h·${commuteDecision.detourB.matchedLinkCount}링크)",
+                    color = T800Colors.TextPrimary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "평소(P50) ${commuteDecision.reliability.p50Min}분 · 지체상한(P85) ${commuteDecision.reliability.p85Min}분 · 여유지수 ${commuteDecision.reliability.bufferIndexPct}% · 권장출발 ${commuteDecision.recommendedLeaveAtHm}",
+                    color = T800Colors.TextMuted,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 

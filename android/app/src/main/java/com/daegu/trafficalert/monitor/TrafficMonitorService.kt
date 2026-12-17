@@ -128,6 +128,8 @@ class TrafficMonitorService : Service() {
     @Volatile
     private var lastLiveRoadName: String? = null
     @Volatile
+    private var lastMatchedLink: DirectedRoadLink? = null
+    @Volatile
     private var lastForwardAvgSpeed: Double? = null
     @Volatile
     private var lastLiveHeadingDeg: Int? = null
@@ -248,6 +250,22 @@ class TrafficMonitorService : Service() {
                 startTrafficPollingLoop()
                 startUiTicker()
                 speakManualBriefing()
+                return START_STICKY
+            }
+            ACTION_SPEAK_CUSTOM -> {
+                ensureForegroundStarted()
+                val text = intent.getStringExtra(EXTRA_SPEAK_TEXT).orEmpty()
+                if (text.isNotBlank()) {
+                    briefingManager.speakIfAllowed(
+                        trigger = BriefingTrigger.MANUAL,
+                        dedupKey = "commute_manual",
+                        message = text,
+                        tone = VoiceSignalTone.GREEN_CLEAR,
+                        speedKmh = lastSpeedKmh,
+                        stationaryDurationMs = 0L,
+                    )
+                    syncUiState()
+                }
                 return START_STICKY
             }
             ACTION_CYCLE_VOICE -> {
@@ -494,9 +512,11 @@ class TrafficMonitorService : Service() {
             previousRoadName = lastLiveRoadName,
             previousForwardAvgSpeedKmh = lastForwardAvgSpeed,
             isManualRequest = false,
+            previousLink = lastMatchedLink,
         )
         if (liveSnap.matchedByLiveRoad) {
             lastLiveRoadName = liveSnap.currentRoadName
+            lastMatchedLink = latestDirectedLinks.firstOrNull { it.linkId == liveSnap.currentLinkId }
         }
         liveSnap.forwardAvgSpeedKmh?.let { lastForwardAvgSpeed = it.toDouble() }
         lastLiveHeadingDeg = liveSnap.currentHeadingDeg
@@ -769,7 +789,9 @@ class TrafficMonitorService : Service() {
         private const val ACTION_FORCE_CONGESTION = "com.daegu.trafficalert.monitor.FORCE_CONGESTION"
         private const val ACTION_AUTO_GREET_START = "com.daegu.trafficalert.monitor.AUTO_GREET_START"
         private const val ACTION_CYCLE_VOICE = "com.daegu.trafficalert.monitor.CYCLE_VOICE"
+        private const val ACTION_SPEAK_CUSTOM = "com.daegu.trafficalert.monitor.SPEAK_CUSTOM"
         private const val EXTRA_MOCK_ROUTE = "mock_route_kind"
+        private const val EXTRA_SPEAK_TEXT = "speak_custom_text"
 
         private val _uiState = MutableStateFlow(TrafficMonitorUiState())
         val uiState: StateFlow<TrafficMonitorUiState> = _uiState.asStateFlow()
@@ -827,6 +849,16 @@ class TrafficMonitorService : Service() {
             ContextCompat.startForegroundService(
                 context.applicationContext,
                 Intent(context.applicationContext, TrafficMonitorService::class.java).apply { action = ACTION_CYCLE_VOICE },
+            )
+        }
+
+        fun speakCustomBriefing(context: Context, text: String) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context.applicationContext, TrafficMonitorService::class.java).apply {
+                    action = ACTION_SPEAK_CUSTOM
+                    putExtra(EXTRA_SPEAK_TEXT, text)
+                },
             )
         }
     }

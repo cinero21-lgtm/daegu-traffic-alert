@@ -202,8 +202,16 @@ object LiveRoadControlEngine {
         previousRoadName: String?,
         previousForwardAvgSpeedKmh: Double?,
         isManualRequest: Boolean = false,
+        previousLink: DirectedRoadLink? = null,
     ): LiveControlSnapshot {
-        val currentLink = matchCurrentLink(lat, lng, gpsBearingDeg, localLinks, previousRoadName)
+        val currentLink = CommuteCorridorEngine.hmmMatchRoadLink(
+            lat = lat,
+            lng = lng,
+            gpsBearingDeg = gpsBearingDeg,
+            speedKmh = userSpeedKmh,
+            previousLink = previousLink,
+            candidates = localLinks,
+        ) ?: matchCurrentLink(lat, lng, gpsBearingDeg, localLinks, previousRoadName)
         val forward = traceForwardLinks(currentLink, lat, lng, gpsBearingDeg, localLinks)
         val roadName = currentLink?.roadName?.ifBlank { null }
             ?: forward.firstOrNull()?.link?.roadName?.ifBlank { null }
@@ -211,7 +219,9 @@ object LiveRoadControlEngine {
             ?: "현재 주행 도로"
 
         val validSpeeds = forward.map { it.link.speedKmh }.filter { it > 0.0 }
-        val forwardAvg = validSpeeds.takeIf { it.isNotEmpty() }?.average()
+        // [1차 리서치 반영] 산술평균 대신 길이 가중 공간평균속도(Space Mean Speed, 조화평균) 적용
+        val forwardAvg = CommuteCorridorEngine.computeSpaceMeanSpeedKmh(forward.map { it.link })
+            ?: validSpeeds.takeIf { it.isNotEmpty() }?.average()
         val forwardMin = validSpeeds.minOrNull()
         val worstLevel = forward.maxByOrNull { it.level.rank }?.level ?: CongestionLevel.FREE
         val congestedForward = forward.filter { it.level.rank >= CongestionLevel.MODERATE.rank }
@@ -235,11 +245,11 @@ object LiveRoadControlEngine {
             null
         }
 
-        // 우회 도로 실시간 속도 맵 (전방 링크 외 BBOX 내 타 도로 속도 활용)
+        // 우회 도로 실시간 속도 맵 (공간평균속도 기준)
         val liveSpeedByRoad = localLinks
             .filter { it.roadName.isNotBlank() && it.speedKmh > 0.0 && it.lanes >= 2 }
             .groupBy { it.roadName }
-            .mapValues { (_, list) -> list.map { it.speedKmh }.average() }
+            .mapValues { (_, list) -> CommuteCorridorEngine.computeSpaceMeanSpeedKmh(list) ?: list.map { it.speedKmh }.average() }
 
         val refSpd = max(userSpeedKmh, 30.0)
 
