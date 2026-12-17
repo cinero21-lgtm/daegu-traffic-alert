@@ -99,6 +99,7 @@ class MainActivity : ComponentActivity() {
                 val cctvCatalog by StandaloneTrafficEngine.cctvCatalogFlow.collectAsState()
                 val placeForecasts by StandaloneTrafficEngine.placeForecastsFlow.collectAsState()
                 val forwardWarning by StandaloneTrafficEngine.forwardWarningFlow.collectAsState()
+                val corridorAlert by StandaloneTrafficEngine.corridorAlertFlow.collectAsState()
                 val alerts by alertDao.observeRecentAlerts().collectAsState(initial = emptyList())
                 val imagePickerLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.GetContent()
@@ -222,6 +223,7 @@ class MainActivity : ComponentActivity() {
                         frequentCorridors = frequentCorridors,
                         placeForecasts = placeForecasts,
                         forwardWarning = forwardWarning,
+                        corridorAlert = corridorAlert,
                         cctvCatalog = cctvCatalog,
                         customAlertImagePath = customAlertImagePath,
                         sourceTelemetry = sourceTelemetry,
@@ -341,6 +343,7 @@ class MainActivity : ComponentActivity() {
                         frequentCorridors = frequentCorridors,
                         placeForecasts = placeForecasts,
                         forwardWarning = forwardWarning,
+                        corridorAlert = corridorAlert,
                         sourceTelemetry = sourceTelemetry,
                         cctvCatalog = cctvCatalog,
                         customAlertImagePath = customAlertImagePath,

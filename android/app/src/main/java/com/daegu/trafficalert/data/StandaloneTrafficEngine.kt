@@ -2,6 +2,7 @@ package com.daegu.trafficalert.data
 
 import android.content.Context
 import android.net.Uri
+import com.daegu.trafficalert.domain.AlertCertainty
 import com.daegu.trafficalert.domain.AlertEventKind
 import com.daegu.trafficalert.domain.CctvMatcher
 import com.daegu.trafficalert.domain.CommuteProfile
@@ -9,6 +10,8 @@ import com.daegu.trafficalert.domain.CongestionForecastEngine
 import com.daegu.trafficalert.domain.CongestionGradeEvaluator
 import com.daegu.trafficalert.domain.CongestionLevel
 import com.daegu.trafficalert.domain.CongestionTruthFilter
+import com.daegu.trafficalert.domain.CorridorAlert
+import com.daegu.trafficalert.domain.CorridorEarlyWarningEngine
 import com.daegu.trafficalert.domain.DaeguCctvNode
 import com.daegu.trafficalert.domain.DaeguRoutePresets
 import com.daegu.trafficalert.domain.DepartureCalculator
@@ -35,6 +38,7 @@ import com.daegu.trafficalert.domain.TrafficGrade
 import com.daegu.trafficalert.domain.VerifiedCongestedRoad
 import com.daegu.trafficalert.domain.WaypointLatLng
 import java.util.concurrent.ConcurrentHashMap
+import com.daegu.trafficalert.fcm.DrivingTtsAnnouncer
 import com.daegu.trafficalert.fcm.TrafficNotifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -116,13 +120,26 @@ object StandaloneTrafficEngine {
     val placeForecastsFlow: StateFlow<Map<String, PlaceCongestionForecast>> = _placeForecastsFlow.asStateFlow()
     private val _forwardWarningFlow = MutableStateFlow<ForwardExpresswayWarning?>(null)
     val forwardWarningFlow: StateFlow<ForwardExpresswayWarning?> = _forwardWarningFlow.asStateFlow()
+    private val _corridorAlertFlow = MutableStateFlow<CorridorAlert?>(null)
+    val corridorAlertFlow: StateFlow<CorridorAlert?> = _corridorAlertFlow.asStateFlow()
     private val placeSpeedHistory = ConcurrentHashMap<String, MutableList<SpeedObservation>>()
     private val forwardCooldowns = ConcurrentHashMap<String, Long>()
+    private val corridorCooldowns = ConcurrentHashMap<String, Pair<Long, Int>>()
     private val wfsLock = Any()
     @Volatile
     private var wfsCycleHistory: Map<String, RoadCycleRecord> = emptyMap()
     @Volatile
     private var lastVerifiedWfsRoads: List<VerifiedCongestedRoad> = emptyList()
+    @Volatile
+    private var lastWfsFetchedAtMs: Long = 0L
+    @Volatile
+    private var cachedNationwideKey: String = ""
+    @Volatile
+    private var cachedNationwideAtMs: Long = 0L
+    @Volatile
+    private var cachedNationwideIncidents: List<ForwardIncidentSignal> = emptyList()
+    @Volatile
+    private var cachedNationwideRoads: List<VerifiedCongestedRoad> = emptyList()
     private val cctvFetchLock = Any()
     @Volatile
     private var cachedCctvCatalog: List<DaeguCctvNode> = emptyList()
@@ -519,8 +536,25 @@ object StandaloneTrafficEngine {
     ): List<NearbyEventMatch> = withContext(Dispatchers.IO) {
         val prefs = TrafficPreferencesStore(context)
         val rInt = radiusKm.roundToInt().coerceIn(1, 5)
-        if (!NearbyRadiusEvaluator.isInsideDaegu(userLat, userLng)) {
-            prefs.saveNearbySummary("대구 권역 외 위치 — 반경 ${rInt}km 감시 일시중지", 0)
+        val insideDaegu = NearbyRadiusEvaluator.isInsideDaegu(userLat, userLng)
+        if (!insideDaegu) {
+            // 대구 권역 밖에서도 ITS 키가 있으면 전국 고속도로(type=ex) 전방 5·10·15km 코리더 경보를 동작시킨다.
+            if (itsApiKey.isNotBlank()) {
+                evaluateNationwideCorridorWarning(
+                    context = context,
+                    prefs = prefs,
+                    userLat = userLat,
+                    userLng = userLng,
+                    userSpeedKmh = userSpeedKmh,
+                    userBearingDeg = userBearingDeg,
+                    itsApiKey = itsApiKey,
+                    localIncidents = emptyList(),
+                    fireAlertIfNeeded = fireAlertIfNeeded,
+                )
+                prefs.saveNearbySummary("전국 고속도로 전방 5·10·15km 코리더 감시 활성 (ITS)", 0)
+            } else {
+                prefs.saveNearbySummary("대구 권역 외 위치 — ITS 키 입력 시 전국 고속도로 감시 가능", 0)
+            }
             return@withContext emptyList()
         }
 
@@ -533,7 +567,7 @@ object StandaloneTrafficEngine {
             Triple(emptyList(), emptyList(), false)
         }
 
-        // 포그라운드 주행 텔레메트리 기반 전방 고속화도로(신천대로·신천동로 등) 조기 경보 평가
+        // 포그라운드 주행 텔레메트리 기반 전방 고속화도로(신천대로·신천동로 등) + 전국 고속도로 5·10·15km 코리더 경보 평가
         evaluateForwardExpresswayWarning(
             context = context,
             prefs = prefs,
@@ -542,6 +576,17 @@ object StandaloneTrafficEngine {
             userSpeedKmh = userSpeedKmh,
             userBearingDeg = userBearingDeg,
             incidents = portalIncidents + itsIncidents,
+            fireAlertIfNeeded = fireAlertIfNeeded,
+        )
+        evaluateNationwideCorridorWarning(
+            context = context,
+            prefs = prefs,
+            userLat = userLat,
+            userLng = userLng,
+            userSpeedKmh = userSpeedKmh,
+            userBearingDeg = userBearingDeg,
+            itsApiKey = itsApiKey,
+            localIncidents = portalIncidents + itsIncidents,
             fireAlertIfNeeded = fireAlertIfNeeded,
         )
 
@@ -1093,6 +1138,7 @@ object StandaloneTrafficEngine {
                 )
                 wfsCycleHistory = res.updatedHistory
                 lastVerifiedWfsRoads = res.verifiedRoads
+                lastWfsFetchedAtMs = nowMs
                 res
             }
             _telemetryFlow.value = _telemetryFlow.value.copy(
@@ -1192,6 +1238,183 @@ object StandaloneTrafficEngine {
                 )
             }
         }
+    }
+
+    /**
+     * 전국 고속도로(ITS type=ex) + 대구 도심 고속화도로 전방 5·10·15km 코리더 EWI 조기 경보.
+     * - [확정 돌발] vs [추정 정체] 분리, 데이터 지연(분) 고지, 쿨다운/근접승격 및 TTS 음성 안내 지원.
+     */
+    private suspend fun evaluateNationwideCorridorWarning(
+        context: Context,
+        prefs: TrafficPreferencesStore,
+        userLat: Double,
+        userLng: Double,
+        userSpeedKmh: Int?,
+        userBearingDeg: Float?,
+        itsApiKey: String,
+        localIncidents: List<LiveItsIncident>,
+        fireAlertIfNeeded: Boolean,
+    ) {
+        val speedKmh = userSpeedKmh?.toDouble() ?: 0.0
+        val bearing = userBearingDeg?.toDouble()?.takeIf { speedKmh >= 15.0 }
+        if (bearing == null) {
+            _corridorAlertFlow.value = null
+            return
+        }
+
+        val nowMs = System.currentTimeMillis()
+        // ITS 키가 있으면 현재 GPS 주변 ±0.18°(~20km) 전국 고속도로(type=ex) 돌발·소통을 60초 캐시로 조회
+        val (exRoads, exIncidents) = if (itsApiKey.isNotBlank()) {
+            fetchNationwideExpresswayItsCached(itsApiKey, userLat, userLng, nowMs)
+        } else {
+            emptyList<VerifiedCongestedRoad>() to emptyList()
+        }
+
+        val localSignals = localIncidents.mapNotNull { inc ->
+            val la = inc.lat ?: return@mapNotNull null
+            val ln = inc.lng ?: return@mapNotNull null
+            val official = inc.sourceName.contains("교통센터") || inc.sourceName.contains("레이더") || inc.sourceName.contains("ITS")
+            if (!official) return@mapNotNull null
+            ForwardIncidentSignal(
+                title = inc.title,
+                roadName = inc.locationText,
+                lat = la,
+                lng = ln,
+                isOfficialOrRadar = true,
+            )
+        }
+
+        val allVerified = (exRoads + lastVerifiedWfsRoads).distinctBy { "${it.roadName}_${it.lat}_${it.lng}" }
+        val allConfirmedIncidents = (exIncidents + localSignals).distinctBy { "${it.roadName}_${it.title}" }
+        val latestFetchMs = max(cachedNationwideAtMs, lastWfsFetchedAtMs)
+        // 공공데이터 표준 5분 집계 지연을 보수적으로 반영(기본 최소 3~5분)
+        val rawAgeMin = if (latestFetchMs > 0L) ((nowMs - latestFetchMs) / 60_000L).toInt().coerceAtLeast(0) else 5
+        val disclosedAgeMin = max(3, rawAgeMin + 3)
+        val sourceLabel = if (itsApiKey.isNotBlank()) "국토부 ITS" else "대구 ATMS"
+
+        val alert = CorridorEarlyWarningEngine.evaluate(
+            telemetry = DrivingTelemetry(userLat, userLng, speedKmh, bearing),
+            verifiedRoads = allVerified,
+            confirmedIncidents = allConfirmedIncidents,
+            dataAgeMin = disclosedAgeMin,
+            sourceLabel = sourceLabel,
+        )
+        _corridorAlertFlow.value = alert
+
+        if (alert != null && fireAlertIfNeeded) {
+            val policy = prefs.notificationPolicyFlow.first()
+            val quiet = prefs.quietModeFlow.first()
+            val allowed = !quiet && NotificationPolicyEvaluator.shouldAllow(policy, AlertEventKind.CONGESTION, currentHm())
+            val prev = corridorCooldowns[alert.cooldownKey]
+            val canFire = CorridorEarlyWarningEngine.shouldNotifyWithEscalation(
+                lastNotifiedMs = prev?.first,
+                lastEscalationRank = prev?.second,
+                alert = alert,
+                nowMs = nowMs,
+            )
+            if (allowed && canFire) {
+                corridorCooldowns[alert.cooldownKey] = nowMs to alert.escalationRank
+                val grade = if (alert.certainty == AlertCertainty.CONFIRMED_INCIDENT) TrafficGrade.DANGER else TrafficGrade.WARNING
+                TrafficNotifier.show(
+                    context = context,
+                    grade = grade,
+                    deltaMin = 0,
+                    recommendedLeaveAt = alert.certainty.badgeKo,
+                    messageOneLine = "${alert.headline} · ${alert.detailOneLine}",
+                )
+                DrivingTtsAnnouncer.speak(context, alert.ttsScript)
+            }
+        }
+    }
+
+    private fun fetchNationwideExpresswayItsCached(
+        itsKey: String,
+        userLat: Double,
+        userLng: Double,
+        nowMs: Long,
+    ): Pair<List<VerifiedCongestedRoad>, List<ForwardIncidentSignal>> {
+        val gridLat = (userLat * 20.0).roundToInt() / 20.0
+        val gridLng = (userLng * 20.0).roundToInt() / 20.0
+        val cacheKey = "${itsKey.trim().hashCode()}_${gridLat}_$gridLng"
+        if (cacheKey == cachedNationwideKey && (nowMs - cachedNationwideAtMs) < 60_000L) {
+            return cachedNationwideRoads to cachedNationwideIncidents
+        }
+
+        val encodedKey = Uri.encode(itsKey.trim())
+        val minX = String.format(Locale.US, "%.4f", userLng - 0.18)
+        val maxX = String.format(Locale.US, "%.4f", userLng + 0.18)
+        val minY = String.format(Locale.US, "%.4f", userLat - 0.18)
+        val maxY = String.format(Locale.US, "%.4f", userLat + 0.18)
+        val bbox = "minX=$minX&maxX=$maxX&minY=$minY&maxY=$maxY"
+
+        val exIncidents = mutableListOf<ForwardIncidentSignal>()
+        runCatching {
+            val url = "https://openapi.its.go.kr:9443/eventInfo?apiKey=$encodedKey&type=ex&eventType=all&$bbox&getType=json"
+            val items = extractItems(httpGetJson(url))
+            for (i in 0 until items.length()) {
+                val it = items.optJSONObject(i) ?: continue
+                val lng = it.optString("coordX", "").toDoubleOrNull() ?: continue
+                val lat = it.optString("coordY", "").toDoubleOrNull() ?: continue
+                val evType = it.optString("eventType", "돌발")
+                val msg = it.optString("message", it.optString("eventDetailMsg", "")).ifBlank { evType }
+                val road = it.optString("roadName", "").ifBlank { "고속도로" }
+                exIncidents.add(ForwardIncidentSignal(msg, road, lat, lng, isOfficialOrRadar = true))
+            }
+        }
+
+        val exRawLinks = mutableListOf<RawWfsRoadLink>()
+        runCatching {
+            val url = "https://openapi.its.go.kr:9443/trafficInfo?apiKey=$encodedKey&type=ex&$bbox&getType=json"
+            val items = extractItems(httpGetJson(url))
+            for (i in 0 until items.length()) {
+                val it = items.optJSONObject(i) ?: continue
+                val spd = it.optString("speed", it.optString("spd", "")).toDoubleOrNull() ?: continue
+                if (spd <= 0.0 || spd >= 65.0) continue
+                val road = it.optString("roadName", "").trim()
+                if (road.isBlank()) continue
+                val linkId = it.optString("linkId", "ex_$i")
+                // ITS trafficInfo 는 좌표가 생략될 수 있으므로 있으면 사용, 없으면 주변 돌발 좌표로 보강
+                val lng = it.optString("coordX", "").toDoubleOrNull()
+                    ?: exIncidents.firstOrNull { inc -> inc.roadName.contains(road) }?.lng
+                    ?: continue
+                val lat = it.optString("coordY", "").toDoubleOrNull()
+                    ?: exIncidents.firstOrNull { inc -> inc.roadName.contains(road) }?.lat
+                    ?: continue
+                exRawLinks.add(
+                    RawWfsRoadLink(
+                        linkId = linkId,
+                        roadName = road,
+                        roadRank = "101",
+                        lanes = 4,
+                        maxSpeedKmh = 100.0,
+                        speedKmh = spd,
+                        lat = lat,
+                        lng = lng,
+                    )
+                )
+            }
+        }
+
+        val verifiedEx = if (exRawLinks.isNotEmpty()) {
+            synchronized(wfsLock) {
+                val res = CongestionTruthFilter.filter(
+                    rawLinks = exRawLinks,
+                    previousHistory = wfsCycleHistory,
+                    nowMs = nowMs,
+                    officialIncidentRoads = exIncidents.map { it.roadName }.toSet(),
+                )
+                wfsCycleHistory = res.updatedHistory
+                res.verifiedRoads
+            }
+        } else {
+            emptyList()
+        }
+
+        cachedNationwideKey = cacheKey
+        cachedNationwideAtMs = nowMs
+        cachedNationwideRoads = verifiedEx
+        cachedNationwideIncidents = exIncidents
+        return verifiedEx to exIncidents
     }
 
     private data class OsrmRouteResult(

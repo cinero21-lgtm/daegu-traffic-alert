@@ -74,10 +74,14 @@ import com.daegu.trafficalert.data.ActiveNavigationSession
 import com.daegu.trafficalert.data.CachedAlertEntity
 import com.daegu.trafficalert.data.LiveItsIncident
 import com.daegu.trafficalert.data.LiveSourceTelemetry
+import com.daegu.trafficalert.domain.AlertCertainty
+import com.daegu.trafficalert.domain.CorridorAlert
+import com.daegu.trafficalert.domain.CorridorEarlyWarningEngine
 import com.daegu.trafficalert.domain.DaeguCctvNode
 import com.daegu.trafficalert.domain.DaeguRoutePresets
 import com.daegu.trafficalert.domain.ForwardExpresswayWarning
 import com.daegu.trafficalert.domain.FrequentCorridor
+import com.daegu.trafficalert.fcm.DrivingTtsAnnouncer
 import com.daegu.trafficalert.domain.FrequentPlace
 import com.daegu.trafficalert.domain.PlaceCongestionForecast
 import com.daegu.trafficalert.domain.RouteDashboardSnapshot
@@ -168,6 +172,7 @@ fun DaeguMapScreen(
     frequentCorridors: List<FrequentCorridor> = emptyList(),
     placeForecasts: Map<String, PlaceCongestionForecast> = emptyMap(),
     forwardWarning: ForwardExpresswayWarning? = null,
+    corridorAlert: CorridorAlert? = null,
     sourceTelemetry: LiveSourceTelemetry = LiveSourceTelemetry(),
     cctvCatalog: List<DaeguCctvNode> = emptyList(),
     customAlertImagePath: String? = null,
@@ -227,6 +232,12 @@ fun DaeguMapScreen(
     var userLatLng by remember { mutableStateOf<WaypointLatLng?>(null) }
     var userSpeedKmh by remember { mutableStateOf<Int?>(null) }
     var userBearingDeg by remember { mutableStateOf(0f) }
+    var stationarySinceMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var voiceAlertEnabled by remember { mutableStateOf(DrivingTtsAnnouncer.isEnabled()) }
+    val gpsPlan = remember(userSpeedKmh, stationarySinceMs) {
+        val stDur = if ((userSpeedKmh ?: 0) < 5) (System.currentTimeMillis() - stationarySinceMs).coerceAtLeast(0L) else 0L
+        CorridorEarlyWarningEngine.recommendGpsPolling(userSpeedKmh, stDur)
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -269,12 +280,16 @@ fun DaeguMapScreen(
     }
 
     @SuppressLint("MissingPermission")
-    DisposableEffect(hasLocationPermission) {
+    DisposableEffect(hasLocationPermission, gpsPlan.intervalMs) {
         val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         val listener = object : LocationListener {
             override fun onLocationChanged(location: Location) {
                 userLatLng = WaypointLatLng(location.latitude, location.longitude)
-                userSpeedKmh = if (location.hasSpeed()) (location.speed * 3.6f).roundToInt() else null
+                val spd = if (location.hasSpeed()) (location.speed * 3.6f).roundToInt() else null
+                userSpeedKmh = spd
+                if ((spd ?: 0) >= 5) {
+                    stationarySinceMs = System.currentTimeMillis()
+                }
                 if (location.hasBearing()) userBearingDeg = location.bearing
             }
 
@@ -291,10 +306,10 @@ fun DaeguMapScreen(
                     userLatLng = WaypointLatLng(initialLoc.latitude, initialLoc.longitude)
                 }
                 if (manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                    manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 4f, listener)
+                    manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, gpsPlan.intervalMs, gpsPlan.minDistanceM, listener)
                 }
                 if (manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                    manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3500L, 8f, listener)
+                    manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, maxOf(3500L, gpsPlan.intervalMs), gpsPlan.minDistanceM, listener)
                 }
             }
         }
@@ -609,6 +624,26 @@ fun DaeguMapScreen(
                 Text("● 서행", color = Color(0xFFFFD600), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 Text("● 정체", color = Color(0xFFFF1744), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (voiceAlertEnabled) "🔊 음성 ON" else "🔇 음성 OFF",
+                    color = if (voiceAlertEnabled) Color(0xFF00E676) else T800Colors.TextMuted,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .border(1.dp, if (voiceAlertEnabled) Color(0xFF00E676) else T800Colors.BorderMetal, RectangleShape)
+                        .clickable {
+                            voiceAlertEnabled = !voiceAlertEnabled
+                            DrivingTtsAnnouncer.setEnabled(voiceAlertEnabled)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+                Text(
+                    text = "GPS ${gpsPlan.modeLabel}",
+                    color = T800Colors.HudCyan,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
             Text(
                 text = if (sourceTelemetry.rawWfsLinkCount > 0) {
                     "핀 ${mergedPinpoints.size}건 · 필터 ${sourceTelemetry.rawWfsLinkCount}→검증${sourceTelemetry.verifiedWfsRoadCount}"
@@ -799,18 +834,27 @@ fun DaeguMapScreen(
             )
         }
 
-        // 3.65) 전방 고속화도로(신천대로·신천동로 등) 정체 조짐 조기 경보 배너 + CCTV 원클릭 확인
-        if (forwardWarning != null && !showHistoryLog) {
+        // 3.65) 전국 고속도로(5·10·15km 코리더) 및 도심 고속화도로 조기 경보 배너 ([확정 돌발] vs [추정 정체] 구분 + CCTV 원클릭)
+        val bannerHeadline: String? = corridorAlert?.headline ?: forwardWarning?.let { "[추정 정체] ${it.headline}" }
+        val bannerDetail: String = corridorAlert?.detailOneLine ?: forwardWarning?.detailOneLine.orEmpty()
+        val bannerLat: Double? = corridorAlert?.lat ?: forwardWarning?.lat
+        val bannerLng: Double? = corridorAlert?.lng ?: forwardWarning?.lng
+        val bannerRoad: String = corridorAlert?.roadName ?: forwardWarning?.roadName.orEmpty()
+        val isConfirmedBanner: Boolean = corridorAlert?.certainty == AlertCertainty.CONFIRMED_INCIDENT
+        val bannerAccent = if (isConfirmedBanner) T800Colors.HudDanger else T800Colors.HudAmber
+        val bannerBg = if (isConfirmedBanner) Color(0xEE24090B) else Color(0xEC1B1108)
+
+        if (bannerHeadline != null && bannerLat != null && bannerLng != null && !showHistoryLog) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(start = 10.dp, end = 10.dp, bottom = 114.dp)
                     .fillMaxWidth()
-                    .background(Color(0xEC1B1108))
-                    .border(1.5.dp, T800Colors.HudAmber, RectangleShape)
+                    .background(bannerBg)
+                    .border(1.5.dp, bannerAccent, RectangleShape)
                     .clickable {
                         autoFollow = false
-                        focusedLatLng = WaypointLatLng(forwardWarning.lat, forwardWarning.lng)
+                        focusedLatLng = WaypointLatLng(bannerLat, bannerLng)
                     }
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -821,15 +865,15 @@ fun DaeguMapScreen(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = "⚠ ${forwardWarning.headline}",
-                        color = T800Colors.HudAmber,
+                        text = if (isConfirmedBanner) "🚨 $bannerHeadline" else "⚠ $bannerHeadline",
+                        color = bannerAccent,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = forwardWarning.detailOneLine,
+                        text = bannerDetail,
                         color = T800Colors.TextPrimary,
                         fontSize = 11.sp,
                         maxLines = 1,
@@ -843,20 +887,20 @@ fun DaeguMapScreen(
                     fontWeight = FontWeight.ExtraBold,
                     modifier = Modifier
                         .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
-                        .background(T800Colors.HudAmber)
+                        .background(bannerAccent)
                         .semantics { role = Role.Button }
                         .clickable {
                             autoFollow = false
-                            focusedLatLng = WaypointLatLng(forwardWarning.lat, forwardWarning.lng)
+                            focusedLatLng = WaypointLatLng(bannerLat, bannerLng)
                             val near = CctvMatcher.findNearby(
-                                lat = forwardWarning.lat,
-                                lng = forwardWarning.lng,
+                                lat = bannerLat,
+                                lng = bannerLng,
                                 catalog = cctvCatalog,
-                                maxRadiusKm = 2.0,
+                                maxRadiusKm = 3.0,
                                 maxCount = 3,
                             )
                             if (near.isNotEmpty()) {
-                                nearbyCctvDialogTitle = "${forwardWarning.roadName} 전방 CCTV"
+                                nearbyCctvDialogTitle = "$bannerRoad 전방 CCTV"
                                 nearbyCctvDialogList = near
                                 nearbyCctvDialogInitialIdx = 0
                             }

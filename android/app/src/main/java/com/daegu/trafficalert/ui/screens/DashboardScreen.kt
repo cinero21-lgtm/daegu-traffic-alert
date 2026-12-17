@@ -73,8 +73,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.daegu.trafficalert.domain.AlertCertainty
 import com.daegu.trafficalert.domain.CctvMatcher
 import com.daegu.trafficalert.domain.CongestionLevel
+import com.daegu.trafficalert.domain.CorridorAlert
 import com.daegu.trafficalert.domain.DaeguCctvNode
 import com.daegu.trafficalert.domain.ForwardExpresswayWarning
 import com.daegu.trafficalert.domain.FrequentCorridor
@@ -115,6 +117,7 @@ fun DashboardScreen(
     frequentCorridors: List<FrequentCorridor> = emptyList(),
     placeForecasts: Map<String, PlaceCongestionForecast> = emptyMap(),
     forwardWarning: ForwardExpresswayWarning? = null,
+    corridorAlert: CorridorAlert? = null,
     cctvCatalog: List<DaeguCctvNode> = emptyList(),
     customAlertImagePath: String? = null,
     sourceTelemetry: LiveSourceTelemetry = LiveSourceTelemetry(),
@@ -426,31 +429,39 @@ fun DashboardScreen(
                 }
             }
 
-            // 전방 고속화도로 정체 조짐 조기 경보 배너 (주행 중 감지 시 표시 + CCTV 원클릭)
+            // 전국 고속도로(5·10·15km) 및 도심 고속화도로 조기 경보 배너 ([확정 돌발] vs [추정 정체] 구분 + CCTV 원클릭)
             var dashForwardCctvTitle by remember { mutableStateOf<String?>(null) }
             var dashForwardCctvs by remember { mutableStateOf<List<MatchedCctv>>(emptyList()) }
-            if (forwardWarning != null) {
+            val dashBannerHead = corridorAlert?.headline ?: forwardWarning?.let { "[추정 정체] ${it.headline}" }
+            val dashBannerDetail = corridorAlert?.detailOneLine ?: forwardWarning?.detailOneLine.orEmpty()
+            val dashBannerLat = corridorAlert?.lat ?: forwardWarning?.lat
+            val dashBannerLng = corridorAlert?.lng ?: forwardWarning?.lng
+            val dashBannerRoad = corridorAlert?.roadName ?: forwardWarning?.roadName.orEmpty()
+            val dashIsConfirmed = corridorAlert?.certainty == AlertCertainty.CONFIRMED_INCIDENT
+            val dashAccent = if (dashIsConfirmed) T800Colors.HudDanger else T800Colors.HudAmber
+            val dashBg = if (dashIsConfirmed) Color(0xEE24090B) else Color(0xEC1B1108)
+            if (dashBannerHead != null && dashBannerLat != null && dashBannerLng != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 6.dp)
-                        .background(Color(0xEC1B1108))
-                        .border(1.dp, T800Colors.HudAmber, RoundedCornerShape(8.dp))
+                        .background(dashBg)
+                        .border(1.dp, dashAccent, RoundedCornerShape(8.dp))
                         .padding(horizontal = 10.dp, vertical = 7.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(
-                            text = "⚠ ${forwardWarning.headline}",
-                            color = T800Colors.HudAmber,
+                            text = if (dashIsConfirmed) "🚨 $dashBannerHead" else "⚠ $dashBannerHead",
+                            color = dashAccent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = forwardWarning.detailOneLine,
+                            text = dashBannerDetail,
                             color = T800Colors.TextPrimary,
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -465,18 +476,18 @@ fun DashboardScreen(
                         modifier = Modifier
                             .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(T800Colors.HudAmber)
+                            .background(dashAccent)
                             .semantics { role = Role.Button }
                             .clickable {
                                 val near = CctvMatcher.findNearby(
-                                    lat = forwardWarning.lat,
-                                    lng = forwardWarning.lng,
+                                    lat = dashBannerLat,
+                                    lng = dashBannerLng,
                                     catalog = cctvCatalog,
-                                    maxRadiusKm = 2.0,
+                                    maxRadiusKm = 3.0,
                                     maxCount = 3,
                                 )
                                 if (near.isNotEmpty()) {
-                                    dashForwardCctvTitle = "${forwardWarning.roadName} 전방 CCTV"
+                                    dashForwardCctvTitle = "$dashBannerRoad 전방 CCTV"
                                     dashForwardCctvs = near
                                 }
                             }
