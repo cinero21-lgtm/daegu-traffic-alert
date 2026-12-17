@@ -1,0 +1,604 @@
+package com.daegu.trafficalert.monitor
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Build
+import android.os.IBinder
+import android.os.Looper
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.daegu.trafficalert.MainActivity
+import com.daegu.trafficalert.R
+import com.daegu.trafficalert.data.LiveItsIncident
+import com.daegu.trafficalert.data.RouteLearningRepository
+import com.daegu.trafficalert.data.StandaloneTrafficEngine
+import com.daegu.trafficalert.data.TrafficDatabase
+import com.daegu.trafficalert.data.TrafficPreferencesStore
+import com.daegu.trafficalert.domain.ApproachDetector
+import com.daegu.trafficalert.domain.ApproachState
+import com.daegu.trafficalert.domain.CongestionLevel
+import com.daegu.trafficalert.domain.FrequentRouteTracker
+import com.daegu.trafficalert.domain.RouteTarget
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.Calendar
+import kotlin.math.roundToInt
+
+data class TrafficMonitorUiState(
+    val isRunning: Boolean = false,
+    val approachState: ApproachState = ApproachState.IDLE,
+    val activeRouteName: String = "",
+    val cooldownRemainingSec: Int = 0,
+    val lastBriefingText: String = "",
+    val mockSimulationActive: Boolean = false,
+    val mockStepLabel: String = "",
+    val confirmedRouteCount: Int = 0,
+    val candidateRouteCount: Int = 0,
+)
+
+/**
+ * 포그라운드 스마트 교통 관제 서비스 (foregroundServiceType="location").
+ * - FusedLocationProviderClient(폴백 LocationManager) + ApproachDetector + Room 경로학습 + VoiceBriefingManager 오케스트레이션
+ * - 실내 검증용 신천대로·신천동로 가상 GPS 시퀀스 및 강제 정체 시뮬레이터 내장
+ */
+class TrafficMonitorService : Service() {
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var briefingManager: VoiceBriefingManager
+    private lateinit var routeRepo: RouteLearningRepository
+
+    private var fusedClient: FusedLocationProviderClient? = null
+    private var fusedCallback: LocationCallback? = null
+    private var fallbackLocationManager: LocationManager? = null
+    private var fallbackListener: LocationListener? = null
+
+    private var pollJob: Job? = null
+    private var uiTickJob: Job? = null
+    private var mockJob: Job? = null
+
+    @Volatile
+    private var activeTargets: List<RouteTarget> = emptyList()
+    @Volatile
+    private var latestLivePins: List<LiveItsIncident> = emptyList()
+    @Volatile
+    private var currentApproachState: ApproachState = ApproachState.IDLE
+    @Volatile
+    private var currentRouteTarget: RouteTarget? = null
+    @Volatile
+    private var lastGradeByRoute: MutableMap<String, CongestionLevel> = mutableMapOf()
+    @Volatile
+    private var lastLat: Double = 35.8625
+    @Volatile
+    private var lastLng: Double = 128.6035
+    @Volatile
+    private var lastSpeedKmh: Double = 0.0
+    @Volatile
+    private var stationarySinceMs: Long = System.currentTimeMillis()
+    @Volatile
+    private var forcedMockLevel: CongestionLevel? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        briefingManager = VoiceBriefingManager(applicationContext, cooldownMinutes = 5)
+        routeRepo = RouteLearningRepository(TrafficDatabase.get(applicationContext).routeDao())
+
+        serviceScope.launch {
+            routeRepo.ensureSeededDaeguPresets()
+            launch {
+                routeRepo.observeActiveTargets().collect { targets ->
+                    activeTargets = targets
+                }
+            }
+            launch {
+                routeRepo.observeAllProfiles().collect { all ->
+                    val confirmed = all.count { it.status == "CONFIRMED" || it.status == "PINNED" }
+                    val candidate = all.count { it.status == "CANDIDATE" }
+                    _uiState.value = _uiState.value.copy(
+                        confirmedRouteCount = confirmed,
+                        candidateRouteCount = candidate,
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopMockSimulation()
+                serviceScope.launch {
+                    routeRepo.commitActiveTripIfReady(
+                        roadHint = currentRouteTarget?.roadName ?: "대구 간선도로",
+                        spotHint = currentRouteTarget?.spotHint ?: "",
+                    )
+                }
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_MANUAL_BRIEF -> {
+                ensureForegroundStarted()
+                speakManualBriefing()
+                return START_STICKY
+            }
+            ACTION_START_MOCK -> {
+                ensureForegroundStarted()
+                startSincheonMockSimulation()
+                return START_STICKY
+            }
+            ACTION_STOP_MOCK -> {
+                stopMockSimulation()
+                return START_STICKY
+            }
+            ACTION_FORCE_CONGESTION -> {
+                forcedMockLevel = CongestionLevel.SEVERE
+                val route = currentRouteTarget ?: activeTargets.firstOrNull()
+                if (route != null) {
+                    val text = briefingManager.buildGradeWorsenedText(
+                        roadName = route.roadName,
+                        prevGradeKo = "서행",
+                        newGradeKo = "심한 정체",
+                        speedKmh = 14,
+                    )
+                    briefingManager.speakIfAllowed(
+                        trigger = BriefingTrigger.GRADE_WORSENED,
+                        dedupKey = "force_${route.routeId}_${System.currentTimeMillis() / 10_000}",
+                        message = text,
+                        speedKmh = 42.0,
+                        stationaryDurationMs = 0L,
+                    )
+                    syncUiState(mockLabel = "강제 정체 주입 (시속 14km)")
+                }
+                return START_STICKY
+            }
+        }
+
+        ensureForegroundStarted()
+        startLocationUpdates()
+        startTrafficPollingLoop()
+        startUiTicker()
+        return START_STICKY
+    }
+
+    private fun ensureForegroundStarted() {
+        ensureChannel()
+        val notif = buildNotification("스마트 관제 대기 중 · 진입 조짐 감시")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+        _uiState.value = _uiState.value.copy(isRunning = true)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startLocationUpdates() {
+        if (!hasLocationPermission()) return
+        if (fusedCallback != null || fallbackListener != null) return
+
+        val startedFused = runCatching {
+            val client = LocationServices.getFusedLocationProviderClient(this)
+            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5_000L)
+                .setMinUpdateIntervalMillis(3_000L)
+                .setMinUpdateDistanceMeters(8f)
+                .build()
+            val cb = object : LocationCallback() {
+                override fun onLocationResult(result: LocationResult) {
+                    val loc = result.lastLocation ?: return
+                    if (!_uiState.value.mockSimulationActive) {
+                        onLocationSample(
+                            lat = loc.latitude,
+                            lng = loc.longitude,
+                            bearingDeg = if (loc.hasBearing()) loc.bearing.toDouble() else null,
+                            speedKmh = if (loc.hasSpeed()) loc.speed * 3.6 else 0.0,
+                        )
+                    }
+                }
+            }
+            client.requestLocationUpdates(req, cb, Looper.getMainLooper())
+            fusedClient = client
+            fusedCallback = cb
+            true
+        }.getOrDefault(false)
+
+        if (!startedFused) {
+            val mgr = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+            val l = object : LocationListener {
+                override fun onLocationChanged(loc: Location) {
+                    if (!_uiState.value.mockSimulationActive) {
+                        onLocationSample(
+                            lat = loc.latitude,
+                            lng = loc.longitude,
+                            bearingDeg = if (loc.hasBearing()) loc.bearing.toDouble() else null,
+                            speedKmh = if (loc.hasSpeed()) loc.speed * 3.6 else 0.0,
+                        )
+                    }
+                }
+                override fun onProviderEnabled(provider: String) {}
+                override fun onProviderDisabled(provider: String) {}
+            }
+            fallbackLocationManager = mgr
+            fallbackListener = l
+            runCatching {
+                if (mgr.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    mgr.requestLocationUpdates(LocationManager.GPS_PROVIDER, 5_000L, 8f, l, Looper.getMainLooper())
+                }
+            }
+        }
+    }
+
+    private fun startTrafficPollingLoop() {
+        if (pollJob?.isActive == true) return
+        pollJob = serviceScope.launch {
+            val prefs = TrafficPreferencesStore(applicationContext)
+            while (isActive) {
+                runCatching {
+                    val itsKey = prefs.itsApiKeyFlow.first()
+                    val pins = StandaloneTrafficEngine.fetchDaeguAllLivePinpoints(itsApiKey = itsKey)
+                    if (pins.isNotEmpty()) latestLivePins = pins
+                }
+                delay(60_000L)
+            }
+        }
+    }
+
+    private fun startUiTicker() {
+        if (uiTickJob?.isActive == true) return
+        uiTickJob = serviceScope.launch {
+            while (isActive) {
+                syncUiState()
+                delay(1_000L)
+            }
+        }
+    }
+
+    private fun onLocationSample(
+        lat: Double,
+        lng: Double,
+        bearingDeg: Double?,
+        speedKmh: Double,
+    ) {
+        val nowMs = System.currentTimeMillis()
+        lastLat = lat
+        lastLng = lng
+        lastSpeedKmh = speedKmh
+        if (speedKmh >= 5.0) {
+            stationarySinceMs = nowMs
+        }
+        val stationaryMs = (nowMs - stationarySinceMs).coerceAtLeast(0L)
+
+        // Phase 2: 온디바이스 경로 궤적 압축 누적 (정차 5분 지속 시 트립 확정 및 3회 반복 승격)
+        routeRepo.recordDrivingSample(lat, lng, bearingDeg, speedKmh, nowMs)
+        if (stationaryMs >= 5L * 60_000L) {
+            serviceScope.launch {
+                routeRepo.commitActiveTripIfReady(
+                    roadHint = currentRouteTarget?.roadName ?: "대구 간선도로",
+                    spotHint = currentRouteTarget?.spotHint ?: "",
+                    nowMs = nowMs,
+                )
+            }
+        }
+
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+        val dow = ((cal.get(Calendar.DAY_OF_WEEK) + 5) % 7) + 1
+        val bucket30m = cal.get(Calendar.HOUR_OF_DAY) * 2 + (cal.get(Calendar.MINUTE) / 30)
+
+        val eval = ApproachDetector.evaluate(
+            previousState = currentApproachState,
+            previousRouteId = currentRouteTarget?.routeId,
+            lat = lat,
+            lng = lng,
+            bearingDeg = bearingDeg,
+            speedKmh = speedKmh,
+            targets = activeTargets,
+            dayOfWeek1to7 = dow,
+            timeBucket30m = bucket30m,
+        )
+
+        currentApproachState = eval.state
+        currentRouteTarget = eval.matchedTarget
+
+        val target = eval.matchedTarget
+        if (target != null) {
+            val (level, avgSpeed, incidentTitle) = evaluateForwardRouteTraffic(target)
+            val prevLevel = lastGradeByRoute[target.routeId] ?: CongestionLevel.FREE
+            lastGradeByRoute[target.routeId] = level
+
+            // 1) 진입 조짐(APPROACHING) 전환 시 전방 3~5개 링크 요약 1회 브리핑
+            if (eval.transitionedToApproaching) {
+                val msg = if (incidentTitle != null) {
+                    "주의하세요. 잠시 후 진입 예정인 ${target.roadName} ${target.directionKo} 방향에 $incidentTitle 돌발이 있습니다."
+                } else {
+                    briefingManager.buildApproachText(
+                        roadName = target.roadName,
+                        directionKo = target.directionKo,
+                        spotHint = target.spotHint,
+                        gradeKo = level.labelKo,
+                        speedKmh = avgSpeed?.roundToInt(),
+                    )
+                }
+                briefingManager.speakIfAllowed(
+                    trigger = if (incidentTitle != null) BriefingTrigger.INCIDENT else BriefingTrigger.APPROACHING,
+                    dedupKey = "approach_${target.routeId}_${level.name}",
+                    message = msg,
+                    speedKmh = speedKmh,
+                    stationaryDurationMs = stationaryMs,
+                    nowMs = nowMs,
+                )
+            }
+
+            // 2) 주행 관제 중(ON_ROUTE) 정체 등급 악화 시 브리핑
+            if (eval.state == ApproachState.ON_ROUTE && level.rank > prevLevel.rank && level.rank >= CongestionLevel.MODERATE.rank) {
+                val msg = briefingManager.buildGradeWorsenedText(
+                    roadName = target.roadName,
+                    prevGradeKo = prevLevel.labelKo,
+                    newGradeKo = level.labelKo,
+                    speedKmh = avgSpeed?.roundToInt(),
+                )
+                briefingManager.speakIfAllowed(
+                    trigger = BriefingTrigger.GRADE_WORSENED,
+                    dedupKey = "worsen_${target.routeId}_${level.name}",
+                    message = msg,
+                    speedKmh = speedKmh,
+                    stationaryDurationMs = stationaryMs,
+                    nowMs = nowMs,
+                )
+            }
+        }
+
+        val notifStatus = when (eval.state) {
+            ApproachState.IDLE -> "대기 중 · 경로 진입 감시 (${activeTargets.size}개 경로)"
+            ApproachState.APPROACHING -> "진입 감지 · ${target?.displayName ?: ""}"
+            ApproachState.ON_ROUTE -> "주행 관제 중 · ${target?.displayName ?: ""}"
+        }
+        updateNotification(notifStatus)
+        syncUiState()
+    }
+
+    private fun evaluateForwardRouteTraffic(target: RouteTarget): Triple<CongestionLevel, Double?, String?> {
+        forcedMockLevel?.let { mockLv ->
+            val mockSpd = when (mockLv) {
+                CongestionLevel.EXTREME -> 8.0
+                CongestionLevel.SEVERE -> 14.0
+                CongestionLevel.MODERATE -> 24.0
+                CongestionLevel.LIGHT -> 38.0
+                CongestionLevel.FREE -> 62.0
+            }
+            return Triple(mockLv, mockSpd, null)
+        }
+
+        val nearPins = latestLivePins.filter { pin ->
+            val la = pin.lat ?: return@filter false
+            val ln = pin.lng ?: return@filter false
+            val dKm = FrequentRouteTracker.haversineKm(target.entryLat, target.entryLng, la, ln)
+            dKm <= 4.5 && (pin.locationText.contains(target.roadName) || pin.title.contains(target.roadName))
+        }.take(5)
+
+        val incident = nearPins.firstOrNull {
+            it.isFullControl || it.category.contains("사고") || it.category.contains("통제")
+        }?.title
+        val worst = nearPins.mapNotNull { CongestionLevel.fromRaw(it.congestionLevel) }
+            .maxByOrNull { it.rank } ?: CongestionLevel.FREE
+        val avgSpd = nearPins.mapNotNull { it.speedKmh }.takeIf { it.isNotEmpty() }?.average()
+        return Triple(worst, avgSpd, incident)
+    }
+
+    private fun speakManualBriefing() {
+        val target = currentRouteTarget ?: activeTargets.firstOrNull()
+        val msg = if (target != null) {
+            val (level, spd, inc) = evaluateForwardRouteTraffic(target)
+            if (inc != null) {
+                "수동 브리핑입니다. ${target.roadName} 전방에 $inc 돌발이 확인되었습니다."
+            } else {
+                briefingManager.buildApproachText(
+                    roadName = target.roadName,
+                    directionKo = target.directionKo,
+                    spotHint = target.spotHint,
+                    gradeKo = level.labelKo,
+                    speedKmh = spd?.roundToInt(),
+                )
+            }
+        } else {
+            "현재 등록된 경로 주변 전방 소통은 원활합니다."
+        }
+        briefingManager.speakIfAllowed(
+            trigger = BriefingTrigger.MANUAL,
+            dedupKey = "manual",
+            message = msg,
+            speedKmh = lastSpeedKmh,
+            stationaryDurationMs = 0L,
+        )
+        syncUiState()
+    }
+
+    /**
+     * 실내 검증용 신천대로 남행 가상 GPS 이동 + 강제 정체 변화 시뮬레이션.
+     * 실제 도로 주행 없이 15초 안에 IDLE -> APPROACHING -> ON_ROUTE -> 정체 악화 + TTS 발화를 검증한다.
+     */
+    private fun startSincheonMockSimulation() {
+        stopMockSimulation()
+        forcedMockLevel = CongestionLevel.MODERATE
+        _uiState.value = _uiState.value.copy(mockSimulationActive = true, mockStepLabel = "시뮬레이션 준비 중")
+        mockJob = serviceScope.launch {
+            routeRepo.ensureSeededDaeguPresets()
+            if (activeTargets.isEmpty()) {
+                activeTargets = routeRepo.observeActiveTargets().first()
+            }
+            val steps = listOf(
+                Triple(35.8700 to 128.6035, 38.0 to CongestionLevel.FREE, "1/4 대기 구간 (신천대로 진입 800m 전)"),
+                Triple(35.8652 to 128.6035, 42.0 to CongestionLevel.MODERATE, "2/4 진입 감지 (신천대로 300m 전 · 서행)"),
+                Triple(35.8628 to 128.6035, 48.0 to CongestionLevel.MODERATE, "3/4 주행 관제 중 (신천대로 본선 진입)"),
+                Triple(35.8560 to 128.6040, 28.0 to CongestionLevel.SEVERE, "4/4 정체 악화 주입 (서행→심한 정체)"),
+            )
+            for ((coord, spdAndLv, label) in steps) {
+                if (!isActive) break
+                forcedMockLevel = spdAndLv.second
+                syncUiState(mockLabel = label)
+                onLocationSample(
+                    lat = coord.first,
+                    lng = coord.second,
+                    bearingDeg = 180.0,
+                    speedKmh = spdAndLv.first,
+                )
+                delay(4_500L)
+            }
+            syncUiState(mockLabel = "시뮬레이션 1회 완료 (강제 정체 테스트 가능)")
+        }
+    }
+
+    private fun stopMockSimulation() {
+        mockJob?.cancel()
+        mockJob = null
+        forcedMockLevel = null
+        _uiState.value = _uiState.value.copy(mockSimulationActive = false, mockStepLabel = "")
+    }
+
+    private fun syncUiState(mockLabel: String? = null) {
+        _uiState.value = _uiState.value.copy(
+            isRunning = true,
+            approachState = currentApproachState,
+            activeRouteName = currentRouteTarget?.displayName.orEmpty(),
+            cooldownRemainingSec = briefingManager.remainingCooldownSec(),
+            lastBriefingText = briefingManager.lastBriefingText,
+            mockStepLabel = mockLabel ?: _uiState.value.mockStepLabel,
+        )
+    }
+
+    private fun hasLocationPermission(): Boolean {
+        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        return fine || coarse
+    }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val mgr = getSystemService(NotificationManager::class.java) ?: return
+        val ch = NotificationChannel(CHANNEL_ID, "스마트 교통 관제 서비스", NotificationManager.IMPORTANCE_LOW).apply {
+            enableVibration(false)
+            setSound(null, null)
+        }
+        mgr.createNotificationChannel(ch)
+    }
+
+    private fun buildNotification(content: String): Notification {
+        val openPi = PendingIntent.getActivity(
+            this, 801,
+            Intent(this, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stopPi = PendingIntent.getService(
+            this, 802,
+            Intent(this, TrafficMonitorService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_traffic)
+            .setContentTitle("🎙 스마트 교통 관제 (${currentApproachState.labelKo})")
+            .setContentText(content)
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentIntent(openPi)
+            .addAction(0, "관제 종료", stopPi)
+            .build()
+    }
+
+    private fun updateNotification(content: String) {
+        val mgr = getSystemService(NotificationManager::class.java) ?: return
+        runCatching { mgr.notify(NOTIF_ID, buildNotification(content)) }
+    }
+
+    override fun onDestroy() {
+        stopMockSimulation()
+        pollJob?.cancel()
+        uiTickJob?.cancel()
+        fusedCallback?.let { cb -> runCatching { fusedClient?.removeLocationUpdates(cb) } }
+        fallbackListener?.let { l -> runCatching { fallbackLocationManager?.removeUpdates(l) } }
+        briefingManager.release()
+        serviceScope.cancel()
+        _uiState.value = _uiState.value.copy(
+            isRunning = false,
+            approachState = ApproachState.IDLE,
+            mockSimulationActive = false,
+            mockStepLabel = "",
+        )
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "smart_traffic_monitor"
+        private const val NOTIF_ID = 7801
+        private const val ACTION_STOP = "com.daegu.trafficalert.monitor.STOP"
+        private const val ACTION_MANUAL_BRIEF = "com.daegu.trafficalert.monitor.MANUAL_BRIEF"
+        private const val ACTION_START_MOCK = "com.daegu.trafficalert.monitor.START_MOCK"
+        private const val ACTION_STOP_MOCK = "com.daegu.trafficalert.monitor.STOP_MOCK"
+        private const val ACTION_FORCE_CONGESTION = "com.daegu.trafficalert.monitor.FORCE_CONGESTION"
+
+        private val _uiState = MutableStateFlow(TrafficMonitorUiState())
+        val uiState: StateFlow<TrafficMonitorUiState> = _uiState.asStateFlow()
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context.applicationContext, TrafficMonitorService::class.java),
+            )
+        }
+
+        fun stop(context: Context) {
+            runCatching {
+                context.applicationContext.startService(
+                    Intent(context.applicationContext, TrafficMonitorService::class.java).apply { action = ACTION_STOP }
+                )
+            }
+        }
+
+        fun requestManualBriefing(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context.applicationContext, TrafficMonitorService::class.java).apply { action = ACTION_MANUAL_BRIEF },
+            )
+        }
+
+        fun toggleMockSimulation(context: Context, enable: Boolean) {
+            val act = if (enable) ACTION_START_MOCK else ACTION_STOP_MOCK
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context.applicationContext, TrafficMonitorService::class.java).apply { action = act },
+            )
+        }
+
+        fun forceCongestionMock(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context.applicationContext, TrafficMonitorService::class.java).apply { action = ACTION_FORCE_CONGESTION },
+            )
+        }
+    }
+}

@@ -74,7 +74,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.daegu.trafficalert.BuildConfig
 import com.daegu.trafficalert.domain.AlertCertainty
+import com.daegu.trafficalert.domain.ApproachState
 import com.daegu.trafficalert.domain.CctvMatcher
 import com.daegu.trafficalert.domain.CongestionLevel
 import com.daegu.trafficalert.domain.CorridorAlert
@@ -92,6 +94,7 @@ import com.daegu.trafficalert.domain.TrafficGrade
 import com.daegu.trafficalert.domain.WaypointLatLng
 import com.daegu.trafficalert.fcm.DrivingTtsAnnouncer
 import com.daegu.trafficalert.fcm.DrivingVoiceForegroundService
+import com.daegu.trafficalert.monitor.TrafficMonitorService
 import com.daegu.trafficalert.ui.components.DaeguCctvPlayerDialog
 import com.daegu.trafficalert.ui.components.LeafletTrafficMapView
 import com.daegu.trafficalert.ui.theme.T800Colors
@@ -261,78 +264,132 @@ fun DashboardScreen(
             }
         }
 
-        // 백그라운드 고품질 무료 한국어 TTS 음성 주행 감시 바 (화면 꺼짐·타 내비 사용 중 동작 + 배터리 절약)
-        val bgVoiceRunning by DrivingVoiceForegroundService.isRunning.collectAsState()
-        val bgVoiceStatus by DrivingVoiceForegroundService.statusText.collectAsState()
-        val activeTtsLabel by DrivingTtsAnnouncer.activeVoiceLabel.collectAsState()
-        Row(
+        // 스마트 교통 관제 패널 (대기/진입 감지/주행 관제 중 · 쿨다운 잔여 · 수동 음성 브리핑 · 실내 시뮬레이션)
+        val monState by TrafficMonitorService.uiState.collectAsState()
+        val cooldownLabel = if (monState.cooldownRemainingSec > 0) {
+            val mm = monState.cooldownRemainingSec / 60
+            val ss = monState.cooldownRemainingSec % 60
+            "쿨다운 %02d:%02d".format(mm, ss)
+        } else {
+            "브리핑 준비"
+        }
+        val stateBadgeColor = when (monState.approachState) {
+            ApproachState.ON_ROUTE -> Color(0xFF00E676)
+            ApproachState.APPROACHING -> T800Colors.HudAmber
+            ApproachState.IDLE -> if (monState.isRunning) T800Colors.HudCyan else T800Colors.TextMuted
+        }
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 6.dp)
-                .background(if (bgVoiceRunning) Color(0xFF0A2418) else T800Colors.BgPanel)
+                .background(if (monState.isRunning) Color(0xFF0A1D24) else T800Colors.BgPanel)
                 .border(
                     1.dp,
-                    if (bgVoiceRunning) Color(0xFF00E676) else T800Colors.BorderMetal,
+                    if (monState.isRunning) stateBadgeColor else T800Colors.BorderMetal,
                     RoundedCornerShape(8.dp),
                 )
                 .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Column(
-                modifier = Modifier.weight(1f).padding(end = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(1.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = if (bgVoiceRunning) "🚗 $bgVoiceStatus" else "🚗 백그라운드 음성 주행 감시 (배터리 절약)",
-                    color = if (bgVoiceRunning) Color(0xFF00E676) else T800Colors.TextPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = if (bgVoiceRunning) "$activeTtsLabel · 정차 20분 시 자동 종료" else "화면 꺼짐·타 내비 중에도 전방 정체/돌발 무료 음성 보고",
-                    color = T800Colors.TextMuted,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "🎙 테스트",
-                    color = T800Colors.HudCyan,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(T800Colors.BgPrimary)
-                        .border(1.dp, T800Colors.HudCyan, RoundedCornerShape(6.dp))
-                        .semantics { role = Role.Button }
-                        .clickable { DrivingTtsAnnouncer.speakTest(context) }
-                        .padding(horizontal = 7.dp, vertical = 6.dp),
-                )
-                Text(
-                    text = if (bgVoiceRunning) "■ 중지" else "▶ 시작",
-                    color = Color(0xFF09090B),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (bgVoiceRunning) T800Colors.HudDanger else Color(0xFF00E676))
-                        .semantics { role = Role.Button }
-                        .clickable {
-                            if (bgVoiceRunning) {
-                                DrivingVoiceForegroundService.stop(context)
-                            } else {
-                                DrivingVoiceForegroundService.start(context)
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    val routeText = monState.activeRouteName.ifBlank { "학습경로 ${monState.confirmedRouteCount} · 후보 ${monState.candidateRouteCount}" }
+                    Text(
+                        text = "🎙 관제 [${monState.approachState.labelKo}] · $cooldownLabel",
+                        color = stateBadgeColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = monState.mockStepLabel.ifBlank {
+                            monState.lastBriefingText.ifBlank { "$routeText · 백그라운드 음성 브리핑" }
+                        },
+                        color = T800Colors.TextMuted,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "🎙 듣기",
+                        color = T800Colors.HudCyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(T800Colors.BgPrimary)
+                            .border(1.dp, T800Colors.HudCyan, RoundedCornerShape(6.dp))
+                            .semantics { role = Role.Button }
+                            .clickable { TrafficMonitorService.requestManualBriefing(context) }
+                            .padding(horizontal = 7.dp, vertical = 6.dp),
+                    )
+                    Text(
+                        text = if (monState.isRunning) "■ 중지" else "▶ 관제",
+                        color = Color(0xFF09090B),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (monState.isRunning) T800Colors.HudDanger else Color(0xFF00E676))
+                            .semantics { role = Role.Button }
+                            .clickable {
+                                if (monState.isRunning) {
+                                    TrafficMonitorService.stop(context)
+                                } else {
+                                    TrafficMonitorService.start(context)
+                                }
                             }
-                        }
-                        .padding(horizontal = 9.dp, vertical = 6.dp),
-                )
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                    )
+                }
+            }
+            if (BuildConfig.DEBUG) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (monState.mockSimulationActive) "🧪 시뮬레이션 중지" else "🧪 신천대로 실내 시뮬레이션",
+                        color = if (monState.mockSimulationActive) Color(0xFF09090B) else T800Colors.HudAmber,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(if (monState.mockSimulationActive) T800Colors.HudAmber else T800Colors.BgPrimary)
+                            .border(1.dp, T800Colors.HudAmber, RoundedCornerShape(5.dp))
+                            .semantics { role = Role.Button }
+                            .clickable {
+                                TrafficMonitorService.toggleMockSimulation(context, !monState.mockSimulationActive)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = "⚠ 강제 정체 주입",
+                        color = T800Colors.HudDanger,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(T800Colors.BgPrimary)
+                            .border(1.dp, T800Colors.HudDanger, RoundedCornerShape(5.dp))
+                            .semantics { role = Role.Button }
+                            .clickable { TrafficMonitorService.forceCongestionMock(context) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
             }
         }
 

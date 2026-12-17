@@ -82,6 +82,9 @@ dependencies {
     implementation("com.google.firebase:firebase-messaging-ktx")
     implementation("com.google.firebase:firebase-firestore-ktx")
 
+    // 위치 서비스 (FusedLocationProviderClient)
+    implementation("com.google.android.gms:play-services-location:21.3.0")
+
     // 카카오맵 Android SDK
     implementation("com.kakao.maps.open:android:2.11.9")
 

@@ -70,9 +70,14 @@ interface CachedAlertDao {
     suspend fun clearAll()
 }
 
-@Database(entities = [CachedAlertEntity::class], version = 1, exportSchema = false)
+@Database(
+    entities = [CachedAlertEntity::class, RouteProfileEntity::class, TripHistoryEntity::class],
+    version = 2,
+    exportSchema = false,
+)
 abstract class TrafficDatabase : RoomDatabase() {
     abstract fun alertDao(): CachedAlertDao
+    abstract fun routeDao(): RouteDao
 
     companion object {
         @Volatile
@@ -84,7 +89,7 @@ abstract class TrafficDatabase : RoomDatabase() {
                     context.applicationContext,
                     TrafficDatabase::class.java,
                     "daegu_traffic.db"
-                ).build().also { instance = it }
+                ).fallbackToDestructiveMigration(dropAllTables = true).build().also { instance = it }
             }
     }
 }
