@@ -78,7 +78,7 @@ class TrafficApiClient(
         }
 
     suspend fun registerSamsungDevice(
-        googleAccount: String = "cinero21@gmail.com",
+        googleAccount: String = "",
         deviceLabel: String = "삼성 갤럭시 폰",
         deviceToken: String,
     ): Result<Unit> =

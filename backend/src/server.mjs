@@ -708,7 +708,7 @@ export function createRequestHandler({
       if (req.method === "POST" && pathname === "/devices/samsung/register") {
         const body = await readJsonBody(req);
         const saved = await store.saveSamsungDevice({
-          googleAccount: body.googleAccount ? String(body.googleAccount).trim() : "cinero21@gmail.com",
+          googleAccount: body.googleAccount ? String(body.googleAccount).trim() : "",
           deviceLabel: body.deviceLabel ? String(body.deviceLabel).trim() : "삼성 갤럭시 폰",
           fcmToken: typeof body.fcmToken === "string" ? body.fcmToken.trim() : undefined,
         });

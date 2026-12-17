@@ -25,7 +25,7 @@ export class JsonStateStore {
       pendingNotifications: [],
       calendarPlan: null,
       samsungDevice: {
-        googleAccount: "cinero21@gmail.com",
+        googleAccount: "",
         deviceLabel: "삼성 갤럭시 폰",
         fcmToken: "",
         lastPushAt: null,
@@ -174,7 +174,7 @@ export class JsonStateStore {
   async getSamsungDevice() {
     return (
       this.data.samsungDevice ?? {
-        googleAccount: "cinero21@gmail.com",
+        googleAccount: "",
         deviceLabel: "삼성 갤럭시 폰",
         fcmToken: "",
         lastPushAt: null,

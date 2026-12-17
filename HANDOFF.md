@@ -2,7 +2,7 @@
 
 - **갱신 시각:** 2026-12-17
 - **기준 빌드:** Android **`B47`** (`DTA-b47.apk`, GitHub Release `b47`)
-- **저장소:** https://github.com/cinero21-lgtm/daegu-traffic-alert (private, default branch: `main`)
+- **저장소:** https://github.com/cinero21-lgtm/daegu-traffic-alert (public open-source, MIT License, default branch: `main`)
 
 ---
 

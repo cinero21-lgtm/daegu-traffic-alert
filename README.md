@@ -1,74 +1,118 @@
-# DAEGU TRAFFIC ALERT (T-800 Optical HUD) — v0.2.2
+# 대구 실시간 교통 · CCTV 알림 앱 (Daegu Traffic Alert · T-800 HUD)
 
-대구광역시 실시간 교통소통·돌발 상황(`수성구 범어동 ⇄ 대구 북구` 주 이용 경로, 목적지 실시간 최단경로 탐색, 구글 캘린더 당일 일정 자동 경로)을 수집·판정하여 **Mac 데스크톱 앱**과 **Android(삼성 스마트폰) 앱**으로 즉시 안내하고 푸시 알림을 보내는 시스템입니다.
+[![License: MIT](https://img.shields.io/badge/License-MIT-00E5FF.svg)](LICENSE)
+[![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20%7C%20Kotlin-3DDC84.svg)](android/)
+[![Latest Release](https://img.shields.io/github/v/release/cinero21-lgtm/daegu-traffic-alert?label=Latest%20APK)](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/latest)
 
----
+대구광역시 실시간 도로 소통·돌발·공사·정체와 **실시간 공개 CCTV(HLS) 영상**을 한눈에 확인하고, 내 주변 및 자주 다니는 경로의 이상 상황을 즉시 알려주는 **오픈소스 안드로이드 교통 관제 앱**입니다.
 
-## 1. 최신 버전 다운로드 및 설치 (`v0.2.2`)
-
-아래 **GitHub Releases (`v0.2.2`)** 에서 OS별 설치 파일과 실행 파일을 바로 내려받을 수 있습니다:
-👉 **[GitHub Releases v0.2.2 다운로드 페이지](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/tag/v0.2.2)**
-
-| 플랫폼 | 파일명 | 용도 | 직접 다운로드 링크 |
-| :--- | :--- | :--- | :--- |
-| **macOS (Apple Silicon / Mac)** | `DaeguTrafficAlert-0.2.2.dmg` | 설치 디스크 이미지 (`Applications`로 드래그 설치) | [DaeguTrafficAlert-0.2.2.dmg](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/download/v0.2.2/DaeguTrafficAlert-0.2.2.dmg) |
-| **macOS (실행 번들 압축)** | `DaeguTrafficAlert-0.2.2-macOS.zip` | 압축 해제 후 즉시 `DaeguTrafficAlert.app` 실행 | [DaeguTrafficAlert-0.2.2-macOS.zip](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/download/v0.2.2/DaeguTrafficAlert-0.2.2-macOS.zip) |
-| **Android (삼성 스마트폰)** | `DaeguTrafficAlert-0.2.2-android-debug.apk` | 스마트폰 단독 설치 및 실행용 APK | [DaeguTrafficAlert-0.2.2-android-debug.apk](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/download/v0.2.2/DaeguTrafficAlert-0.2.2-android-debug.apk) |
-| **무결성 검증** | `SHA256SUMS.txt` | 설치 파일 SHA-256 체크섬 | [SHA256SUMS.txt](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/download/v0.2.2/SHA256SUMS.txt) |
-
-### 설치 및 실행 방법
-- **Mac (macOS):**
-  1. `DaeguTrafficAlert-0.2.0.dmg`를 열고 `DaeguTrafficAlert.app`을 `Applications(응용 프로그램)` 폴더로 드래그합니다. (또는 `.zip` 압축 해제)
-  2. 처음 실행 시 macOS 보안 경고가 뜨면 앱 아이콘 **우클릭 → 열기** 또는 `시스템 설정 → 개인정보 보호 및 보안 → 확인 없이 열기`를 클릭하세요.
-  3. Node.js (`/opt/homebrew/bin/node` 또는 `/usr/local/bin/node`)가 설치되어 있으면 앱 실행 시 내장 백엔드가 자동 기동되고 화면이 열립니다.
-- **삼성 / Android 스마트폰:**
-  1. 폰에서 `DaeguTrafficAlert-0.2.0-android-debug.apk`를 다운로드한 뒤 파일 관리자(내 파일)에서 탭해 **출처를 알 수 없는 앱 설치 허용 → 설치**합니다.
-  2. 집 밖 LTE/5G 환경에서도 별도 PC 서버 연결 없이 **대구시 교통포털 실데이터 + OSRM 경로 + 로컬/FCM 알림**이 단독으로 동작합니다.
+> 별도 서버나 유료 API 키 없이도 **스마트폰 단독**으로 대구교통센터 공식 실시간 지도(WMS), 실측 정체 구간(WFS), 레이더 돌발, 공개 CCTV 186대가 즉시 동작합니다.
 
 ---
 
-## 2. 지금까지의 개발 현황
+## 최신 Android APK 다운로드
 
-### 아키텍처 및 핵심 기능 (`v0.2.0` 기준)
-1. **실시간 대구 교통 API 하이브리드 수집 파이프라인** (`backend/src/collector.mjs`, `normalizer.mjs`, Android `StandaloneTrafficEngine.kt`)
-   - **1차 무인증 공식 실시간 소스 (`car.daegu.go.kr`):** 대구광역시 교통종합정보 포털의 정체구간(`getDelayTrafficInfo/` · 32~35+개 구간), 실시간 돌발/사고/공사(`getOutbreakList/`), 통제 현황(`getTrafficRestrictList/`)을 API 키/월간 한도 제약 없이 즉시 수신합니다.
-   - **보조 유료/인증키 소스 & 한도 보호:** 국가교통정보센터(`ITS`), 공공데이터포털(`data.go.kr`), Google Maps, 카카오모빌리티 키가 설정된 경우 함께 합산하며, ITS가 월간 호출 한도 초과(`4001`)를 반환할 경우 30분 쿨다운으로 격리해 장애(`OUTAGE`) 전파 없이 대구 포털 실데이터(`OK`)로 정상 동작합니다.
-2. **실시간 최단시간 자가용 경로 탐색** (`backend/src/router.mjs`, `googleMapsRouter.mjs`)
-   - Google Maps Directions / 카카오모빌리티 / ITS 9,004링크 Dijkstra 그래프 탐색과 함께, 키가 없어도 동작하는 **OSRM (`router.project-osrm.org`) 실도로 경로 + 실시간 대구 정체·돌발 지연 보정**을 제공합니다.
-3. **1.5초 이내 무정지 실시간 운행 지도 모드 (`IDLE → LOADING → DRIVING`)**
-   - `desktop/web/` (`locationTracker.mjs`, `roadEventDetector.mjs`, `alertCardStack.mjs`, `drivingMapController.mjs`) & Android `DaeguMapScreen.kt`:
-   - `바로 운행 시작` 클릭 시 GPS/API 응답을 기다리느라 멈추지 않고 **1.5초 이내에 즉시 운행 지도**로 진입하며(기본 좌표: 대구 수성구 범어동 `35.8589, 128.6306`), 이후 GPS(`watchPosition`)와 공공데이터 이벤트는 백그라운드에서 자동 갱신됩니다.
-   - 진행 방향(`heading`)에 따라 회전하는 **발광 점멸 포인터(화살표 ⇄ 자동차 전환)**, **내비 모드(Z17·자동 추적) ⇄ 지도 모드(Z13·2D 북쪽 고정)**, **`내 위치로 복귀` 버튼**, 우측 상단 **최대 3개 슬라이드 알림 카드 스택**(`pointer-events: none` 오버레이 투과 적용으로 지도 드래그/휠 줌 간섭 없음)을 지원합니다.
-4. **구글 캘린더 연동 & 삼성폰 FCM 푸시**
-   - 비공개 iCal(ICS) URL 연동으로 당일 일정 장소 기반 출퇴근/방문 경로 자동 등록 (`backend/src/calendarSync.mjs`).
-   - Firebase Admin 서비스 계정 연동으로 Mac 서버·삼성폰(`com.daegu.trafficalert`) 간 FCM 실시간 푸시 및 로컬 알림 지원 (`backend/src/fcmDispatcher.mjs`).
+👉 **[GitHub Releases 최신 버전 (`b47`) 다운로드](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/tag/b47)**
+
+| 플랫폼 | 파일명 | 설명 |
+| :--- | :--- | :--- |
+| **Android (삼성 갤럭시 / 폴드 최적화)** | `DTA-b47.apk` | 스마트폰 단독 설치 및 실행용 APK (`minSdk 26`, `targetSdk 35`) |
 
 ---
 
-## 3. 소스 구조
-- `backend/`: Node.js ESM 수집기(`collector.mjs`), 정규화(`normalizer.mjs`), 지연 판정 엔진(`engine.mjs`), OSRM/Google/ITS 라우터(`router.mjs`, `googleMapsRouter.mjs`), 캘린더 동기화(`calendarSync.mjs`), HTTP 서버(`server.mjs`), Firebase Cloud Functions(`functions/`)
-- `desktop/`: macOS 네이티브 앱 (`Swift AppKit + WKWebView` + 내장 Node 백엔드 + T-800 Optical HUD 웹 UI)
-- `android/`: Android 네이티브 앱 (`Kotlin + Jetpack Compose + Room(KSP) + DataStore + WebView Google/OSM 지도 + Glance 위젯 + WorkManager + FCM`)
-- `assets/`: T-800 HUD 그래픽 리소스
+## 주요 기능 (`b47` 기준)
+
+### 1. 100% 순수 네이티브 Jetpack Compose GIS 지도 엔진 (WebView 미사용)
+- **풀-블리드 초대형 지도:** 앱 첫 화면의 `90%` 이상을 지도가 채우며, 갤럭시 폴드(펼침/접힘) 및 일반 스마트폰 배율에 자동 대응합니다.
+- **실시간 도로 소통 오버레이:** OpenStreetMap / Carto 타일 위에 대구광역시 공식 GeoServer WMS(`atms3:moct_link`) 실시간 소통 색상을 60초 주기로 합성합니다.
+- **멀티터치 조작:** 두 손가락 핀치 줌(`Z10.0 ~ Z20.5` 초고배율), 한 손가락 드래그, 원클릭 **`[◎ 내 위치]`** 즉시 이동을 지원합니다.
+
+### 2. 도로유형별 5단계 정체등급 & 직관적 핀포인트 시각화
+시간대가 아닌 **도로유형별 평균 통행속도(km/h)와 자유류 대비 비율**로 정체 등급을 판정합니다.
+
+| 등급 | 고속도로 | 도시고속·국도 | 도심 일반도로 | 자유류 대비 | 핀포인트 표현 |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **원활** | 80 이상 | 50 이상 | 30 이상 | 85% 이상 | 초록 (`#10B981`) |
+| **경미한 정체** | 60~80 | 40~50 | 20~30 | 65~85% | 노랑 (`#EAB308`) |
+| **정체 (서행)** | 40~60 | 30~40 | 15~20 | 45~65% | 주황 (`#F97316`) |
+| **심한 정체** | 20~40 | 15~30 | 5~15 | 25~45% | **강렬한 붉은색 + 고속 점멸** |
+| **극심한 정체** | 20 미만 | 15 미만 | 5 미만 | 25% 미만 | **검정 코어 + 강렬한 붉은색 이중 점멸** (정지보조신호 포함) |
+| **CCTV 미연결 구간** | — | — | — | — | **흰색 (`#FFFFFF`) + 어두운 테두리·그림자** |
+
+### 3. 실시간 공개 CCTV 영상 연동 (대구 ATMS 186대 + ITS 고속도로·국도)
+- **지도 스크롤 중심 실시간 연동:** 지도를 어느 지역으로 옮기든 화면 중앙 조준점(`+`) 기준 반경 `2km`의 정체 현황과 가장 가까운 공개 CCTV를 좌측 하단 라이브 카드에 즉시 표시합니다.
+- **핀포인트 · 지도 CCTV 점 직접 재생:** 정체 핀포인트(`📹`)나 지도 위 파란색 CCTV 점을 탭하면 WebView 없이 Android 네이티브 **`TextureView + MediaPlayer`**로 실시간 HLS(`.m3u8`) 영상을 바로 재생합니다.
+- **제스처 조작:** CCTV 영상 위에서 **두 손가락 핀치 줌(`1.0x~5.0x`)**, 확대 드래그 이동, **더블 탭(또는 `[⛶ 최대]` 버튼)으로 화면 전체 최대 크기 전환**을 지원합니다.
+- **리소스 안전 해제:** 앱 백그라운드 전환(`ON_PAUSE`/`ON_STOP`) 및 팝업 닫기 시 스트림·디코더 리소스를 즉시 해제합니다.
+
+### 4. GPS 자주 가는 경로·위치 자동 학습 & 맞춤형 알림
+- **온디바이스 GPS 학습:** 위치 정보는 외부 서버로 전송하지 않고 기기 내부에만 저장해 자주 가는 위치·경로를 자동 학습하며, `[★ 위치등록]` 1탭 즐겨찾기와 사용자 갤러리 첨부 이미지 팝업을 지원합니다.
+- **유연한 알림 정책:** 내 주변 반경 `1/3/5km` 실시간 감시, 원탭 `⏸ 알림 일시중지(수동/30분/1시간/2시간)` 및 `▶ 알림 다시 받기`, 허용/거절 시간대 설정을 제공합니다.
 
 ---
 
-## 4. 개발자 빌드 및 테스트
+## 기술 스택 및 프로젝트 구조
 
-```bash
-# 1. 백엔드·프런트엔드 단위/통합 테스트 및 구문 검사
-zsh .nonstop/run-minimal-check.sh "node --check desktop/web/app.js && node --test backend/tests/*.test.mjs" 30
-
-# 2. 실시간 대구 교통 API 수집 테스트
-node backend/scripts/verify-live-apis.mjs
-
-# 3. Mac mini 앱(.app) 빌드 및 설치
-zsh desktop/macos/build-and-install.sh
-
-# 4. Android Kotlin 단위 테스트 및 Debug APK 빌드 (JDK 17 + ANDROID_HOME 필요)
-cd android && gradle :core-domain:test :app:assembleDebug --no-daemon
+```text
+daegu-traffic-alert/
+├── android/
+│   ├── core-domain/          # 순수 Kotlin 도메인 로직 & JUnit 단위 테스트
+│   │   ├── CongestionGradeEvaluator.kt   # 도로유형별 5단계 정체등급 & 정지보조신호
+│   │   ├── CctvMatcher.kt                # 대구 ATMS + ITS CCTV 반경 매칭 & 병합
+│   │   ├── FrequentRouteTracker.kt       # 온디바이스 GPS 자주 가는 경로 학습
+│   │   ├── NearbyRadiusEvaluator.kt      # 내 주변 반경 3km 레이더 필터
+│   │   └── NotificationPolicy.kt         # 알림 일시중지·시간대·유형 정책
+│   └── app/                  # Jetpack Compose UI, 네이티브 GIS 지도, HLS CCTV 뷰어
+│       ├── data/StandaloneTrafficEngine.kt
+│       ├── ui/components/LeafletTrafficMapView.kt
+│       ├── ui/components/DaeguCctvPlayerDialog.kt
+│       └── ui/screens/DashboardScreen.kt
+├── backend/                  # (선택) Node.js 로컬/원격 백엔드 및 테스트
+├── desktop/                  # (선택) macOS 데스크톱 HUD 웹/래퍼
+└── scripts/release-android.sh # 단위 테스트 + 단일 빌드번호 자동 증가 + APK 패키징
 ```
 
-## 5. 보안 및 환경변수
-- API 키(`ITS_API_KEY`, `DAEGU_TRAFFIC_API_KEY`, `DAEGU_INCIDENT_API_KEY`, `GOOGLE_MAPS_API_KEY`, `KAKAO_REST_API_KEY`, `GOOGLE_CALENDAR_ICS_URL`) 및 `google-services.json`, 서비스 계정 JSON은 `.gitignore`에 의해 Git 저장소에 포함되지 않습니다.
-- Mac 앱은 로컬 전용 경로 `~/Library/Application Support/DaeguTrafficAlert/.env`(권한 `0600`)에 키를 저장합니다.
+---
+
+## 로컬 빌드 및 테스트 방법
+
+### 요구 사항
+- JDK 17+
+- Android SDK (API 35)
+
+### 단위 테스트 & Debug APK 빌드
+```bash
+git clone https://github.com/cinero21-lgtm/daegu-traffic-alert.git
+cd daegu-traffic-alert
+
+# 도메인 단위 테스트만 실행
+cd android && ./gradlew :core-domain:test
+
+# 단위 테스트 + APK 빌드 (dist/DTA-b{N}.apk 생성)
+cd ..
+bash scripts/release-android.sh
+```
+
+### (선택) 국가교통정보센터 ITS API 키 연결
+대구 시내 ATMS 실시간 지도·정체·CCTV 186대는 **API 키 없이 바로 작동**합니다. 고속도로·국도 CCTV와 ITS 소통/돌발 정보까지 확장하려면:
+1. [국가교통정보센터 오픈API](https://www.its.go.kr/opendata/opendataList)에서 개인 무료 인증키 발급
+2. 앱 내 **`출발 예약 · 운행 설정` → `실외 단독 데이터 · API 연결 설정` → `ITS 국가교통정보센터 API 키`**에 붙여넣고 저장
+   - 또는 빌드 시 환경변수로 주입: `ITS_API_KEY="본인키" bash scripts/release-android.sh`
+
+---
+
+## 공공데이터 출처 및 이용 안내 (면책 사항)
+- **대구광역시 교통종합정보센터 (`car.daegu.go.kr`):** 실시간 소통 WMS/WFS, 돌발·공사 정보, 공개 CCTV 목록 및 HLS 스트림
+- **국토교통부 국가교통정보센터 (ITS Open API):** 고속도로·국도 교통소통, 돌발, CCTV 화상자료 (사용자 개별 인증키 사용)
+- **OpenStreetMap / Carto:** 배경 지도 타일 (`© OpenStreetMap contributors`)
+- 본 프로젝트는 **학습·연구·공익 목적의 오픈소스**입니다. 각 공공기관 API 및 타일 서버의 이용 정책을 준수하며, 과도한 단시간 반복 호출을 자제해 주세요.
+- 운전 중 스마트폰 직접 조작은 위험하므로, 반드시 정차 중 또는 동승자 조작으로 안전하게 이용해 주세요.
+
+---
+
+## 기여하기 (Contributing)
+다른 지역(서울, 부산, 대전, 광주 등) 지자체 교통·CCTV API 확장, UI/UX 개선, 버그 수정 등 모든 PR과 Issue를 환영합니다!
+자세한 가이드는 [CONTRIBUTING.md](CONTRIBUTING.md)를 참고해 주세요.
+
+## 라이선스
+이 프로젝트는 [MIT License](LICENSE)를 따릅니다.

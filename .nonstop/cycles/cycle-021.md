@@ -9,6 +9,6 @@
 2. 미설정 시 `/calendar/sync` 400 응답으로 `boot()` 중단 방지 → `try/catch` 격리.
 
 ## 3. 문제판단 & 검수
-- `cinero21@gmail.com`의 실제 오늘(`2026-12-11`) 구글 캘린더 4건이 `calendar-cache.json` 경유로 맥미니 앱(`80962`/`80967`, `18788`) 시작 시 자동 동기화됨을 `curl /calendar/status`·`/calendar/routes`로 실증.
+- 사용자 구글 계정의 실제 오늘(`2026-12-11`) 구글 캘린더 4건이 `calendar-cache.json` 경유로 맥미니 앱(`80962`/`80967`, `18788`) 시작 시 자동 동기화됨을 `curl /calendar/status`·`/calendar/routes`로 실증.
 - Android `:core-domain:test :app:assembleDebug` → `BUILD SUCCESSFUL in 1s`.
 - 전체 스위트: `PASS (0.2s): node --check desktop/web/app.js && node android/scripts/verify-android-specs.mjs && node --test backend/tests/*.test.mjs`

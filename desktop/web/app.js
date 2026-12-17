@@ -29,7 +29,7 @@ const state = {
     hasFirebaseServiceAccount: false,
   },
   samsungStatus: {
-    googleAccount: "cinero21@gmail.com",
+    googleAccount: "",
     deviceLabel: "삼성 갤럭시 폰",
     hasFcmToken: false,
     hasServiceAccount: false,
