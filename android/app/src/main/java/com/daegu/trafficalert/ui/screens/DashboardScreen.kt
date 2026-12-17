@@ -324,9 +324,11 @@ fun DashboardScreen(
                         VoiceSignalTone.AMBER_CAUTION -> "🟡"
                         VoiceSignalTone.GREEN_CLEAR -> "🟢"
                     }
-                    val speakingTag = if (monState.isSpeaking) " ılılı 음성 브리핑 중" else " · $cooldownLabel"
+                    val speakingTag = if (monState.isSpeaking) " ılılı 음성 브리핑 중"
+                    else if (monState.predictionConfidencePct > 0) " · 예측 ${monState.predictionConfidencePct}%"
+                    else " · $cooldownLabel"
                     Text(
-                        text = "$trafficDot 직관 관제 [${monState.approachState.labelKo}]$speakingTag",
+                        text = "$trafficDot 노선 관제 [${monState.approachState.labelKo}]$speakingTag",
                         color = signalColor,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -334,14 +336,25 @@ fun DashboardScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = monState.mockStepLabel.ifBlank {
-                            monState.lastBriefingText.ifBlank { "여기를 누르면 앞길 상황을 3초 음성으로 바로 알려드립니다" }
+                        text = monState.preemptiveCardHeadline.ifBlank {
+                            monState.mockStepLabel.ifBlank {
+                                monState.lastBriefingText.ifBlank { "여기를 누르면 앞길 상황을 3초 음성으로 바로 알려드립니다" }
+                            }
                         },
                         color = T800Colors.TextPrimary,
                         fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (monState.preemptiveCardDetail.isNotBlank()) {
+                        Text(
+                            text = monState.preemptiveCardDetail,
+                            color = T800Colors.TextMuted,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -386,7 +399,7 @@ fun DashboardScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (monState.mockSimulationActive) "🧪 시뮬레이션 중지" else "🧪 신천대로 3초 음성 시뮬레이션",
+                        text = if (monState.mockSimulationActive) "🧪 중지" else "🧪 신천대로",
                         color = if (monState.mockSimulationActive) Color(0xFF09090B) else T800Colors.HudAmber,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -396,12 +409,29 @@ fun DashboardScreen(
                             .border(1.dp, T800Colors.HudAmber, RoundedCornerShape(5.dp))
                             .semantics { role = Role.Button }
                             .clickable {
-                                TrafficMonitorService.toggleMockSimulation(context, !monState.mockSimulationActive)
+                                TrafficMonitorService.toggleMockSimulation(context, !monState.mockSimulationActive, "SINCHEON_DAERO")
                             }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .padding(horizontal = 7.dp, vertical = 4.dp),
                     )
+                    if (!monState.mockSimulationActive) {
+                        Text(
+                            text = "🧪 신천동로",
+                            color = T800Colors.HudCyan,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(T800Colors.BgPrimary)
+                                .border(1.dp, T800Colors.HudCyan, RoundedCornerShape(5.dp))
+                                .semantics { role = Role.Button }
+                                .clickable {
+                                    TrafficMonitorService.toggleMockSimulation(context, true, "SINCHEON_DONGRO")
+                                }
+                                .padding(horizontal = 7.dp, vertical = 4.dp),
+                        )
+                    }
                     Text(
-                        text = "🔴 긴급 정체 테스트",
+                        text = "🔴 강제 정체",
                         color = T800Colors.HudDanger,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,

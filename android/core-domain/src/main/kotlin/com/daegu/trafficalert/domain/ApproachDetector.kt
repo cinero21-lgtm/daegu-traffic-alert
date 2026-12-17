@@ -7,7 +7,7 @@ import kotlin.math.roundToInt
 enum class ApproachState(val labelKo: String) {
     IDLE("대기"),
     APPROACHING("진입 감지"),
-    ON_ROUTE("주행 관제 중"),
+    ON_ROUTE("노선 관제 중"),
 }
 
 /**

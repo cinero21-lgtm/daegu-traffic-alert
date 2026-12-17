@@ -31,8 +31,12 @@ import com.daegu.trafficalert.domain.ApproachState
 import com.daegu.trafficalert.domain.CongestionLevel
 import com.daegu.trafficalert.domain.FrequentRouteTracker
 import com.daegu.trafficalert.domain.IntuitiveVoiceScriptBuilder
+import com.daegu.trafficalert.domain.RoutePredictor
 import com.daegu.trafficalert.domain.RouteTarget
+import com.daegu.trafficalert.domain.TrafficGrade
+import com.daegu.trafficalert.domain.TrajectoryPoint
 import com.daegu.trafficalert.domain.VoiceSignalTone
+import com.daegu.trafficalert.fcm.TrafficNotifier
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
@@ -58,6 +62,10 @@ data class TrafficMonitorUiState(
     val isRunning: Boolean = false,
     val approachState: ApproachState = ApproachState.IDLE,
     val activeRouteName: String = "",
+    val predictedRouteName: String = "",
+    val predictionConfidencePct: Int = 0,
+    val preemptiveCardHeadline: String = "",
+    val preemptiveCardDetail: String = "",
     val cooldownRemainingSec: Int = 0,
     val lastBriefingText: String = "",
     val isSpeaking: Boolean = false,
@@ -90,7 +98,18 @@ class TrafficMonitorService : Service() {
     @Volatile
     private var activeTargets: List<RouteTarget> = emptyList()
     @Volatile
+    private var visitCountMap: Map<String, Int> = emptyMap()
+    @Volatile
     private var latestLivePins: List<LiveItsIncident> = emptyList()
+    private val recentTrail = ArrayDeque<TrajectoryPoint>()
+    @Volatile
+    private var lastPredictedRouteName: String = ""
+    @Volatile
+    private var lastPredictionConfidence: Int = 0
+    @Volatile
+    private var lastPreemptiveHeadline: String = ""
+    @Volatile
+    private var lastPreemptiveDetail: String = ""
     @Volatile
     private var currentApproachState: ApproachState = ApproachState.IDLE
     @Volatile
@@ -132,6 +151,7 @@ class TrafficMonitorService : Service() {
             }
             launch {
                 routeRepo.observeAllProfiles().collect { all ->
+                    visitCountMap = all.associate { it.routeId to it.visitCount }
                     val confirmed = all.count { it.status == "CONFIRMED" || it.status == "PINNED" }
                     val candidate = all.count { it.status == "CANDIDATE" }
                     _uiState.value = _uiState.value.copy(
@@ -163,7 +183,8 @@ class TrafficMonitorService : Service() {
             }
             ACTION_START_MOCK -> {
                 ensureForegroundStarted()
-                startSincheonMockSimulation()
+                val routeKind = intent.getStringExtra(EXTRA_MOCK_ROUTE) ?: "SINCHEON_DAERO"
+                startMockSimulation(routeKind)
                 return START_STICKY
             }
             ACTION_STOP_MOCK -> {
@@ -331,12 +352,29 @@ class TrafficMonitorService : Service() {
         val dow = ((cal.get(Calendar.DAY_OF_WEEK) + 5) % 7) + 1
         val bucket30m = cal.get(Calendar.HOUR_OF_DAY) * 2 + (cal.get(Calendar.MINUTE) / 30)
 
+        // 최근 5개 GPS 궤적 버퍼로 이동 동선 평활화 및 향후 진입 노선 예측 (RoutePredictor)
+        synchronized(recentTrail) {
+            if (recentTrail.size >= 5) recentTrail.removeFirst()
+            recentTrail.addLast(TrajectoryPoint(lat, lng, speedKmh, bearingDeg, nowMs))
+        }
+        val trailSnap = synchronized(recentTrail) { recentTrail.toList() }
+        val prediction = RoutePredictor.predictNextRoute(
+            trail = trailSnap,
+            targets = activeTargets,
+            visitCountByRouteId = visitCountMap,
+            dayOfWeek1to7 = dow,
+            timeBucket30m = bucket30m,
+        )
+        lastPredictedRouteName = prediction.primary?.target?.displayName.orEmpty()
+        lastPredictionConfidence = prediction.primary?.confidencePct ?: 0
+
+        val effectiveBearing = prediction.smoothedBearingDeg ?: bearingDeg
         val eval = ApproachDetector.evaluate(
             previousState = currentApproachState,
             previousRouteId = currentRouteTarget?.routeId,
             lat = lat,
             lng = lng,
-            bearingDeg = bearingDeg,
+            bearingDeg = effectiveBearing,
             speedKmh = speedKmh,
             targets = activeTargets,
             dayOfWeek1to7 = dow,
@@ -344,7 +382,7 @@ class TrafficMonitorService : Service() {
         )
 
         currentApproachState = eval.state
-        currentRouteTarget = eval.matchedTarget
+        currentRouteTarget = eval.matchedTarget ?: prediction.primary?.target
 
         val target = eval.matchedTarget
         if (target != null) {
@@ -352,7 +390,7 @@ class TrafficMonitorService : Service() {
             val prevLevel = lastGradeByRoute[target.routeId] ?: CongestionLevel.FREE
             lastGradeByRoute[target.routeId] = level
 
-            // 1) 진입 조짐(APPROACHING) 전환 시 직관적 3초 결론 우선 브리핑
+            // 1) 진입 조짐(APPROACHING) 전환 시 선제 노선 관제: 상단 알림 카드 + 3초 TTS 브리핑
             if (eval.transitionedToApproaching) {
                 val briefing = if (incidentTitle != null) {
                     IntuitiveVoiceScriptBuilder.buildConfirmedIncident(
@@ -370,7 +408,9 @@ class TrafficMonitorService : Service() {
                         currentSpeedKmh = speedKmh,
                     )
                 }
-                briefingManager.speakBriefingIfAllowed(
+                lastPreemptiveHeadline = briefing.shortHeadline
+                lastPreemptiveDetail = "${target.displayName} · 신뢰도 ${lastPredictionConfidence}% · ${level.labelKo}${avgSpeed?.let { " (${it.roundToInt()}km/h)" } ?: ""}"
+                val spoken = briefingManager.speakBriefingIfAllowed(
                     trigger = if (incidentTitle != null) BriefingTrigger.INCIDENT else BriefingTrigger.APPROACHING,
                     dedupKey = "approach_${target.routeId}_${level.name}",
                     briefing = briefing,
@@ -378,9 +418,13 @@ class TrafficMonitorService : Service() {
                     stationaryDurationMs = stationaryMs,
                     nowMs = nowMs,
                 )
+                if (spoken && level.rank >= CongestionLevel.MODERATE.rank) {
+                    val grade = if (incidentTitle != null || level.rank >= CongestionLevel.SEVERE.rank) TrafficGrade.DANGER else TrafficGrade.WARNING
+                    TrafficNotifier.show(applicationContext, grade, 0, "진입 감지", "${briefing.shortHeadline} · ${briefing.spokenText}")
+                }
             }
 
-            // 2) 주행 관제 중(ON_ROUTE) 정체 등급 악화 시 3초 행동 브리핑
+            // 2) 노선 관제 중(ON_ROUTE) 정체 등급 악화 시 상단 알림 카드 + 3초 행동 브리핑
             if (eval.state == ApproachState.ON_ROUTE && level.rank > prevLevel.rank && level.rank >= CongestionLevel.MODERATE.rank) {
                 val briefing = IntuitiveVoiceScriptBuilder.buildGradeWorsened(
                     roadName = target.roadName,
@@ -388,7 +432,9 @@ class TrafficMonitorService : Service() {
                     distanceKm = 2.0,
                     currentSpeedKmh = speedKmh,
                 )
-                briefingManager.speakBriefingIfAllowed(
+                lastPreemptiveHeadline = briefing.shortHeadline
+                lastPreemptiveDetail = "${target.roadName} ${prevLevel.labelKo}→${level.labelKo}${avgSpeed?.let { " (${it.roundToInt()}km/h)" } ?: ""}"
+                val spoken = briefingManager.speakBriefingIfAllowed(
                     trigger = BriefingTrigger.GRADE_WORSENED,
                     dedupKey = "worsen_${target.routeId}_${level.name}",
                     briefing = briefing,
@@ -396,6 +442,10 @@ class TrafficMonitorService : Service() {
                     stationaryDurationMs = stationaryMs,
                     nowMs = nowMs,
                 )
+                if (spoken) {
+                    val grade = if (level.rank >= CongestionLevel.SEVERE.rank) TrafficGrade.DANGER else TrafficGrade.WARNING
+                    TrafficNotifier.show(applicationContext, grade, 0, "노선 관제", "${briefing.shortHeadline} · ${briefing.spokenText}")
+                }
             }
         }
 
@@ -462,24 +512,37 @@ class TrafficMonitorService : Service() {
     }
 
     /**
-     * 실내 검증용 신천대로 남행 가상 GPS 이동 + 강제 정체 변화 시뮬레이션.
-     * 실제 도로 주행 없이 15초 안에 IDLE -> APPROACHING -> ON_ROUTE -> 정체 악화 + TTS 발화를 검증한다.
+     * 실내 검증용 대구 신천대로(남행) / 신천동로(북행) 가상 GPS 동선 이동 + 강제 정체 시뮬레이션.
      */
-    private fun startSincheonMockSimulation() {
+    private fun startMockSimulation(routeKind: String) {
         stopMockSimulation()
+        synchronized(recentTrail) { recentTrail.clear() }
+        currentApproachState = ApproachState.IDLE
+        currentRouteTarget = null
         forcedMockLevel = CongestionLevel.MODERATE
+        val isDongRo = routeKind == "SINCHEON_DONGRO"
+        val bearing = if (isDongRo) 0.0 else 180.0
         _uiState.value = _uiState.value.copy(mockSimulationActive = true, mockStepLabel = "시뮬레이션 준비 중")
         mockJob = serviceScope.launch {
             routeRepo.ensureSeededDaeguPresets()
             if (activeTargets.isEmpty()) {
                 activeTargets = routeRepo.observeActiveTargets().first()
             }
-            val steps = listOf(
-                Triple(35.8700 to 128.6035, 38.0 to CongestionLevel.FREE, "1/4 대기 구간 (신천대로 진입 800m 전)"),
-                Triple(35.8652 to 128.6035, 42.0 to CongestionLevel.MODERATE, "2/4 진입 감지 (신천대로 300m 전 · 서행)"),
-                Triple(35.8628 to 128.6035, 48.0 to CongestionLevel.MODERATE, "3/4 주행 관제 중 (신천대로 본선 진입)"),
-                Triple(35.8560 to 128.6040, 28.0 to CongestionLevel.SEVERE, "4/4 정체 악화 주입 (서행→심한 정체)"),
-            )
+            val steps = if (isDongRo) {
+                listOf(
+                    Triple(35.8620 to 128.6080, 36.0 to CongestionLevel.FREE, "1/4 대기 (신천동로 북행 780m 전)"),
+                    Triple(35.8663 to 128.6080, 40.0 to CongestionLevel.MODERATE, "2/4 진입 감지 (신천동로 300m 전 · 서행)"),
+                    Triple(35.8686 to 128.6080, 46.0 to CongestionLevel.MODERATE, "3/4 노선 관제 중 (신천동로 본선 진입)"),
+                    Triple(35.8750 to 128.6080, 22.0 to CongestionLevel.SEVERE, "4/4 정체 악화 (서행→심한 정체)"),
+                )
+            } else {
+                listOf(
+                    Triple(35.8700 to 128.6035, 38.0 to CongestionLevel.FREE, "1/4 대기 (신천대로 남행 800m 전)"),
+                    Triple(35.8652 to 128.6035, 42.0 to CongestionLevel.MODERATE, "2/4 진입 감지 (신천대로 300m 전 · 서행)"),
+                    Triple(35.8628 to 128.6035, 48.0 to CongestionLevel.MODERATE, "3/4 노선 관제 중 (신천대로 본선 진입)"),
+                    Triple(35.8560 to 128.6040, 28.0 to CongestionLevel.SEVERE, "4/4 정체 악화 (서행→심한 정체)"),
+                )
+            }
             for ((coord, spdAndLv, label) in steps) {
                 if (!isActive) break
                 forcedMockLevel = spdAndLv.second
@@ -487,7 +550,7 @@ class TrafficMonitorService : Service() {
                 onLocationSample(
                     lat = coord.first,
                     lng = coord.second,
-                    bearingDeg = 180.0,
+                    bearingDeg = bearing,
                     speedKmh = spdAndLv.first,
                 )
                 delay(4_500L)
@@ -508,6 +571,10 @@ class TrafficMonitorService : Service() {
             isRunning = true,
             approachState = currentApproachState,
             activeRouteName = currentRouteTarget?.displayName.orEmpty(),
+            predictedRouteName = lastPredictedRouteName,
+            predictionConfidencePct = lastPredictionConfidence,
+            preemptiveCardHeadline = lastPreemptiveHeadline,
+            preemptiveCardDetail = lastPreemptiveDetail,
             cooldownRemainingSec = briefingManager.remainingCooldownSec(),
             lastBriefingText = briefingManager.lastBriefingText,
             mockStepLabel = mockLabel ?: _uiState.value.mockStepLabel,
@@ -583,6 +650,7 @@ class TrafficMonitorService : Service() {
         private const val ACTION_STOP_MOCK = "com.daegu.trafficalert.monitor.STOP_MOCK"
         private const val ACTION_FORCE_CONGESTION = "com.daegu.trafficalert.monitor.FORCE_CONGESTION"
         private const val ACTION_AUTO_GREET_START = "com.daegu.trafficalert.monitor.AUTO_GREET_START"
+        private const val EXTRA_MOCK_ROUTE = "mock_route_kind"
 
         private val _uiState = MutableStateFlow(TrafficMonitorUiState())
         val uiState: StateFlow<TrafficMonitorUiState> = _uiState.asStateFlow()
@@ -618,11 +686,14 @@ class TrafficMonitorService : Service() {
             )
         }
 
-        fun toggleMockSimulation(context: Context, enable: Boolean) {
+        fun toggleMockSimulation(context: Context, enable: Boolean, routeKind: String = "SINCHEON_DAERO") {
             val act = if (enable) ACTION_START_MOCK else ACTION_STOP_MOCK
             ContextCompat.startForegroundService(
                 context.applicationContext,
-                Intent(context.applicationContext, TrafficMonitorService::class.java).apply { action = act },
+                Intent(context.applicationContext, TrafficMonitorService::class.java).apply {
+                    action = act
+                    putExtra(EXTRA_MOCK_ROUTE, routeKind)
+                },
             )
         }
 
