@@ -2,7 +2,99 @@
 
 - **갱신 시각:** 2026-12-17
 - **기준 빌드:** Android **`B48`** (`DTA-b48.apk`, GitHub Release `b48`)
+- **현재 작업 브랜치:** `handoff/ui-cctv-fixes` (기준 `main` = `b9eab2b`, 이 브랜치 빌드 번호 = **`B49`**)
 - **저장소:** https://github.com/cinero21-lgtm/daegu-traffic-alert (public open-source, MIT License, default branch: `main`)
+
+---
+
+## 0. 핸드오프 — 브랜치 `handoff/ui-cctv-fixes` (지점 탭 연결 CCTV · UI/접근성 · 숨은 오류 수정)
+
+> `main`(`b9eab2b`, B48)을 기준으로 새 브랜치에서 진행한 작업을 이어받기 위한 문서다.
+> 아래 1~4장(기존 B24~B48 이력)은 그대로 유효하며, 이 브랜치의 변경은 1장 표의 `B49` 행과 이 0장에 함께 정리했다.
+> 커밋은 리베이스 기준으로 `main` 최신 위에 올라가 있고, `build-number.txt`는 B48 릴리스와 versionCode가 겹치지 않도록 `49`로 올렸다.
+
+### 0.1 이번에 바뀐 것 (요약)
+
+**A. 지도에서 임의 지점을 탭하면 "그 지점을 비추는 CCTV" 우선 검색 → 영상 재생 (신규 기능)**
+
+- 동작: 지도에서 핀·CCTV 점·팝업이 아닌 **빈 곳을 탭**하면 그 좌표를 기준으로 앱이 이미 수집해 둔 공개 CCTV 후보를 찾아 **하단 패널**에 목록으로 보여주고, 항목을 탭하면 기존 네이티브 HLS 플레이어(`DaeguCctvPlayerDialog`)로 **선택한 카메라부터** 즉시 재생한다.
+- **"가장 가까운 거리순"만 쓰지 않은 이유:** 대구 ATMS CCTV 카탈로그(`POST https://car.daegu.go.kr/map/ajax/getCCTVList/`)에는 **도로명·구간·방향 필드가 없고** `facNm`(교차로/시설명) + 좌표 + 채널만 내려온다. 연결 정보로 쓸 수 있는 유일한 축이 지점 대표 지명이라서:
+  1. 탭 지점의 대표 지명(`StandaloneTrafficEngine.nearestDaeguLocationLabel`, 2.2km 내 핀포인트 테이블 기준)과 CCTV 이름(`facNm`)이 정규화 후 일치(2자 이상 포함 관계)하면 그 CCTV를 **최우선**으로 올리고 `★` + "지점 이름 일치"로 표시.
+  2. 일치하는 CCTV가 없으면 **직선거리 최접순**으로 폴백하고 패널 제목에 `직선거리 최접순`이라고 근거를 그대로 표기.
+  - 좌표 폴백 라벨(`대구 (35.123, 129.456)`)은 지명이 아니므로 이름 비교에서 제외하고, 1자 토큰은 일반어 오인 매칭을 막기 위해 제외한다.
+- 범위: 반경 5km 후보 12대 → 상위 5대 표시(가까운 순). 카드가 아니라 **하단 패널**이며 기존 기록 패널과 같은 HUD 스타일.
+- 기존 동작 보존: 지도 위 파란 CCTV 점 탭(즉시 재생)·핀포인트 탭(팝업) 경로는 바꾸지 않았고, 빈 지도 탭에만 새 콜백이 걸린다.
+- 위치: `DaeguMapScreen.kt` `onMapTapNearbyCctv`(476~502), 목록 패널(695~767), 플레이어 호출(770~785) / `LeafletTrafficMapView.kt` `onMapTap` 콜백(441, 687, 860) / `DaeguCctvPlayerDialog.kt` `initialIndex`(78~88).
+
+**B. UI·접근성 수정 (27건)**
+
+- 터치 영역 48dp 이상 + `Role.Button` 시맨틱(지도 컨트롤, 닫기 버튼, 하단 토글, 카드 ✕, CCTV 다이얼로그).
+- 10/11sp 글자 -> 12sp 최소(지도 라벨, 범례, 카드, CCTV 다이얼로그). `T800Theme.kt`에 `labelSmall` 12sp 토큰 추가.
+- 라이트맵 지명색 `#64748B` -> `#334155`(명도 대비 4.1:1 -> 8.7:1), 9자 잘림 라벨 -> 말줄임표 + 화면 폭 클램프.
+- 지도 범례·하단 토글·CCTV 칩 `Row` 가로 스크롤, `contentDescription` 다수 추가.
+- 좌표 표기 4자리 -> 3자리 + `Locale.US`.
+
+**C. 숨은 오류 수정 (13건)** — 상세 이유는 0.2 파일 표에.
+
+### 0.2 변경 파일 목록과 변경 이유
+
+| 파일 | 변경 이유 |
+| :--- | :--- |
+| `android/app/src/main/java/com/daegu/trafficalert/MainActivity.kt` | `navBusy`가 항상 false로만 설정돼 로딩 표시가 죽어 있었고, 실패해도 지도 화면으로 넘어가 `navError`가 보이지 않던 문제 수정(진행 중 true -> 완료 false, 실패 시 대시보드 유지 + 오류 문구). `startImmediateNavigation()`이 이미 `Result<ActiveNavigationSession>`을 반환하는데 `runCatching`으로 한 번 더 감싸 **이중 Result**가 되던 컴파일 오류 수정. 조합(composition) 중 `readLastKnownGps()` 동기 호출을 30초 주기 상태로 이관. `hasSavedProfile`로 "경로 미설정"과 "로딩 중" 구분. |
+| `.../data/CommuteMonitorWorker.kt` | 수집 결과가 `OUTAGE`인데도 `Result.success()`를 반환해 WorkManager 재시도가 동작하지 않던 문제를 `Result.retry()`로 수정. |
+| `.../data/LocalStorage.kt` | 프로필의 `displayArea`(예: "수성구(범어동) -> 대구 북구")를 스냅샷에 저장/복원하기 위한 `DISPLAY_AREA` DataStore 키 추가. |
+| `.../data/StandaloneTrafficEngine.kt` | 시각 저장을 UTC ISO로 통일하고 스냅샷에 `displayArea`를 채움(프리셋 판별·시각 어긋남 문제의 기반 수정). |
+| `.../data/TrafficApiClient.kt` | 백엔드 호출 타임아웃을 5초 -> 연결 8초/읽기 15초로 조정. |
+| `.../fcm/TrafficFcmService.kt` | 서비스 종료 시 `serviceScope.cancel()` 누수 수정. 알림 작은 아이콘을 래스터 -> 벡터(`ic_stat_traffic`)로 교체(알파 마스크 깨짐 방지). 시각 표기를 `IsoTimeLabel.hhmm()`으로 교체. |
+| `.../ui/components/DaeguCctvPlayerDialog.kt` | `initialIndex` 추가(지점 탭 CCTV 목록에서 고른 카메라부터 재생). 48dp 터치 + 시맨틱, 12sp 최소 글자, 칩 가로 스크롤, "공식 뷰어 열기" 실패 시 Toast 안내. |
+| `.../ui/components/LeafletTrafficMapView.kt` | 타일 `LruCache`를 개수 -> **바이트 상한 24MB**(`sizeOf = w*h*4`), 첨부 이미지 `inSampleSize` 샘플링, `Paint.textSize` px 변환, 탭/히트 반경 dp 변환, `worstPin`을 `firstOrNull` -> `maxWithOrNull`(등급 최악값), 팝업 배지/거리 실시간 재계산, 라벨 ellipsis/클램프, 라이트맵 대비, 48dp+시맨틱, **`onMapTap` 콜백** 추가. |
+| `.../ui/screens/DaeguMapScreen.kt` | **지점 탭 연결 CCTV 기능**(0.1-A), `IsoTimeLabel`, `displayArea` 우선 프리셋 판별(오후 프리셋 미적용 수정), `selectedRoute` 스냅샷 동기화, 카드 자동 닫힘 타이머에 마지막 상호작용 반영, 카드 정렬 거리순 -> 위험도(적색->주황->노랑)->거리, GPS 미수신 시 기본좌표(범어동) 스캔/알림 제거, 하드코딩 "25분" 제거, 좌표 3자리, 48dp, 가로 스크롤. |
+| `.../ui/screens/DashboardScreen.kt` | 위치 권한 상태를 `DisposableEffect(ON_RESUME)`로 재확인, 지도 높이 `coerceAtLeast(640.dp)` -> `coerceIn(280.dp, 화면높이)`, 12sp, 범례 가로 스크롤, 48dp+시맨틱, 로딩/미설정 상태 구분(`hasSavedProfile`). **리베이스 병합:** 업스트림 B48의 자주길 관리 행(Row)을 유지하면서 그 안의 10sp 텍스트를 12sp로, 관리 버튼에 48dp+시맨틱을 적용. |
+| `.../ui/screens/ProfileSetupScreen.kt` | `HH:mm` 입력 검증(`sanitizeHmInput`) 추가, 평문(`http://`) 서버 URL 전송 경고(`isCleartextBlocked`) 추가. |
+| `.../ui/theme/T800Theme.kt` | `labelSmall` 12sp 토큰, 48dp 최소 터치 + `Role.Button`을 보장하는 `HudChipButton` 헬퍼 추가. |
+| `android/app/src/main/res/drawable/ic_stat_traffic.xml` | **신규.** 알림 small icon용 24dp 벡터(알파 마스크). |
+| `android/core-domain/src/main/kotlin/com/daegu/trafficalert/domain/TrafficModels.kt` | `IsoTimeLabel`(ISO 문자열 -> `HH:mm` 안전 추출) 추가, `RouteDashboardSnapshot.displayArea` 필드 추가. |
+| `android/build-number.txt` | 48 -> **49**. 업스트림에 이미 B48 릴리스가 있어 versionCode 충돌을 피하기 위함. |
+| `HANDOFF.md` | 이 문서. |
+
+### 0.3 API 연결이 필요한 지점 (키는 코드에 넣지 않음)
+
+**원칙:** 키/자격증명은 코드·저장소에 넣지 않는다. 빌드 타임 환경변수(`android/app/build.gradle.kts:25~33`의 `buildConfigField`) 또는 앱 안 "실외 API/서버 설정" 화면 입력 중 하나로만 주입한다.
+
+| 용도 | 호출부(파일:행) | 필요한 인증/설정 | 넣는 위치 | 키가 없을 때 |
+| :--- | :--- | :--- | :--- | :--- |
+| 대구 ATMS CCTV 목록 | `StandaloneTrafficEngine.kt:1020` (`getCCTVList`) | 없음(무인증) | - | 항상 동작 |
+| 대구 ATMS CCTV HLS 영상 | `CctvMatcher.buildDaeguHlsUrl`, `DaeguCctvPlayerDialog.kt:270` | 없음(Referer 헤더만) | - | 항상 동작 |
+| 대구 실시간 소통 WMS | `StandaloneTrafficEngine.kt:906` | 없음 | - | 항상 동작 |
+| 대구 돌발/공사/지체 | `StandaloneTrafficEngine.kt:818, 832, 868` | 없음 | - | 항상 동작 |
+| OSRM 경로 | `StandaloneTrafficEngine.kt:963` | 없음 | - | 항상 동작 |
+| ITS CCTV(고속/국도) | `StandaloneTrafficEngine.kt:1097` `openapi.its.go.kr:9443/cctvInfo` | `ITS_API_KEY` (data.go.kr/ITS 인증키) | ① 앱 설정 화면 `ProfileSetupScreen.kt:481~496` -> `LocalStorage.saveOutdoorConfig`(`LocalStorage.kt:272`) ② 또는 빌드 환경변수 `ITS_API_KEY` | ITS CCTV 미사용, 상태 문구 "대구 ATMS N대 단독 (ITS 미입력)" |
+| ITS 실시간 소통/돌발 | `StandaloneTrafficEngine.kt:1156, 1170` | 같은 `ITS_API_KEY` | 위와 동일 | ITS 데이터 미수집 |
+| Google 경로(교통 반영 소요시간) | `StandaloneTrafficEngine.kt:545` `queryGoogleDirections` | `GOOGLE_MAPS_API_KEY` | 앱 설정 화면 `ProfileSetupScreen.kt` 또는 빌드 환경변수 `GOOGLE_MAPS_API_KEY` | OSRM 기반 경로 사용 |
+| 자체 백엔드 서버 | `TrafficApiClient.kt:39` `baseUrl = BuildConfig.BACKEND_BASE_URL`, `LocalStorage.kt:168~169` | 서버 URL(키 아님) | 앱 설정 화면 `serverUrlInput`(`ProfileSetupScreen.kt:481`) 또는 빌드 환경변수 `DAEGU_BACKEND_URL` | 기본 URL 비어 있으면 즉시 경로 조회 실패 -> 오류 문구 표시(0.2 MainActivity 참고) |
+| Kakao Map SDK | `DaeguTrafficApp.kt:13~14` | `KAKAO_MAP_APP_KEY` | 빌드 환경변수 `KAKAO_MAP_APP_KEY`(`build.gradle.kts:25,29,30`) | 미사용 SDK라 없어도 무해 |
+| FCM 푸시 | `android/app/build.gradle.kts`의 `google-services.json` 존재 시에만 플러그인 적용 | Firebase 서비스 계정/구글서비스 JSON | 저장소 밖(로컬)에만 두고 커밋 금지(`google-services.json`은 .gitignore 대상) | FCM 없이 로컬 알림만 동작 |
+
+- **실제 API 응답은 이번 작업에서 새로 호출해 확인하지 않았다.** 기존 코드에 있던 엔드포인트·헤더·무인증 여부를 그대로 재사용했고, 키는 어떤 파일에도 기록하지 않았다.
+
+### 0.4 빌드·검증 결과
+
+- **Gradle:** `:core-domain:test` + `:app:assembleDebug` -> **BUILD SUCCESSFUL**. (컴파일 경고 2건은 기존 `LocalLifecycleOwner` deprecated 경고)
+- **core-domain JUnit:** 19 tests / 0 failures.
+- **백엔드 Node 테스트:** 저장소 루트에서 `node --test --test-concurrency=1 backend/tests/*.test.mjs` -> 34/34 통과. (`calendar_api` 1건은 동시 실행 시 flaky)
+- **안드로이드 스펙 검증:** `node android/scripts/verify-android-specs.mjs` -> `ANDROID_SPEC_OK`.
+- **APK:** `com.daegu.trafficalert`, `versionCode 49`, `versionName 0.3.49`, minSdk 26, targetSdk 35.
+- **실기기/에뮬레이터 실행 검증은 하지 않았다.** (adb 연결 기기 없음, 에뮬레이터 미설치) -> UI 배치·CCTV 실제 영상 재생은 컴파일/정적/단위테스트까지만 확인된 상태다.
+
+### 0.5 남은 한계와 주의사항
+
+1. **"지점을 비추는 CCTV" 판정은 확정적이지 않다.** 대구 ATMS 카탈로그에 도로명/구간/방향이 없어 `facNm` 이름 일치 -> 최접순 폴백으로 근사했다. 지명 일치가 없으면 직선거리 최접순이므로, 실제로 그 지점을 비추는 CCTV가 맞는지는 현장에서 영상으로 확인해야 한다.
+2. **CCTV 후보 반경 5km는 고정값**이다. 도심 외곽은 후보가 0~1대일 수 있다.
+3. **실기기 미검증 항목:** 48dp 터치 레이아웃, 12sp 가독성, 하단 패널이 기존 하단 토글/카드와 겹치지 않는지(패널 `bottom = 108.dp`, 높이 최대 240dp), CCTV 영상 재생.
+4. **리베이스 병합 1건:** `DashboardScreen.kt`의 자주길 관리 행. 업스트림 B48 구조를 유지하고 우리 48dp/12sp만 얹었으니, 그 행의 레이아웃을 바꿀 때는 두 변경을 함께 고려해야 한다.
+5. **권고만 남긴 것(코드 변경 안 함):** 죽은 코드 약 560줄(`AndroidMapJsBridge`, `buildDrivingMapHtml`), 미사용 KakaoMap SDK 의존, OSM attribution 누락, 백엔드 20초/30초 중복 수집, `calendar_api` 테스트 flaky, ITS 키 저장 방식.
+6. **배포용 APK/QR/툴체인은 저장소에 커밋하지 않는다.** `.gitignore`가 `*.apk`, `dist/`, `android/**/build/`, `android/.gradle/`, `android/.kotlin/`, `toolchain/`를 제외한다. 키·인증 정보도 어떤 파일에도 없다.
+7. **브랜치 push는 이 PC에 GitHub 인증이 없으면 로컬 커밋까지만** 되어 있을 수 있다. 그 경우 사용자가 인증 후 `git push -u origin handoff/ui-cctv-fixes`를 실행하면 된다.
 
 ---
 

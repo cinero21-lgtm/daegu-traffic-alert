@@ -16,3 +16,10 @@ android/app/google-services.json
 *.jks
 desktop/build/
 dist/
+
+# build / toolchain / local artifacts (handoff/ui-cctv-fixes)
+android/.kotlin/
+android/build/
+toolchain/
+pylibs/
+*.log
