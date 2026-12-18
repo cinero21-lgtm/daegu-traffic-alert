@@ -5,9 +5,18 @@ import android.net.Uri
 import com.daegu.trafficalert.domain.AlertCertainty
 import com.daegu.trafficalert.domain.AlertEventKind
 import com.daegu.trafficalert.domain.CctvMatcher
+import com.daegu.trafficalert.domain.CommuteAbFormatter
+import com.daegu.trafficalert.domain.CommuteAbPolylineExtractor
 import com.daegu.trafficalert.domain.CommuteCorridorEngine
+import com.daegu.trafficalert.domain.CommuteOd
+import com.daegu.trafficalert.domain.CommuteOdResolver
 import com.daegu.trafficalert.domain.CommuteProfile
 import com.daegu.trafficalert.domain.CommuteRouteDecision
+import com.daegu.trafficalert.domain.DaeguCommutePreset
+import com.daegu.trafficalert.domain.LearnedCommuteRoute
+import com.daegu.trafficalert.domain.NamedPoint
+import com.daegu.trafficalert.domain.OsrmRouteOption
+import com.daegu.trafficalert.domain.StarPlace
 import com.daegu.trafficalert.domain.CongestionForecastEngine
 import com.daegu.trafficalert.domain.CongestionGradeEvaluator
 import com.daegu.trafficalert.domain.CongestionLevel
@@ -44,8 +53,10 @@ import com.daegu.trafficalert.domain.VerificationTier
 import com.daegu.trafficalert.domain.VerifiedCongestedRoad
 import com.daegu.trafficalert.domain.WaypointLatLng
 import java.util.concurrent.ConcurrentHashMap
+import androidx.glance.appwidget.updateAll
 import com.daegu.trafficalert.fcm.DrivingTtsAnnouncer
 import com.daegu.trafficalert.fcm.TrafficNotifier
+import com.daegu.trafficalert.widget.TrafficGlanceWidget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -1454,23 +1465,93 @@ object StandaloneTrafficEngine {
     }
 
     /**
-     * 출퇴근 주 경로(A: 신천대로 축) vs 우회 경로(B: 동대구로·아양교 축) 전체 코리더의
-     * 실제 WFS 방향성 링크를 조회해 공간평균속도(SMS) 소요시간과 P50/P85·Buffer Index 기반 우회 판정을 갱신한다.
+     * 출퇴근 A/B 실측 비교를 갱신한다.
+     * 5일 왕복 학습 노선이 출퇴근 시간대에 있으면 그 출발·도착으로,
+     * 없으면 사용자가 지정한 경로 또는 ★ 위치 2곳의 OSRM 대안 경로로,
+     * 그것도 없으면 범어동⇄북구 프리셋으로 공간평균속도·P85를 계산한다.
      */
     suspend fun refreshCommuteRouteDecision(
         context: Context,
         forcePresetId: String? = null,
     ): CommuteRouteDecision = withContext(Dispatchers.IO) {
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        val defaultId = if (hour < 14) "beomeo_to_buk_am" else "buk_to_beomeo_pm"
-        val targetId = forcePresetId ?: defaultId
-        val preset = DaeguRoutePresets.presets.firstOrNull { it.id == targetId } ?: DaeguRoutePresets.presets.first()
+        val prefsStore = TrafficPreferencesStore(context)
+        val profile = runCatching { prefsStore.getSavedProfile() }.getOrNull()
+        val places = runCatching { prefsStore.frequentPlacesFlow.first() }.getOrDefault(emptyList())
+        val learned = runCatching {
+            TrafficDatabase.get(context).routeDao().getAllProfiles().map { entity ->
+                LearnedCommuteRoute(
+                    routeId = entity.routeId,
+                    displayName = entity.displayName,
+                    roadName = entity.roadName,
+                    entryLat = entity.entryLat,
+                    entryLng = entity.entryLng,
+                    endLat = entity.endLat,
+                    endLng = entity.endLng,
+                    distinctDays = entity.distinctDays,
+                    hasRoundTrip = entity.hasRoundTrip,
+                    status = entity.status,
+                    timeBucket30m = entity.timeBucket30m,
+                    visitCount = entity.visitCount,
+                )
+            }
+        }.getOrDefault(emptyList())
+        val explicit = explicitOdFromProfile(profile)
+        val morningArrival = profile?.targetArrivalTime
+            ?.takeIf { DepartureCalculator.parseHmToMinutes(it) in 5 * 60..14 * 60 }
+            ?: "08:15"
+        val eveningArrival = profile?.targetArrivalTime
+            ?.takeIf {
+                val mins = DepartureCalculator.parseHmToMinutes(it)
+                mins >= 15 * 60 || mins < 6 * 60
+            }
+            ?: "18:45"
+        val baseline = profile?.baselineDurationMin?.takeIf { it in 8..180 } ?: 30
+        val forced = forcePresetId?.let { id -> DaeguRoutePresets.presets.firstOrNull { it.id == id } }
+        val resolvedOd = if (forced == null) {
+            CommuteOdResolver.resolve(
+                hour = hour,
+                learned = learned,
+                starred = places.map { StarPlace(it.id, it.name, it.lat, it.lng, it.pinnedByUser) },
+                explicitOrigin = explicit?.first,
+                explicitDest = explicit?.second,
+                baselineMin = baseline,
+                morningArrival = morningArrival,
+                eveningArrival = eveningArrival,
+            )
+        } else {
+            null
+        }
+        val built = if (forced != null) {
+            BuiltCommuteCorridor(
+                preset = forced,
+                primaryLabel = "A 신천대로",
+                detourLabel = "B 동대구·아양",
+                routeSource = "PRESET",
+                diverged = true,
+                destLabel = forced.label,
+            )
+        } else if (resolvedOd != null) {
+            buildCorridorFromOd(resolvedOd, profile)
+        } else {
+            val defaultId = if (hour < 14) "beomeo_to_buk_am" else "buk_to_beomeo_pm"
+            val preset = DaeguRoutePresets.presets.firstOrNull { it.id == defaultId } ?: DaeguRoutePresets.presets.first()
+            BuiltCommuteCorridor(
+                preset = preset,
+                primaryLabel = "A 신천대로",
+                detourLabel = "B 동대구·아양",
+                routeSource = "PRESET",
+                diverged = true,
+                destLabel = preset.label,
+            )
+        }
+        val preset = built.preset
 
         val allWps = preset.routeAWaypoints + preset.routeBWaypoints
-        val minLat = (allWps.minOfOrNull { it.lat } ?: 35.855) - 0.008
-        val maxLat = (allWps.maxOfOrNull { it.lat } ?: 35.910) + 0.008
-        val minLng = (allWps.minOfOrNull { it.lng } ?: 128.580) - 0.008
-        val maxLng = (allWps.maxOfOrNull { it.lng } ?: 128.635) + 0.008
+        val minLat = (allWps.minOfOrNull { it.lat } ?: 35.855) - 0.012
+        val maxLat = (allWps.maxOfOrNull { it.lat } ?: 35.910) + 0.012
+        val minLng = (allWps.minOfOrNull { it.lng } ?: 128.580) - 0.012
+        val maxLng = (allWps.maxOfOrNull { it.lng } ?: 128.635) + 0.012
 
         val corridorLinks = fetchDirectedLinksInBbox(minLng, minLat, maxLng, maxLat, maxFeatures = 500)
         val sp = context.applicationContext.getSharedPreferences("commute_reliability_hist", Context.MODE_PRIVATE)
@@ -1481,10 +1562,12 @@ object StandaloneTrafficEngine {
 
         val decision = CommuteCorridorEngine.evaluateCommuteDecision(
             preset = preset,
-            primaryRouteLabel = "신천대로 주경로(A)",
-            detourRouteLabel = "동대구로·아양교 우회로(B)",
+            primaryRouteLabel = built.primaryLabel,
+            detourRouteLabel = built.detourLabel,
             allLinks = corridorLinks,
             historyMinutes = histList,
+            routeSource = built.routeSource,
+            divergedDetour = built.diverged,
         )
 
         // 실측 성공 시 10분 간격으로 P50/P85 이력 자동 누적 (최대 최근 30회 보관)
@@ -1500,7 +1583,131 @@ object StandaloneTrafficEngine {
         }
 
         _commuteDecisionFlow.value = decision
+        val destPoint = preset.routeAWaypoints.lastOrNull()
+        CommuteWidgetStore.save(
+            context,
+            CommuteWidgetCard(
+                abLine = CommuteAbFormatter.comparisonLine(
+                    decision.primaryA.estimatedMinutes,
+                    decision.detourB.estimatedMinutes,
+                    decision.divergedDetour,
+                ),
+                p85LeaveHm = decision.recommendedLeaveAtHm,
+                destLabel = built.destLabel,
+                destLat = destPoint?.lat,
+                destLng = destPoint?.lng,
+                updatedLabel = currentHm(),
+                routeSource = decision.routeSource,
+            ),
+        )
+        runCatching { TrafficGlanceWidget().updateAll(context) }
         decision
+    }
+
+    private data class BuiltCommuteCorridor(
+        val preset: DaeguCommutePreset,
+        val primaryLabel: String,
+        val detourLabel: String,
+        val routeSource: String,
+        val diverged: Boolean,
+        val destLabel: String,
+    )
+
+    private fun explicitOdFromProfile(profile: CommuteProfile?): Pair<NamedPoint, NamedPoint>? {
+        val area = profile?.displayArea?.trim().orEmpty()
+        if (area.isBlank()) return null
+        val parts = area.split(Regex("→|->|=>")).map { it.trim() }.filter { it.isNotBlank() }
+        if (parts.size < 2) return null
+        val origin = resolveKnownPlace(parts[0].substringAfter("|").trim()) ?: return null
+        val dest = resolveKnownPlace(parts[1]) ?: return null
+        return origin to dest
+    }
+
+    private fun resolveKnownPlace(text: String): NamedPoint? {
+        val clean = text.trim()
+        if (clean.isBlank()) return null
+        resolveDaeguPinpoint(clean)?.let { (lat, lng) ->
+            return NamedPoint(clean, lat, lng)
+        }
+        val lower = clean.lowercase()
+        val hub = hubs.firstOrNull { candidate -> candidate.keywords.any { lower.contains(it.lowercase()) } } ?: return null
+        return NamedPoint(hub.label, hub.lat, hub.lng)
+    }
+
+    private fun buildCorridorFromOd(od: CommuteOd, profile: CommuteProfile?): BuiltCommuteCorridor {
+        val options = queryOsrmAlternatives(od.originLat, od.originLng, od.destLat, od.destLng)
+        val extracted = CommuteAbPolylineExtractor.extract(options)
+        val routeA = extracted?.routeA ?: listOf(
+            WaypointLatLng(od.originLat, od.originLng),
+            WaypointLatLng(od.destLat, od.destLng),
+        )
+        val diverged = extracted?.diverged == true
+        val routeB = if (diverged) extracted!!.routeB else routeA
+        val preset = DaeguCommutePreset(
+            id = od.id,
+            label = od.titleKo,
+            baselineMin = od.baselineMin,
+            departureTime = profile?.departureTime?.takeIf { it.contains(":") }
+                ?: if (DepartureCalculator.parseHmToMinutes(od.targetArrivalHm) < 12 * 60) "07:40" else "18:10",
+            targetArrivalTime = od.targetArrivalHm,
+            routeAWaypoints = routeA,
+            routeBWaypoints = routeB,
+        )
+        return BuiltCommuteCorridor(
+            preset = preset,
+            primaryLabel = "A경로",
+            detourLabel = if (diverged) "B우회로" else "B분기없음",
+            routeSource = od.source,
+            diverged = diverged,
+            destLabel = od.destLabel,
+        )
+    }
+
+    private fun queryOsrmAlternatives(originLat: Double, originLng: Double, destLat: Double, destLng: Double): List<OsrmRouteOption> {
+        return runCatching {
+            val url = "https://router.project-osrm.org/route/v1/driving/" +
+                "$originLng,$originLat;$destLng,$destLat?overview=full&geometries=geojson&alternatives=true"
+            val json = httpGetJson(url)
+            if (json.optString("code") != "Ok") return emptyList()
+            val routes = json.optJSONArray("routes") ?: return emptyList()
+            buildList {
+                for (i in 0 until routes.length()) {
+                    val routeObj = routes.optJSONObject(i) ?: continue
+                    val coords = routeObj.optJSONObject("geometry")?.optJSONArray("coordinates") ?: continue
+                    val waypoints = downsampleOsrmCoords(coords)
+                    if (waypoints.size < 2) continue
+                    add(
+                        OsrmRouteOption(
+                            waypoints = waypoints,
+                            durationSec = routeObj.optDouble("duration", 0.0),
+                            distanceM = routeObj.optDouble("distance", 0.0),
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun downsampleOsrmCoords(coords: JSONArray): List<WaypointLatLng> {
+        if (coords.length() < 2) return emptyList()
+        val step = max(1, coords.length() / 28)
+        val list = mutableListOf<WaypointLatLng>()
+        var idx = 0
+        while (idx < coords.length()) {
+            val pt = coords.optJSONArray(idx)
+            if (pt != null && pt.length() >= 2) {
+                list.add(WaypointLatLng(pt.getDouble(1), pt.getDouble(0)))
+            }
+            idx += step
+        }
+        val last = coords.optJSONArray(coords.length() - 1)
+        if (last != null && last.length() >= 2) {
+            val tail = WaypointLatLng(last.getDouble(1), last.getDouble(0))
+            if (list.lastOrNull()?.lat != tail.lat || list.lastOrNull()?.lng != tail.lng) {
+                list.add(tail)
+            }
+        }
+        return list
     }
 
     private fun fetchNationwideExpresswayItsCached(

@@ -1,3 +1,4 @@
 -keep class com.daegu.trafficalert.domain.** { *; }
+-keep class com.daegu.trafficalert.widget.** { *; }
 -keep class com.daegu.trafficalert.data.** { *; }
 -dontwarn com.kakao.vectormap.**

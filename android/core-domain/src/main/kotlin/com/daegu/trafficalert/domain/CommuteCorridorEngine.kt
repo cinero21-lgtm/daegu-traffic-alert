@@ -34,6 +34,10 @@ data class CommuteRouteDecision(
     val decisionBadgeKo: String,
     val reasonOneLineKo: String,
     val voiceBriefingKo: String,
+    val routeSource: String = "PRESET",
+    val divergedDetour: Boolean = true,
+    val routeAWaypoints: List<WaypointLatLng> = emptyList(),
+    val routeBWaypoints: List<WaypointLatLng> = emptyList(),
 )
 
 /**
@@ -239,6 +243,8 @@ object CommuteCorridorEngine {
         detourRouteLabel: String,
         allLinks: List<DirectedRoadLink>,
         historyMinutes: List<Int>,
+        routeSource: String = "PRESET",
+        divergedDetour: Boolean = true,
     ): CommuteRouteDecision {
         val mA = measureWaypointCorridor(primaryRouteLabel, preset.routeAWaypoints, allLinks, fallbackSpeedKmh = 36.0)
         val mB = measureWaypointCorridor(detourRouteLabel, preset.routeBWaypoints, allLinks, fallbackSpeedKmh = 32.0)
@@ -294,6 +300,10 @@ object CommuteCorridorEngine {
             decisionBadgeKo = badge,
             reasonOneLineKo = reason,
             voiceBriefingKo = voice,
+            routeSource = routeSource,
+            divergedDetour = divergedDetour,
+            routeAWaypoints = preset.routeAWaypoints,
+            routeBWaypoints = preset.routeBWaypoints,
         )
     }
 }

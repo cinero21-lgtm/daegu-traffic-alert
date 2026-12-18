@@ -16,6 +16,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.daegu.trafficalert.BuildConfig
 import com.daegu.trafficalert.domain.CommuteProfile
 import com.daegu.trafficalert.domain.CongestionForecastEngine
@@ -71,15 +73,31 @@ interface CachedAlertDao {
 }
 
 @Database(
-    entities = [CachedAlertEntity::class, RouteProfileEntity::class, TripHistoryEntity::class],
-    version = 3,
+    entities = [CachedAlertEntity::class, RouteProfileEntity::class, TripHistoryEntity::class, ControlDecisionLogEntity::class],
+    version = 4,
     exportSchema = false,
 )
 abstract class TrafficDatabase : RoomDatabase() {
     abstract fun alertDao(): CachedAlertDao
     abstract fun routeDao(): RouteDao
+    abstract fun decisionLogDao(): ControlDecisionLogDao
 
     companion object {
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `control_decision_logs` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`recordedAtMs` INTEGER NOT NULL, " +
+                        "`roadName` TEXT NOT NULL, " +
+                        "`forwardLinkCount` INTEGER NOT NULL, " +
+                        "`spaceMeanSpeedKmh` INTEGER, " +
+                        "`ruleTagKo` TEXT NOT NULL, " +
+                        "`decisionReason` TEXT NOT NULL)"
+                )
+            }
+        }
+
         @Volatile
         private var instance: TrafficDatabase? = null
 
@@ -89,7 +107,10 @@ abstract class TrafficDatabase : RoomDatabase() {
                     context.applicationContext,
                     TrafficDatabase::class.java,
                     "daegu_traffic.db"
-                ).fallbackToDestructiveMigration(dropAllTables = true).build().also { instance = it }
+                ).addMigrations(MIGRATION_3_4)
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .build()
+                    .also { instance = it }
             }
     }
 }

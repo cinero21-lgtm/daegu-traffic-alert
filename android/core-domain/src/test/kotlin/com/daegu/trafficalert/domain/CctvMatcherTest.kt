@@ -66,4 +66,14 @@ class CctvMatcherTest {
         // Empty catalog (network error) returns empty safely
         assertTrue(CctvMatcher.findNearby(35.8590, 128.6260, emptyList()).isEmpty())
     }
+
+    @Test
+    fun findAheadPrefersTheCameraInFrontOfTheVehicle() {
+        val catalog = listOf(
+            DaeguCctvNode("south", "남쪽", 1, 35.8550, 128.6000, CctvMatcher.buildDaeguHlsUrl(1), "", true),
+            DaeguCctvNode("north", "북쪽", 2, 35.8680, 128.6000, CctvMatcher.buildDaeguHlsUrl(2), "", true),
+        )
+        val ahead = CctvMatcher.findAhead(35.8600, 128.6000, bearingDeg = 0.0, catalog = catalog)
+        assertEquals("북쪽", ahead?.node?.name)
+    }
 }

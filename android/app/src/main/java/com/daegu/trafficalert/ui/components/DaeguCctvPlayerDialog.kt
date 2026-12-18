@@ -80,6 +80,8 @@ fun DaeguCctvPlayerDialog(
     matchedCctvs: List<MatchedCctv>,
     /** 목록에서 사용자가 직접 고른 카메라부터 재생(기본 0) */
     initialIndex: Int = 0,
+    /** 정차 중 전방 미니 프리뷰. 영상 높이를 줄이고 제목에 정차 안내를 붙인다. */
+    compact: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     if (matchedCctvs.isEmpty()) return
@@ -166,7 +168,7 @@ fun DaeguCctvPlayerDialog(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "📹 실시간 CCTV · ${current.node.name} (${current.distanceKm}km)",
+                        text = "${if (compact) "정차 프리뷰" else "📹 실시간 CCTV"} · ${current.node.name} (${current.distanceKm}km)",
                         color = T800Colors.HudCyan,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -246,7 +248,7 @@ fun DaeguCctvPlayerDialog(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (isMaximized) Modifier.weight(1f) else Modifier.height(265.dp))
+                    .then(if (isMaximized) Modifier.weight(1f) else Modifier.height(if (compact) 156.dp else 265.dp))
                     .background(Color.Black)
                     .border(1.dp, T800Colors.BorderMetal, RectangleShape)
                     .clipToBounds()

@@ -32,7 +32,7 @@ object AlertActivationGateStore {
             .edit()
             .putString(KEY_LAST_LAUNCH_YMD, ymd)
             .putLong(KEY_LAST_LAUNCH_MS, now)
-            .apply()
+            .commit()
     }
 
     fun markAppPaused() {

@@ -12,6 +12,39 @@ import android.widget.Toast
  */
 object NaviLauncher {
     private const val GOOGLE_MAPS_PKG = "com.google.android.apps.maps"
+    private const val TMAP_PKG = "com.skt.tmap.ku"
+    private const val KAKAO_NAVI_PKG = "com.locnall.KimGiSa"
+
+    /**
+     * 위젯 출발 버튼용. 티맵을 먼저 시도하고, 없으면 카카오내비, 둘 다 없으면 기존 외부 안내로 넘긴다.
+     */
+    fun launchTmapOrKakao(context: Context, destinationLabel: String, lat: Double?, lng: Double?): Boolean {
+        if (lat == null || lng == null) {
+            Toast.makeText(context, "목적지 좌표가 아직 없습니다. 위젯을 한 번 새로고침해 주세요.", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        val label = destinationLabel.ifBlank { "출퇴근 목적지" }
+        val attempts = listOf(
+            Intent(Intent.ACTION_VIEW, Uri.parse("tmap://route?goalname=${Uri.encode(label)}&goalx=$lng&goaly=$lat"))
+                .setPackage(TMAP_PKG)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(Intent.ACTION_VIEW, Uri.parse("tmap://route?goalname=${Uri.encode(label)}&goalx=$lng&goaly=$lat"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(Intent.ACTION_VIEW, Uri.parse("kakaonavi://navigate?name=${Uri.encode(label)}&x=$lng&y=$lat&coord_type=wgs84"))
+                .setPackage(KAKAO_NAVI_PKG)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(Intent.ACTION_VIEW, Uri.parse("kakaonavi://navigate?name=${Uri.encode(label)}&x=$lng&y=$lat&coord_type=wgs84"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        for (intent in attempts) {
+            val ok = runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return launchExternalNavigation(context, label, lat, lng)
+    }
 
     fun launchExternalNavigation(context: Context, destinationLabel: String, lat: Double?, lng: Double?): Boolean {
         val attempts = buildList<Intent> {

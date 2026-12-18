@@ -372,6 +372,7 @@ class MainActivity : ComponentActivity() {
                         placeForecasts = placeForecasts,
                         forwardWarning = forwardWarning,
                         corridorAlert = corridorAlert,
+                        commuteDecision = commuteDecision,
                         sourceTelemetry = sourceTelemetry,
                         cctvCatalog = cctvCatalog,
                         customAlertImagePath = customAlertImagePath,

@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,7 +69,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.daegu.trafficalert.R
 import com.daegu.trafficalert.data.ActiveNavigationSession
 import com.daegu.trafficalert.data.CachedAlertEntity
+import com.daegu.trafficalert.data.ControlDecisionLogRepository
 import com.daegu.trafficalert.data.LiveItsIncident
+import com.daegu.trafficalert.data.RouteLearningRepository
+import com.daegu.trafficalert.data.StandaloneTrafficEngine
+import com.daegu.trafficalert.data.TrafficDatabase
 import com.daegu.trafficalert.data.LiveSourceTelemetry
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -78,6 +83,7 @@ import com.daegu.trafficalert.BuildConfig
 import com.daegu.trafficalert.domain.AlertCertainty
 import com.daegu.trafficalert.domain.ApproachState
 import com.daegu.trafficalert.domain.CctvMatcher
+import com.daegu.trafficalert.domain.CommuteAbFormatter
 import com.daegu.trafficalert.domain.CommuteRouteDecision
 import com.daegu.trafficalert.domain.CongestionLevel
 import com.daegu.trafficalert.domain.CorridorAlert
@@ -100,6 +106,8 @@ import com.daegu.trafficalert.monitor.CarBluetoothHelper
 import com.daegu.trafficalert.monitor.TrafficMonitorService
 import com.daegu.trafficalert.ui.components.DaeguCctvPlayerDialog
 import com.daegu.trafficalert.ui.components.LeafletTrafficMapView
+import com.daegu.trafficalert.ui.components.StoppedCctvPreviewHost
+import kotlinx.coroutines.launch
 import com.daegu.trafficalert.ui.theme.T800Colors
 import com.daegu.trafficalert.ui.theme.T800HudPanel
 
@@ -162,8 +170,15 @@ fun DashboardScreen(
     ) {
         var showPauseMenu by remember { mutableStateOf(false) }
         var showFrequentManager by remember { mutableStateOf(false) }
+        var showBlackbox by remember { mutableStateOf(false) }
+        var showLearnedRoutes by remember { mutableStateOf(false) }
         val isNotifPaused = !notificationPolicy.enabled || notificationPolicy.isPaused()
         val context = LocalContext.current
+        val sheetScope = rememberCoroutineScope()
+        val routeRepo = remember { RouteLearningRepository(TrafficDatabase.get(context).routeDao()) }
+        val decisionLogRepo = remember { ControlDecisionLogRepository(TrafficDatabase.get(context).decisionLogDao()) }
+        val learnedProfiles by routeRepo.observeAllProfiles().collectAsState(initial = emptyList())
+        val decisionLogs by decisionLogRepo.observeRecent().collectAsState(initial = emptyList())
         // [높음 수정] 위치 권한 요청은 Activity 레벨에서 실행되므로 remember 로 값을 고정하면
         // 사용자가 승인한 뒤에도 "위치 권한 없음" 이 계속 표시된다. lifecycle resume 마다 다시 확인한다.
         val lifecycleOwner = LocalLifecycleOwner.current
@@ -585,7 +600,15 @@ fun DashboardScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         val nextId = if (commuteDecision.presetId == "beomeo_to_buk_am") "buk_to_beomeo_pm" else "beomeo_to_buk_am"
-                        val modeChip = if (commuteDecision.presetId == "beomeo_to_buk_am") "오전출근⇄" else "오후퇴근⇄"
+                        val modeChip = when (commuteDecision.presetId) {
+                            "beomeo_to_buk_am" -> "오전출근⇄"
+                            "buk_to_beomeo_pm" -> "오후퇴근⇄"
+                            else -> when (commuteDecision.routeSource) {
+                                "LEARNED" -> "학습노선⇄"
+                                "STARRED" -> "등록위치⇄"
+                                else -> "맞춤경로⇄"
+                            }
+                        }
                         Text(
                             text = modeChip,
                             color = T800Colors.HudCyan,
@@ -613,22 +636,98 @@ fun DashboardScreen(
                         )
                     }
                 }
+                val sourceKo = when (commuteDecision.routeSource) {
+                    "LEARNED" -> "학습노선"
+                    "STARRED" -> "★등록위치"
+                    "CUSTOM" -> "맞춤경로"
+                    else -> "기본프리셋"
+                }
                 Text(
-                    text = "A 신천대로 ${commuteDecision.primaryA.estimatedMinutes}분(${commuteDecision.primaryA.spaceMeanSpeedKmh}km/h·${commuteDecision.primaryA.matchedLinkCount}링크)  |  B 동대구·아양 ${commuteDecision.detourB.estimatedMinutes}분(${commuteDecision.detourB.spaceMeanSpeedKmh}km/h·${commuteDecision.detourB.matchedLinkCount}링크)",
+                    text = CommuteAbFormatter.comparisonLine(
+                        commuteDecision.primaryA.estimatedMinutes,
+                        commuteDecision.detourB.estimatedMinutes,
+                        commuteDecision.divergedDetour,
+                    ),
                     color = T800Colors.TextPrimary,
-                    fontSize = 11.sp,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "$sourceKo · ${commuteDecision.titleKo}",
+                    color = T800Colors.TextMuted,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "평소(P50) ${commuteDecision.reliability.p50Min}분 · 지체상한(P85) ${commuteDecision.reliability.p85Min}분 · 여유지수 ${commuteDecision.reliability.bufferIndexPct}% · 권장출발 ${commuteDecision.recommendedLeaveAtHm}",
-                    color = T800Colors.TextMuted,
-                    fontSize = 10.sp,
+                    text = "A ${commuteDecision.primaryA.spaceMeanSpeedKmh}km/h·${commuteDecision.primaryA.matchedLinkCount}링크 | B ${commuteDecision.detourB.spaceMeanSpeedKmh}km/h·${commuteDecision.detourB.matchedLinkCount}링크",
+                    color = T800Colors.TextPrimary,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                Text(
+                    text = "P85 권장출발 ${commuteDecision.recommendedLeaveAtHm} · 지체상한 ${commuteDecision.reliability.p85Min}분 · 평소(P50) ${commuteDecision.reliability.p50Min}분",
+                    color = T800Colors.TextMuted,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "블랙박스",
+                        color = T800Colors.BgPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(T800Colors.HudCyan)
+                            .semantics { role = Role.Button }
+                            .clickable { showBlackbox = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                    Text(
+                        text = "학습노선 ${learnedProfiles.count { it.status != "CANDIDATE" }}/${learnedProfiles.size}",
+                        color = Color(0xFF09090B),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFFFFD54F))
+                            .semantics { role = Role.Button }
+                            .clickable { showLearnedRoutes = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
             }
         }
+        if (showBlackbox) {
+            ControlBlackboxDialog(logs = decisionLogs, onDismiss = { showBlackbox = false })
+        }
+        if (showLearnedRoutes) {
+            LearnedRouteManagerDialog(
+                profiles = learnedProfiles,
+                onDismiss = { showLearnedRoutes = false },
+                onRename = { id, name -> sheetScope.launch { routeRepo.renameRoute(id, name) } },
+                onPin = { id ->
+                    sheetScope.launch {
+                        routeRepo.pinRouteNow(id)
+                        StandaloneTrafficEngine.refreshCommuteRouteDecision(context)
+                    }
+                },
+                onDelete = { id ->
+                    sheetScope.launch {
+                        routeRepo.deleteRoute(id)
+                        StandaloneTrafficEngine.refreshCommuteRouteDecision(context)
+                    }
+                },
+            )
+        }
+        StoppedCctvPreviewHost(catalog = cctvCatalog, userLatLng = userLatLng)
 
         // 알림 일시중지 간편 선택 바 (수동 중지 / 30분 / 1시간 / 2시간)
         if (showPauseMenu && !isNotifPaused) {
@@ -693,7 +792,9 @@ fun DashboardScreen(
             ) {
                 LeafletTrafficMapView(
                     modifier = Modifier.fillMaxSize(),
-                    routePoints = activeNav?.routeAWaypoints ?: emptyList(),
+                    routePoints = activeNav?.routeAWaypoints?.takeIf { it.size >= 2 }
+                        ?: commuteDecision?.routeAWaypoints?.takeIf { it.size >= 2 }
+                        ?: emptyList(),
                     pinpoints = dashPinpoints,
                     userLatLng = userLatLng,
                     autoFollow = false,

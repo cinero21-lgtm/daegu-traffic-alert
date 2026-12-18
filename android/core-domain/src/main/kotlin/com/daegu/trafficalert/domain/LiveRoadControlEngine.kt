@@ -33,7 +33,12 @@ enum class ControlRuleId(val tagKo: String) {
     RULE_1_CONFIRMED_INCIDENT("돌발 확정"),
     RULE_2_ACTIVE_CONGESTION("정체 진입"),
     RULE_3_EXPECTED_CONGESTION("정체 예상"),
-    RULE_5_MANUAL_BRIEFING("수동 브리핑"),
+    RULE_5_MANUAL_BRIEFING("수동 브리핑");
+
+    companion object {
+        fun fromTag(tag: String): ControlRuleId =
+            entries.firstOrNull { it.tagKo == tag } ?: NONE
+    }
 }
 
 data class ForwardLinkSample(
@@ -59,6 +64,7 @@ data class LiveControlSnapshot(
     val spokenNarration: String?,
     val decisionReason: String,
     val dedupKey: String,
+    val suppressedRuleKo: String = "",
 )
 
 /**
@@ -394,7 +400,18 @@ object LiveRoadControlEngine {
             )
         }
 
-        // Rule 4: 원활/유지 (침묵)
+        // Rule 4: 원활/유지 (침묵). 초단거리 정체 링크만 남은 경우는 오탐 폐기로 남긴다.
+        val shortDiscard = forward.count { sample ->
+            sample.level.rank >= CongestionLevel.MODERATE.rank &&
+                sample.link.lengthM > 0.0 &&
+                sample.link.lengthM < TrafficDataVerifier.MIN_VALID_LINK_LENGTH_M
+        }
+        val suppressed = if (shortDiscard > 0) ControlDecisionClassifier.SHORT_LINK_DISCARD else ""
+        val silenceReason = when {
+            suppressed.isNotBlank() -> "초단거리 ${shortDiscard}링크 정체 신호 폐기"
+            forward.isEmpty() -> "주변 링크 수신 대기"
+            else -> "전방 ${forward.size}링크 정상 (침묵 유지)"
+        }
         return LiveControlSnapshot(
             currentRoadName = roadName,
             currentLinkId = currentLink?.linkId,
@@ -410,8 +427,9 @@ object LiveRoadControlEngine {
             tone = VoiceSignalTone.GREEN_CLEAR,
             headline = "$roadName 소통 원활",
             spokenNarration = null,
-            decisionReason = if (forward.isEmpty()) "주변 링크 수신 대기" else "전방 ${forward.size}링크 정상 (침묵 유지)",
+            decisionReason = silenceReason,
             dedupKey = "",
+            suppressedRuleKo = suppressed,
         )
     }
 }

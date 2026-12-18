@@ -75,6 +75,7 @@ import com.daegu.trafficalert.data.CachedAlertEntity
 import com.daegu.trafficalert.data.LiveItsIncident
 import com.daegu.trafficalert.data.LiveSourceTelemetry
 import com.daegu.trafficalert.domain.AlertCertainty
+import com.daegu.trafficalert.domain.CommuteRouteDecision
 import com.daegu.trafficalert.domain.CorridorAlert
 import com.daegu.trafficalert.domain.CorridorEarlyWarningEngine
 import com.daegu.trafficalert.domain.DaeguCctvNode
@@ -94,6 +95,7 @@ import com.daegu.trafficalert.domain.WaypointLatLng
 import com.daegu.trafficalert.navigation.NaviLauncher
 import com.daegu.trafficalert.ui.components.LeafletTrafficMapView
 import com.daegu.trafficalert.ui.components.DaeguCctvPlayerDialog
+import com.daegu.trafficalert.ui.components.StoppedCctvPreviewHost
 import com.daegu.trafficalert.ui.theme.T800Colors
 import kotlinx.coroutines.delay
 import org.json.JSONArray
@@ -173,6 +175,7 @@ fun DaeguMapScreen(
     placeForecasts: Map<String, PlaceCongestionForecast> = emptyMap(),
     forwardWarning: ForwardExpresswayWarning? = null,
     corridorAlert: CorridorAlert? = null,
+    commuteDecision: CommuteRouteDecision? = null,
     sourceTelemetry: LiveSourceTelemetry = LiveSourceTelemetry(),
     cctvCatalog: List<DaeguCctvNode> = emptyList(),
     customAlertImagePath: String? = null,
@@ -326,14 +329,21 @@ fun DaeguMapScreen(
     val preset = remember(snapshot?.displayArea, snapshot?.summaryOneLine) {
         DaeguRoutePresets.findByArea(snapshot?.displayArea ?: snapshot?.summaryOneLine ?: "수성구")
     }
-    val routeAPoints = remember(activeNav, preset) {
-        if (activeNav != null && activeNav.routeAWaypoints.size >= 2) activeNav.routeAWaypoints
-        else preset.routeAWaypoints
+    val routeAPoints = remember(activeNav, preset, commuteDecision) {
+        when {
+            activeNav != null && activeNav.routeAWaypoints.size >= 2 -> activeNav.routeAWaypoints
+            commuteDecision != null && commuteDecision.routeAWaypoints.size >= 2 -> commuteDecision.routeAWaypoints
+            else -> preset.routeAWaypoints
+        }
     }
-    val routeBPoints = remember(activeNav, preset) {
-        if (activeNav != null && activeNav.routeBWaypoints.size >= 2) activeNav.routeBWaypoints
-        else preset.routeBWaypoints
+    val routeBPoints = remember(activeNav, preset, commuteDecision) {
+        when {
+            activeNav != null && activeNav.routeBWaypoints.size >= 2 -> activeNav.routeBWaypoints
+            commuteDecision != null && commuteDecision.routeBWaypoints.size >= 2 -> commuteDecision.routeBWaypoints
+            else -> preset.routeBWaypoints
+        }
     }
+    StoppedCctvPreviewHost(catalog = cctvCatalog, userLatLng = userLatLng)
 
     // 모든 실측 교통 이벤트 핀포인트 통합 (경로 이벤트 + 반경 3km/실측 WFS/레이더 이벤트 + 최근 알림)
     val mergedPinpoints = remember(activeNav?.incidents, nearbyPinpoints, recentAlerts) {
