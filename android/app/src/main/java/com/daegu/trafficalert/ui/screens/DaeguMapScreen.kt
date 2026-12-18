@@ -217,14 +217,6 @@ fun DaeguMapScreen(
     var nearbyCctvRadiusKm by remember { mutableStateOf(0.0) }
     var nearbyCctvDialogTitle by remember { mutableStateOf<String?>(null) }
     var nearbyCctvDialogList by remember { mutableStateOf<List<MatchedCctv>>(emptyList()) }
-    var mapDiagnostic by remember(showTrafficLayer) {
-        mutableStateOf(
-            if (showTrafficLayer) "Leaflet 대구 실시간 교통지도(원활·서행·정체) 활성"
-            else "Leaflet 대구 기본 한글 지도 활성"
-        )
-    }
-    var activeMapEngine by remember { mutableStateOf("LEAFLET_DAEGU") }
-
     var hasLocationPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
@@ -492,7 +484,7 @@ fun DaeguMapScreen(
                 MapEventCardItem(
                     id = "snap_${snapshot.updatedAtLabel}",
                     badge = "정체",
-                    title = "${snapshot.routeAEstimatedMin}분 예상 (+${snapshot.deltaMin}분)",
+                    title = snapshot.incidentLocation ?: snapshot.displayArea ?: "경로 정체",
                     message = snapshot.summaryOneLine,
                     accentColor = if (snapshot.grade == TrafficGrade.DANGER) Color(0xFFE10600) else Color(0xFFFF8C00),
                     distanceKm = mapDistanceKm(refPos, snapshot.incidentLat, snapshot.incidentLng),
@@ -606,10 +598,7 @@ fun DaeguMapScreen(
                 autoFollow = true
                 focusedLatLng = null
             },
-            onEngineReady = { eng ->
-                activeMapEngine = eng
-                mapDiagnostic = "두 손가락 핀치 줌(최대 Z20.5) · [◎ 내 위치] 지원"
-            },
+            onEngineReady = { },
         )
 
         val toastCard = activeToast
@@ -820,18 +809,6 @@ fun DaeguMapScreen(
                             .clickable { showHistoryLog = false },
                     )
                 }
-                Text(
-                    text = "● 원활  ● 서행  ● 정체" +
-                        if (sourceTelemetry.rawWfsLinkCount > 0) {
-                            "  · 필터 ${sourceTelemetry.rawWfsLinkCount}→검증 ${sourceTelemetry.verifiedWfsRoadCount}"
-                        } else {
-                            ""
-                        } +
-                        if (!hasLocationPermission) "  · 위치 권한 필요" else "",
-                    color = T800Colors.TextMuted,
-                    fontSize = 12.sp,
-                    maxLines = 2,
-                )
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -922,16 +899,6 @@ fun DaeguMapScreen(
                             .padding(8.dp),
                     )
                 }
-                Text(
-                    text = "● 원활  ● 서행  ● 정체  · 핀 ${mergedPinpoints.size}건" +
-                        if (sourceTelemetry.rawWfsLinkCount > 0) {
-                            " · 검증 ${sourceTelemetry.verifiedWfsRoadCount}"
-                        } else {
-                            ""
-                        },
-                    color = T800Colors.TextMuted,
-                    fontSize = 12.sp,
-                )
                 if (!hasLocationPermission) {
                     Text(
                         text = "위치 권한이 없습니다. 하단 내 위치를 눌러 허용해 주세요.",
@@ -939,16 +906,6 @@ fun DaeguMapScreen(
                         fontSize = 12.sp,
                     )
                 }
-                Text(
-                    text = if (activeMapEngine == "NATIVE_COMPOSE_GIS" || activeMapEngine == "LEAFLET_DAEGU") {
-                        mapDiagnostic
-                    } else {
-                        "$activeMapEngine · $mapDiagnostic"
-                    },
-                    color = T800Colors.TextMuted,
-                    fontSize = 12.sp,
-                    maxLines = 2,
-                )
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
