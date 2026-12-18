@@ -20,15 +20,11 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,27 +33,27 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -66,6 +62,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -75,6 +72,7 @@ import com.daegu.trafficalert.data.CachedAlertEntity
 import com.daegu.trafficalert.data.LiveItsIncident
 import com.daegu.trafficalert.data.LiveSourceTelemetry
 import com.daegu.trafficalert.domain.AlertCertainty
+import com.daegu.trafficalert.domain.CommuteRouteDecision
 import com.daegu.trafficalert.domain.CorridorAlert
 import com.daegu.trafficalert.domain.CorridorEarlyWarningEngine
 import com.daegu.trafficalert.domain.DaeguCctvNode
@@ -94,6 +92,7 @@ import com.daegu.trafficalert.domain.WaypointLatLng
 import com.daegu.trafficalert.navigation.NaviLauncher
 import com.daegu.trafficalert.ui.components.LeafletTrafficMapView
 import com.daegu.trafficalert.ui.components.DaeguCctvPlayerDialog
+import com.daegu.trafficalert.ui.components.StoppedCctvPreviewHost
 import com.daegu.trafficalert.ui.theme.T800Colors
 import kotlinx.coroutines.delay
 import org.json.JSONArray
@@ -155,7 +154,7 @@ private class AndroidMapJsBridge(
  * 실시간 운행 지도 모드:
  * - "바로 운행 시작" 후 전체 지도 위에 밝게 빛나는 점멸(Pulse) 내 위치 마커가 GPS 이동에 맞춰 실시간 이동.
  * - GOOGLE_MAPS_API_KEY 설정 시 공식 Google Maps + TrafficLayer, 미설정 시 실시간 도로 타일 지도(OSM)로 동작.
- * - 도로 돌발/공사/사고/정체 이벤트 수신 시 지도 우측 상단에 플로팅 알람 카드가 자동 표시됨.
+ * - 새 정체·돌발만 상단 반투명 토스트로 3~4초 보여주고, 조작은 하단 슬림 바에 모은다.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -173,6 +172,7 @@ fun DaeguMapScreen(
     placeForecasts: Map<String, PlaceCongestionForecast> = emptyMap(),
     forwardWarning: ForwardExpresswayWarning? = null,
     corridorAlert: CorridorAlert? = null,
+    commuteDecision: CommuteRouteDecision? = null,
     sourceTelemetry: LiveSourceTelemetry = LiveSourceTelemetry(),
     cctvCatalog: List<DaeguCctvNode> = emptyList(),
     customAlertImagePath: String? = null,
@@ -193,7 +193,6 @@ fun DaeguMapScreen(
     LaunchedEffect(snapshot?.recommendedRouteType) {
         snapshot?.recommendedRouteType?.let { selectedRoute = it }
     }
-    var dismissedCardIds by remember { mutableStateOf(setOf<String>()) }
     var autoFollow by remember { mutableStateOf(false) }
     var viewMode by remember { mutableStateOf("MAP") }
     var pointerStyle by remember { mutableStateOf("ARROW") }
@@ -204,8 +203,11 @@ fun DaeguMapScreen(
     var showTrafficLayer by remember { mutableStateOf(true) }
     var mapTheme by remember { mutableStateOf("LIGHT") }
     var showHistoryLog by remember { mutableStateOf(false) }
-    var cardPaused by remember { mutableStateOf(false) }
-    var lastCardInteractionMs by remember { mutableStateOf(0L) }
+    var showTools by remember { mutableStateOf(false) }
+    var toastSeeded by remember { mutableStateOf(false) }
+    var seenToastIds by remember { mutableStateOf(setOf<String>()) }
+    var activeToast by remember { mutableStateOf<MapEventCardItem?>(null) }
+    var toastDragY by remember { mutableFloatStateOf(0f) }
     // [신규] 지도 임의 지점 탭 → 인근 공개 CCTV 검색 결과
     var nearbyCctvPick by remember { mutableStateOf<WaypointLatLng?>(null) }
     var nearbyCctvList by remember { mutableStateOf<List<MatchedCctv>>(emptyList()) }
@@ -215,14 +217,6 @@ fun DaeguMapScreen(
     var nearbyCctvRadiusKm by remember { mutableStateOf(0.0) }
     var nearbyCctvDialogTitle by remember { mutableStateOf<String?>(null) }
     var nearbyCctvDialogList by remember { mutableStateOf<List<MatchedCctv>>(emptyList()) }
-    var mapDiagnostic by remember(showTrafficLayer) {
-        mutableStateOf(
-            if (showTrafficLayer) "Leaflet 대구 실시간 교통지도(원활·서행·정체) 활성"
-            else "Leaflet 대구 기본 한글 지도 활성"
-        )
-    }
-    var activeMapEngine by remember { mutableStateOf("LEAFLET_DAEGU") }
-
     var hasLocationPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
@@ -326,14 +320,21 @@ fun DaeguMapScreen(
     val preset = remember(snapshot?.displayArea, snapshot?.summaryOneLine) {
         DaeguRoutePresets.findByArea(snapshot?.displayArea ?: snapshot?.summaryOneLine ?: "수성구")
     }
-    val routeAPoints = remember(activeNav, preset) {
-        if (activeNav != null && activeNav.routeAWaypoints.size >= 2) activeNav.routeAWaypoints
-        else preset.routeAWaypoints
+    val routeAPoints = remember(activeNav, preset, commuteDecision) {
+        when {
+            activeNav != null && activeNav.routeAWaypoints.size >= 2 -> activeNav.routeAWaypoints
+            commuteDecision != null && commuteDecision.routeAWaypoints.size >= 2 -> commuteDecision.routeAWaypoints
+            else -> preset.routeAWaypoints
+        }
     }
-    val routeBPoints = remember(activeNav, preset) {
-        if (activeNav != null && activeNav.routeBWaypoints.size >= 2) activeNav.routeBWaypoints
-        else preset.routeBWaypoints
+    val routeBPoints = remember(activeNav, preset, commuteDecision) {
+        when {
+            activeNav != null && activeNav.routeBWaypoints.size >= 2 -> activeNav.routeBWaypoints
+            commuteDecision != null && commuteDecision.routeBWaypoints.size >= 2 -> commuteDecision.routeBWaypoints
+            else -> preset.routeBWaypoints
+        }
     }
+    StoppedCctvPreviewHost(catalog = cctvCatalog, userLatLng = userLatLng)
 
     // 모든 실측 교통 이벤트 핀포인트 통합 (경로 이벤트 + 반경 3km/실측 WFS/레이더 이벤트 + 최근 알림)
     val mergedPinpoints = remember(activeNav?.incidents, nearbyPinpoints, recentAlerts) {
@@ -362,7 +363,7 @@ fun DaeguMapScreen(
             .take(30)
     }
 
-    // 우측 상단 컴팩트 실시간 알림 카드 목록 (한 화면에 최대 4개)
+    // 새 정체·돌발만 상단 토스트로 잠깐 보여 주기 위한 후보. 지도 위에는 쌓지 않는다.
     val refPos = userLatLng ?: DEFAULT_DAEGU
     val freshAlerts = remember(recentAlerts) {
         val nowMs = System.currentTimeMillis()
@@ -374,7 +375,16 @@ fun DaeguMapScreen(
             (nowMs - ts) in 0L..(30L * 60L * 1000L)
         }
     }
-    val eventCards = remember(mergedPinpoints, freshAlerts, snapshot?.summaryOneLine, snapshot?.grade, dismissedCardIds, refPos) {
+    val eventCards = remember(
+        mergedPinpoints,
+        freshAlerts,
+        snapshot?.summaryOneLine,
+        snapshot?.grade,
+        snapshot?.updatedAtLabel,
+        corridorAlert?.headline,
+        forwardWarning?.headline,
+        refPos,
+    ) {
         val list = mutableListOf<MapEventCardItem>()
         freshAlerts.take(4).forEach { al ->
             val g = TrafficGrade.fromRaw(al.grade)
@@ -404,7 +414,7 @@ fun DaeguMapScreen(
                 )
             )
         }
-        mergedPinpoints.forEachIndexed { idx, inc ->
+        mergedPinpoints.forEach { inc ->
             val cat = inc.category.uppercase()
             val isAcc = cat.contains("ACCIDENT") || inc.category.contains("사고") || inc.category.contains("통제") || inc.category.contains("정지")
             val isSurge = cat.contains("CONGESTION") || cat.contains("SURGE") || inc.category.contains("정체") || inc.category.contains("급증")
@@ -426,7 +436,7 @@ fun DaeguMapScreen(
             }
             list.add(
                 MapEventCardItem(
-                    id = "inc_${idx}_${inc.locationText}_${inc.category}",
+                    id = "inc_${inc.locationText}_${inc.category}",
                     badge = badge,
                     title = inc.locationText.ifBlank { "대구 구간" },
                     message = "[$sourceTag] ${inc.title}",
@@ -438,12 +448,43 @@ fun DaeguMapScreen(
                 )
             )
         }
+        corridorAlert?.let { alert ->
+            val confirmed = alert.certainty == AlertCertainty.CONFIRMED_INCIDENT
+            list.add(
+                MapEventCardItem(
+                    id = "corr_${alert.cooldownKey}_${alert.headline}",
+                    badge = if (confirmed) "돌발" else "정체",
+                    title = alert.roadName.ifBlank { "전방 구간" },
+                    message = alert.headline,
+                    accentColor = if (confirmed) Color(0xFFE10600) else Color(0xFFFF8C00),
+                    distanceKm = alert.distanceKm,
+                    lat = alert.lat,
+                    lng = alert.lng,
+                    occurredLabel = "전방",
+                )
+            )
+        }
+        forwardWarning?.let { warning ->
+            list.add(
+                MapEventCardItem(
+                    id = "fwd_${warning.cooldownKey}_${warning.headline}",
+                    badge = "정체",
+                    title = warning.roadName.ifBlank { "전방 고속화도로" },
+                    message = warning.headline,
+                    accentColor = Color(0xFFFF8C00),
+                    distanceKm = warning.distanceKm,
+                    lat = warning.lat,
+                    lng = warning.lng,
+                    occurredLabel = "전방",
+                )
+            )
+        }
         if (list.isEmpty() && snapshot != null && snapshot.grade != TrafficGrade.NORMAL) {
             list.add(
                 MapEventCardItem(
                     id = "snap_${snapshot.updatedAtLabel}",
                     badge = "정체",
-                    title = "${snapshot.routeAEstimatedMin}분 예상 (+${snapshot.deltaMin}분)",
+                    title = snapshot.incidentLocation ?: snapshot.displayArea ?: "경로 정체",
                     message = snapshot.summaryOneLine,
                     accentColor = if (snapshot.grade == TrafficGrade.DANGER) Color(0xFFE10600) else Color(0xFFFF8C00),
                     distanceKm = mapDistanceKm(refPos, snapshot.incidentLat, snapshot.incidentLng),
@@ -453,40 +494,36 @@ fun DaeguMapScreen(
                 )
             )
         }
-        list.distinctBy { "${it.title}_${it.badge}" }
-            .filterNot { dismissedCardIds.contains(it.id) }
-            // [중간 수정] 거리순 정렬은 가장 위험한(사고·통제) 카드를 화면 밖으로 밀어냈다.
-            // 위험도(적색 → 주황 → 노랑) → 거리 순으로 정렬한다.
+        list.distinctBy { it.id }
             .sortedWith(
                 compareByDescending<MapEventCardItem> { it.accentColor == Color(0xFFE10600) }
                     .thenByDescending { it.accentColor == Color(0xFFFF8C00) }
                     .thenBy { it.distanceKm ?: 99.0 }
             )
-            .take(4)
+            .take(24)
     }
 
-    // 가장 오래된 카드 8초 후 자동 닫힘 (카드 터치 중에는 타이머 일시 정지)
-    val headCardId = eventCards.firstOrNull()?.id
-    // [높음 수정] 주석의 "카드 터치 중 타이머 일시정지" 가 실제로는 동작하지 않아 사용자가 카드를
-    // 읽는 사이에 카드가 사라졌다. 마지막 상호작용 후 4초간 정지시킨 뒤 닫는다.
-    LaunchedEffect(headCardId, cardPaused) {
-        if (headCardId == null) return@LaunchedEffect
-        while (true) {
-            delay(1000)
-            if (cardPaused) continue
-            if (System.currentTimeMillis() - lastCardInteractionMs < 4000L) continue
-            dismissedCardIds = dismissedCardIds + headCardId
-            break
+    val toastCandidateKey = eventCards.joinToString("|") { it.id } + "|" + (activeToast?.id ?: "")
+    LaunchedEffect(toastCandidateKey) {
+        if (!toastSeeded) {
+            if (eventCards.isEmpty()) return@LaunchedEffect
+            seenToastIds = eventCards.map { it.id }.toSet()
+            toastSeeded = true
+            return@LaunchedEffect
+        }
+        if (activeToast != null) return@LaunchedEffect
+        val fresh = eventCards.firstOrNull { it.id !in seenToastIds } ?: return@LaunchedEffect
+        activeToast = fresh
+    }
+    LaunchedEffect(activeToast?.id) {
+        val showingId = activeToast?.id ?: return@LaunchedEffect
+        toastDragY = 0f
+        delay(3_500)
+        if (activeToast?.id == showingId) {
+            seenToastIds = seenToastIds + showingId
+            activeToast = null
         }
     }
-
-    val pulseTransition = rememberInfiniteTransition(label = "cardPulse")
-    val cardBorderAlpha by pulseTransition.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-        label = "cardAlpha",
-    )
 
     Box(
         modifier = Modifier
@@ -545,7 +582,7 @@ fun DaeguMapScreen(
             nearbyEnabled = nearbyEnabled,
             nearbyRadiusKm = nearbyRadiusKm,
             hasLocationPermission = hasLocationPermission,
-            controlsBottomPadding = 116.dp,
+            controlsBottomPadding = 72.dp,
             frequentPlaces = frequentPlaces,
             frequentCorridors = frequentCorridors,
             placeForecasts = placeForecasts,
@@ -561,183 +598,83 @@ fun DaeguMapScreen(
                 autoFollow = true
                 focusedLatLng = null
             },
-            onEngineReady = { eng ->
-                activeMapEngine = eng
-                mapDiagnostic = "두 손가락 핀치 줌(최대 Z20.5) · [◎ 내 위치] 지원"
-            },
+            onEngineReady = { },
         )
 
-        // 2) 좌측 상단: 운행 모드 미니 헤더
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(12.dp)
-                .widthIn(max = 190.dp)
-                .background(Color(0xDE0B0E13))
-                .border(1.dp, T800Colors.HudCyan, RectangleShape)
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = if (activeNav != null) "운행 중 · ${activeNav.destinationLabel}" else "실시간 운행 지도",
-                color = T800Colors.HudCyan,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                // [높음 수정] 데이터가 없는데 하드코딩 "25분" 을 실측값처럼 표시하던 문제
-                text = when {
-                    snapshot != null -> "${snapshot.routeAEstimatedMin}분 예상${if (snapshot.deltaMin > 0) " (+${snapshot.deltaMin}분)" else ""}"
-                    activeNav != null -> "${activeNav.estimatedMin}분 예상"
-                    else -> "경로 예상 시간 불러오는 중…"
-                },
-                color = T800Colors.TextPrimary,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Bold,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "◀ 대시보드",
-                    color = T800Colors.HudCyan,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                        .border(1.dp, T800Colors.BorderMetal, RectangleShape)
-                        .clickable { onBack() }
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                )
-                Text(
-                    text = if (showHistoryLog) "기록 닫기" else "기록(${recentAlerts.size + mergedPinpoints.size})",
-                    color = if (showHistoryLog) T800Colors.BgPrimary else T800Colors.HudAmber,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .background(if (showHistoryLog) T800Colors.HudAmber else T800Colors.BgPrimary)
-                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                        .border(1.dp, T800Colors.HudAmber, RectangleShape)
-                        .clickable { showHistoryLog = !showHistoryLog }
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("● 원활", color = Color(0xFF00E676), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                Text("● 서행", color = Color(0xFFFFD600), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                Text("● 정체", color = Color(0xFFFF1744), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = if (voiceAlertEnabled) "🔊 음성 ON" else "🔇 음성 OFF",
-                    color = if (voiceAlertEnabled) Color(0xFF00E676) else T800Colors.TextMuted,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .border(1.dp, if (voiceAlertEnabled) Color(0xFF00E676) else T800Colors.BorderMetal, RectangleShape)
-                        .clickable {
-                            voiceAlertEnabled = !voiceAlertEnabled
-                            DrivingTtsAnnouncer.setEnabled(voiceAlertEnabled)
-                        }
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-                Text(
-                    text = "GPS ${gpsPlan.modeLabel}",
-                    color = T800Colors.HudCyan,
-                    style = MaterialTheme.typography.labelSmall,
-                )
-            }
-            Text(
-                text = if (sourceTelemetry.rawWfsLinkCount > 0) {
-                    "핀 ${mergedPinpoints.size}건 · 필터 ${sourceTelemetry.rawWfsLinkCount}→검증${sourceTelemetry.verifiedWfsRoadCount}"
-                } else {
-                    "핀포인트 ${mergedPinpoints.size}건 표시 중 · 탭하여 상세 확인"
-                },
-                color = if (mergedPinpoints.isNotEmpty()) T800Colors.HudAmber else T800Colors.TextMuted,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-            )
-            val diagColor = when {
-                !hasLocationPermission -> T800Colors.HudDanger
-                activeMapEngine == "NATIVE_COMPOSE_GIS" || activeMapEngine == "LEAFLET_DAEGU" -> T800Colors.HudCyan
-                else -> T800Colors.HudAmber
-            }
-            val diagText = if (!hasLocationPermission) {
-                "[진단] GPS 위치 권한 미허용 — 하단 '위치 켜기'를 눌러주세요."
-            } else {
-                "[진단/$activeMapEngine] $mapDiagnostic"
-            }
-            Text(
-                text = diagText,
-                color = diagColor,
-                style = MaterialTheme.typography.labelSmall,
-            )
-        }
-
-        // 3) 우측 상단: 크기를 줄인 컴팩트 실시간 알림 미니 카드 (한 화면 최대 4개, 탭 시 핀포인트 이동)
-        if (eventCards.isNotEmpty()) {
-            Column(
+        val toastCard = activeToast
+        if (toastCard != null) {
+            val distText = toastCard.distanceKm?.let { d -> if (d < 1.0) " · ${(d * 1000).roundToInt()}m" else " · ${d}km" } ?: ""
+            Row(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 10.dp, end = 10.dp)
-                    .widthIn(max = 192.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                eventCards.forEach { card ->
-                    val distText = card.distanceKm?.let { " ${it}km" } ?: ""
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color(0xD90B0E14))
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .border(1.dp, card.accentColor.copy(alpha = cardBorderAlpha), RectangleShape)
-                            .clickable {
-                                if (card.lat != null && card.lng != null) {
-                                    autoFollow = false
-                                    focusedLatLng = WaypointLatLng(card.lat, card.lng)
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp, start = 18.dp, end = 18.dp)
+                    .fillMaxWidth()
+                    .offset { IntOffset(0, toastDragY.roundToInt()) }
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0xC40B0E14))
+                    .border(1.dp, toastCard.accentColor.copy(alpha = 0.9f), RoundedCornerShape(22.dp))
+                    .pointerInput(toastCard.id) {
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { _, dy -> toastDragY = (toastDragY + dy).coerceAtMost(24f) },
+                            onDragEnd = {
+                                if (toastDragY < -28f) {
+                                    seenToastIds = seenToastIds + toastCard.id
+                                    activeToast = null
+                                } else {
+                                    toastDragY = 0f
                                 }
-                                lastCardInteractionMs = System.currentTimeMillis()
-                            }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(1.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "${card.badge}$distText · ${card.occurredLabel}",
-                                color = card.accentColor,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "✕",
-                                color = T800Colors.TextMuted,
-                                fontSize = 12.sp,
-                                modifier = Modifier
-                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                    .semantics {
-                                        contentDescription = "알림 카드 닫기"
-                                        role = Role.Button
-                                    }
-                                    .clickable {
-                                        dismissedCardIds = dismissedCardIds + card.id
-                                        lastCardInteractionMs = System.currentTimeMillis()
-                                    },
-                            )
-                        }
-                        Text(
-                            text = card.message,
-                            color = T800Colors.TextPrimary,
-                            fontSize = 12.sp,
-                            lineHeight = 15.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                            },
                         )
                     }
+                    .clickable {
+                        if (toastCard.lat != null && toastCard.lng != null) {
+                            autoFollow = false
+                            focusedLatLng = WaypointLatLng(toastCard.lat, toastCard.lng)
+                        }
+                        seenToastIds = seenToastIds + toastCard.id
+                        activeToast = null
+                        showTools = false
+                        showHistoryLog = true
+                    }
+                    .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "${toastCard.badge}$distText · ${toastCard.title}",
+                        color = toastCard.accentColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = toastCard.message,
+                        color = T800Colors.TextPrimary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
+                Text(
+                    text = "✕",
+                    color = T800Colors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .semantics {
+                            contentDescription = "알림 닫기"
+                            role = Role.Button
+                        }
+                        .clickable {
+                            seenToastIds = seenToastIds + toastCard.id
+                            activeToast = null
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
             }
         }
 
@@ -746,7 +683,7 @@ fun DaeguMapScreen(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(start = 10.dp, end = 10.dp, bottom = 108.dp)
+                    .padding(start = 10.dp, end = 10.dp, bottom = 76.dp)
                     .fillMaxWidth()
                     .heightIn(max = 240.dp)
                     .background(Color(0xF00B0E14))
@@ -834,88 +771,13 @@ fun DaeguMapScreen(
             )
         }
 
-        // 3.65) 전국 고속도로(5·10·15km 코리더) 및 도심 고속화도로 조기 경보 배너 ([확정 돌발] vs [추정 정체] 구분 + CCTV 원클릭)
-        val bannerHeadline: String? = corridorAlert?.headline ?: forwardWarning?.let { "[추정 정체] ${it.headline}" }
-        val bannerDetail: String = corridorAlert?.detailOneLine ?: forwardWarning?.detailOneLine.orEmpty()
-        val bannerLat: Double? = corridorAlert?.lat ?: forwardWarning?.lat
-        val bannerLng: Double? = corridorAlert?.lng ?: forwardWarning?.lng
-        val bannerRoad: String = corridorAlert?.roadName ?: forwardWarning?.roadName.orEmpty()
-        val isConfirmedBanner: Boolean = corridorAlert?.certainty == AlertCertainty.CONFIRMED_INCIDENT
-        val bannerAccent = if (isConfirmedBanner) T800Colors.HudDanger else T800Colors.HudAmber
-        val bannerBg = if (isConfirmedBanner) Color(0xEE24090B) else Color(0xEC1B1108)
-
-        if (bannerHeadline != null && bannerLat != null && bannerLng != null && !showHistoryLog) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(start = 10.dp, end = 10.dp, bottom = 114.dp)
-                    .fillMaxWidth()
-                    .background(bannerBg)
-                    .border(1.5.dp, bannerAccent, RectangleShape)
-                    .clickable {
-                        autoFollow = false
-                        focusedLatLng = WaypointLatLng(bannerLat, bannerLng)
-                    }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f).padding(end = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = if (isConfirmedBanner) "🚨 $bannerHeadline" else "⚠ $bannerHeadline",
-                        color = bannerAccent,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = bannerDetail,
-                        color = T800Colors.TextPrimary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    text = "📹 CCTV",
-                    color = T800Colors.BgPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
-                        .background(bannerAccent)
-                        .semantics { role = Role.Button }
-                        .clickable {
-                            autoFollow = false
-                            focusedLatLng = WaypointLatLng(bannerLat, bannerLng)
-                            val near = CctvMatcher.findNearby(
-                                lat = bannerLat,
-                                lng = bannerLng,
-                                catalog = cctvCatalog,
-                                maxRadiusKm = 3.0,
-                                maxCount = 3,
-                            )
-                            if (near.isNotEmpty()) {
-                                nearbyCctvDialogTitle = "$bannerRoad 전방 CCTV"
-                                nearbyCctvDialogList = near
-                                nearbyCctvDialogInitialIdx = 0
-                            }
-                        }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                )
-            }
-        }
 
         // 3.7) 실시간 현황 기록 패널 ([기록] 버튼 탭 시 최근 알림·감지 이력을 한눈에 확인하고 탭으로 핀포인트 이동)
         if (showHistoryLog) {
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(start = 10.dp, end = 10.dp, bottom = 108.dp)
+                    .padding(start = 10.dp, end = 10.dp, bottom = 76.dp)
                     .fillMaxWidth()
                     .heightIn(max = 210.dp)
                     .background(Color(0xF00B0E14))
@@ -929,7 +791,7 @@ fun DaeguMapScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "실시간 교통 현황 기록 (핀포인트 ${mergedPinpoints.size}건 · 알림 ${recentAlerts.size}건)",
+                        text = "기록 · 핀 ${mergedPinpoints.size} · 알림 ${recentAlerts.size}",
                         color = T800Colors.HudAmber,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -1005,158 +867,78 @@ fun DaeguMapScreen(
             }
         }
 
-        // 4) 하단 컴팩트 주행 HUD 컨트롤 바
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(Color(0xE60B0E13))
-                .border(1.dp, T800Colors.BorderMetal, RectangleShape)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+        if (showTools && !showHistoryLog) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 10.dp, end = 10.dp, bottom = 76.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = 240.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xF00B0E14))
+                    .border(1.dp, T800Colors.HudCyan, RoundedCornerShape(14.dp))
+                    .padding(10.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = userLatLng?.let {
-                        val sp = userSpeedKmh?.let { k -> " · ${k}km/h" } ?: ""
-                        // [중간 수정] 위경도 4자리 노출(개인정보) + 로케일 의존 표기 → 3자리 + Locale.US 고정
-                        "내 위치 수신 중 (${"%.3f".format(java.util.Locale.US, it.lat)}, ${"%.3f".format(java.util.Locale.US, it.lng)}$sp)"
-                    } ?: if (hasLocationPermission) "GPS 위치 수신 대기 중..." else "위치 권한 허용 필요",
-                    color = if (userLatLng != null) T800Colors.HudCyan else T800Colors.HudAmber,
-                    style = MaterialTheme.typography.labelMedium,
-                )
-                // [접근성] 토글 9개가 한 Row 에 들어간다. 12sp 로 키운 만큼 좁은 화면에서 넘칠 수 있어
-                // 가로 스크롤로 전환하고 각 토글의 터치 영역을 48dp 로 확보한다.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("주행 도구", color = T800Colors.HudCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "닫기",
+                        color = T800Colors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .semantics { role = Role.Button }
+                            .clickable { showTools = false }
+                            .padding(8.dp),
+                    )
+                }
+                if (!hasLocationPermission) {
+                    Text(
+                        text = "위치 권한이 없습니다. 하단 내 위치를 눌러 허용해 주세요.",
+                        color = T800Colors.HudDanger,
+                        fontSize = 12.sp,
+                    )
+                }
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = if (notificationsPaused) "알림재개" else "알림중지",
-                        color = if (notificationsPaused) T800Colors.BgPrimary else T800Colors.HudAmber,
-                        modifier = Modifier
-                            .background(if (notificationsPaused) Color(0xFF00E676) else T800Colors.BgPrimary)
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .border(1.dp, if (notificationsPaused) Color(0xFF00E676) else T800Colors.HudAmber, RectangleShape)
-                            .clickable { onTogglePauseNotifications() }
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                    )
-                    Text(
-                        text = if (showTrafficLayer) "교통ON" else "교통OFF",
-                        color = if (showTrafficLayer) T800Colors.BgPrimary else T800Colors.TextMuted,
-                        modifier = Modifier
-                            .background(if (showTrafficLayer) Color(0xFF00E676) else T800Colors.BgPrimary)
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .border(1.dp, if (showTrafficLayer) Color(0xFF00E676) else T800Colors.BorderMetal, RectangleShape)
-                            .clickable { showTrafficLayer = !showTrafficLayer }
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                    )
-                    Text(
-                        text = if (mapTheme == "DARK") "다크" else "주간",
-                        color = T800Colors.HudCyan,
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .border(1.dp, T800Colors.HudCyan, RectangleShape)
-                            .clickable { mapTheme = if (mapTheme == "DARK") "LIGHT" else "DARK" }
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                    )
-                    Text(
-                        text = "핀전체",
-                        color = T800Colors.HudAmber,
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .border(1.dp, T800Colors.HudAmber, RectangleShape)
-                            .clickable {
-                                viewMode = "MAP"
-                                autoFollow = false
-                                focusedLatLng = null
-                                fitPinsSeq += 1
-                            }
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                    )
-                    Text(
-                        text = "경로",
-                        color = T800Colors.HudCyan,
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .border(1.dp, T800Colors.HudCyan, RectangleShape)
-                            .clickable {
-                                viewMode = "MAP"
-                                autoFollow = false
-                                focusedLatLng = null
-                                fitRouteSeq += 1
-                            }
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                    )
-                    Text(
-                        text = if (viewMode == "NAVI") "내비모드" else "지도모드",
-                        color = T800Colors.HudCyan,
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .border(1.dp, T800Colors.HudCyan, RectangleShape)
-                            .clickable {
-                                viewMode = if (viewMode == "NAVI") "MAP" else "NAVI"
-                                autoFollow = viewMode == "NAVI"
-                                if (autoFollow) focusedLatLng = null
-                            }
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                    )
-                    Text(
-                        text = if (pointerStyle == "CAR") "차량" else "화살표",
-                        color = T800Colors.TextPrimary,
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .border(1.dp, T800Colors.BorderMetal, RectangleShape)
-                            .clickable { pointerStyle = if (pointerStyle == "ARROW") "CAR" else "ARROW" }
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                    )
-                    Text(
-                        text = if (selectedRoute == "PRIMARY_A") "[A]" else "A",
-                        color = if (selectedRoute == "PRIMARY_A") T800Colors.HudCyan else T800Colors.TextMuted,
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .border(1.dp, T800Colors.BorderMetal, RectangleShape)
-                            .clickable { selectedRoute = "PRIMARY_A" }
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                    )
-                    Text(
-                        text = if (selectedRoute == "ALT_B") "[B]" else "B",
-                        color = if (selectedRoute == "ALT_B") T800Colors.HudCyan else T800Colors.TextMuted,
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .border(1.dp, T800Colors.BorderMetal, RectangleShape)
-                            .clickable { selectedRoute = "ALT_B" }
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                    )
-                }
-            }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!hasLocationPermission) {
-                    Button(
-                        onClick = {
-                            permissionLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                                )
-                            )
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = RectangleShape,
-                        colors = ButtonDefaults.buttonColors(containerColor = T800Colors.HudCyan),
-                    ) {
-                        Text("위치 켜기", color = T800Colors.BgPrimary, fontWeight = FontWeight.Bold)
+                    SlimHudChip(if (notificationsPaused) "알림재개" else "알림중지", T800Colors.HudAmber, notificationsPaused, onTogglePauseNotifications)
+                    SlimHudChip(if (showTrafficLayer) "교통ON" else "교통OFF", Color(0xFF00E676), showTrafficLayer) { showTrafficLayer = !showTrafficLayer }
+                    SlimHudChip(if (mapTheme == "DARK") "다크" else "주간", T800Colors.HudCyan) { mapTheme = if (mapTheme == "DARK") "LIGHT" else "DARK" }
+                    SlimHudChip("핀전체", T800Colors.HudAmber) {
+                        viewMode = "MAP"
+                        autoFollow = false
+                        focusedLatLng = null
+                        fitPinsSeq += 1
                     }
-                } else {
-                    HudActionButton("새로고침", Modifier.weight(1f), onRefreshLive)
+                    SlimHudChip("경로", T800Colors.HudCyan) {
+                        viewMode = "MAP"
+                        autoFollow = false
+                        focusedLatLng = null
+                        fitRouteSeq += 1
+                    }
+                    SlimHudChip(if (viewMode == "NAVI") "내비" else "지도", T800Colors.HudCyan, viewMode == "NAVI") {
+                        viewMode = if (viewMode == "NAVI") "MAP" else "NAVI"
+                        autoFollow = viewMode == "NAVI"
+                        if (autoFollow) focusedLatLng = null
+                    }
+                    SlimHudChip(if (pointerStyle == "CAR") "차량" else "화살표", T800Colors.TextPrimary) {
+                        pointerStyle = if (pointerStyle == "ARROW") "CAR" else "ARROW"
+                    }
+                    SlimHudChip(if (selectedRoute == "PRIMARY_A") "경로 A" else "A", T800Colors.HudCyan, selectedRoute == "PRIMARY_A") { selectedRoute = "PRIMARY_A" }
+                    SlimHudChip(if (selectedRoute == "ALT_B") "우회 B" else "B", T800Colors.HudCyan, selectedRoute == "ALT_B") { selectedRoute = "ALT_B" }
+                    SlimHudChip("새로고침", T800Colors.HudCyan, onClick = onRefreshLive)
                 }
-                Button(
-                    onClick = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SlimHudChip("외부 내비", T800Colors.HudCyan, filled = true) {
                         val dest = activeNav?.destinationLabel ?: preset.label
                         val endPt = routeAPoints.lastOrNull()
                         NaviLauncher.launchExternalNavigation(
@@ -1165,24 +947,95 @@ fun DaeguMapScreen(
                             lat = activeNav?.destinationLat ?: endPt?.lat,
                             lng = activeNav?.destinationLng ?: endPt?.lng,
                         )
-                    },
-                    modifier = Modifier.weight(1.2f),
-                    shape = RectangleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = T800Colors.HudCyan),
-                ) {
-                    Text("구글맵 내비", color = T800Colors.BgPrimary, fontWeight = FontWeight.Bold)
-                }
-                Button(
-                    onClick = onStopNavigation,
-                    modifier = Modifier.weight(1f),
-                    shape = RectangleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = T800Colors.HudDanger),
-                ) {
-                    Text("운행 종료", color = T800Colors.TextPrimary, fontWeight = FontWeight.Bold)
+                    }
+                    SlimHudChip("운행 종료", T800Colors.HudDanger, filled = true, onClick = onStopNavigation)
                 }
             }
         }
+
+        val etaLabel = when {
+            snapshot != null && snapshot.deltaMin > 0 -> "${snapshot.routeAEstimatedMin}분 +${snapshot.deltaMin}분"
+            snapshot != null -> "${snapshot.routeAEstimatedMin}분"
+            commuteDecision != null -> "${commuteDecision.primaryA.estimatedMinutes}분"
+            activeNav != null -> "${activeNav.estimatedMin}분"
+            else -> "예상 대기"
+        }
+        val recordCount = recentAlerts.size + mergedPinpoints.size
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 8.dp, vertical = 8.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xC40B0E14))
+                .border(1.dp, Color(0x5538BDF8), RoundedCornerShape(18.dp))
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = etaLabel,
+                color = T800Colors.HudCyan,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            SlimHudChip("대시보드", T800Colors.HudCyan, onClick = onBack)
+            SlimHudChip(if (voiceAlertEnabled) "음성 ON" else "음성 OFF", if (voiceAlertEnabled) Color(0xFF00E676) else T800Colors.TextMuted, voiceAlertEnabled) {
+                voiceAlertEnabled = !voiceAlertEnabled
+                DrivingTtsAnnouncer.setEnabled(voiceAlertEnabled)
+            }
+            SlimHudChip(if (showHistoryLog) "기록 닫기" else "기록($recordCount)", T800Colors.HudAmber, showHistoryLog) {
+                showTools = false
+                showHistoryLog = !showHistoryLog
+            }
+            SlimHudChip(if (hasLocationPermission) "내 위치" else "위치 켜기", T800Colors.HudCyan, filled = true) {
+                if (!hasLocationPermission) {
+                    permissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION,
+                        )
+                    )
+                } else {
+                    autoFollow = true
+                    focusedLatLng = null
+                    centerMyLocSeq += 1
+                }
+            }
+            SlimHudChip(if (showTools) "도구 닫기" else "도구", T800Colors.TextPrimary, showTools) {
+                showHistoryLog = false
+                showTools = !showTools
+            }
+        }
+
     }
+}
+
+@Composable
+private fun SlimHudChip(
+    label: String,
+    accent: Color,
+    filled: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Text(
+        text = label,
+        color = if (filled) T800Colors.BgPrimary else accent,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+        modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (filled) accent else Color(0xFF101820))
+            .border(1.dp, accent, RoundedCornerShape(16.dp))
+            .semantics { role = Role.Button }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    )
 }
 
 private fun buildDrivingMapHtml(googleMapsKey: String): String {

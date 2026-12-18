@@ -74,6 +74,9 @@ interface RouteDao {
 
     @Query("DELETE FROM trip_history WHERE startedMs < :cutoffMs")
     suspend fun purgeOldTrips(cutoffMs: Long)
+
+    @Query("DELETE FROM route_profiles WHERE routeId = :routeId")
+    suspend fun deleteById(routeId: String)
 }
 
 /**
@@ -93,6 +96,22 @@ class RouteLearningRepository(private val dao: RouteDao) {
     private var tripDistKm: Double = 0.0
 
     fun observeAllProfiles(): Flow<List<RouteProfileEntity>> = dao.observeAllProfiles()
+
+    suspend fun renameRoute(routeId: String, displayName: String) {
+        val name = displayName.trim()
+        if (name.isEmpty()) return
+        val current = dao.getAllProfiles().firstOrNull { it.routeId == routeId } ?: return
+        dao.upsertProfile(current.copy(displayName = name))
+    }
+
+    suspend fun pinRouteNow(routeId: String) {
+        val current = dao.getAllProfiles().firstOrNull { it.routeId == routeId } ?: return
+        dao.upsertProfile(current.copy(status = "PINNED"))
+    }
+
+    suspend fun deleteRoute(routeId: String) {
+        dao.deleteById(routeId)
+    }
 
     fun observeActiveTargets(): Flow<List<RouteTarget>> =
         dao.observeActiveProfiles().map { list -> list.map { it.toRouteTarget() } }

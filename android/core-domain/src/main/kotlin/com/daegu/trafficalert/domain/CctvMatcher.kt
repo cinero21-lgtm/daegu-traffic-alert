@@ -79,4 +79,24 @@ object CctvMatcher {
             .take(maxCount)
             .toList()
     }
+
+    /**
+     * 진행 방향 전방 콘 안의 가장 가까운 CCTV. 방위각이 없으면 최단거리로 폴백한다.
+     */
+    fun findAhead(
+        lat: Double,
+        lng: Double,
+        bearingDeg: Double?,
+        catalog: List<DaeguCctvNode>,
+        maxRadiusKm: Double = 1.6,
+        coneDeg: Double = 55.0,
+    ): MatchedCctv? {
+        val nearby = findNearby(lat, lng, catalog, maxRadiusKm = maxRadiusKm, maxCount = 12)
+        if (nearby.isEmpty()) return null
+        if (bearingDeg == null) return nearby.first()
+        return nearby.filter { matched ->
+            val bearingToCam = ForwardExpresswayDetector.bearingDeg(lat, lng, matched.node.lat, matched.node.lng)
+            ForwardExpresswayDetector.angularDiffDeg(bearingDeg, bearingToCam) <= coneDeg
+        }.minByOrNull { it.distanceKm } ?: nearby.first()
+    }
 }

@@ -22,6 +22,7 @@ import androidx.core.content.ContextCompat
 import com.daegu.trafficalert.MainActivity
 import com.daegu.trafficalert.R
 import com.daegu.trafficalert.data.AlertActivationGateStore
+import com.daegu.trafficalert.data.ControlDecisionLogRepository
 import com.daegu.trafficalert.data.LiveItsIncident
 import com.daegu.trafficalert.data.RouteLearningRepository
 import com.daegu.trafficalert.data.StandaloneTrafficEngine
@@ -31,6 +32,8 @@ import com.daegu.trafficalert.domain.AlertGateBlockReason
 import com.daegu.trafficalert.domain.ApproachDetector
 import com.daegu.trafficalert.domain.ApproachState
 import com.daegu.trafficalert.domain.CongestionLevel
+import com.daegu.trafficalert.domain.ControlDecisionClassifier
+import com.daegu.trafficalert.domain.ControlDecisionDraft
 import com.daegu.trafficalert.domain.ControlRuleId
 import com.daegu.trafficalert.domain.DirectedRoadLink
 import com.daegu.trafficalert.domain.ForwardIncidentSignal
@@ -92,6 +95,7 @@ data class TrafficMonitorUiState(
     val mockStepLabel: String = "",
     val confirmedRouteCount: Int = 0,
     val candidateRouteCount: Int = 0,
+    val liveSpeedKmh: Int = 0,
 )
 
 /**
@@ -164,6 +168,8 @@ class TrafficMonitorService : Service() {
     private var stationarySinceMs: Long = System.currentTimeMillis()
     @Volatile
     private var forcedMockLevel: CongestionLevel? = null
+    @Volatile
+    private var lastDecisionDraft: ControlDecisionDraft? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -483,6 +489,7 @@ class TrafficMonitorService : Service() {
         val effectiveBearing = prediction.smoothedBearingDeg ?: bearingDeg
 
         // V2 Zero-Trust 교차검증: 모든 돌발·레이더 이벤트를 주변 WFS 실측 속도와 대조해 VERIFIED_ALERT(75%+)만 통과시킨다.
+        val suppressionNotes = mutableListOf<Triple<String, String, String>>()
         val liveIncidents = latestLivePins.mapNotNull { pin ->
             val la = pin.lat ?: return@mapNotNull null
             val ln = pin.lng ?: return@mapNotNull null
@@ -499,7 +506,19 @@ class TrafficMonitorService : Service() {
                 nearbyDirectedLinks = latestDirectedLinks,
                 nowMs = nowMs,
             )
-            if (verified.tier != VerificationTier.VERIFIED_ALERT) return@mapNotNull null
+            if (verified.tier != VerificationTier.VERIFIED_ALERT) {
+                val tag = ControlDecisionClassifier.suppressionTag(verified.rejectOrDowngradeReason)
+                if (tag != null) {
+                    suppressionNotes.add(
+                        Triple(
+                            pin.locationText.ifBlank { pin.title }.ifBlank { "주변 도로" },
+                            tag,
+                            verified.rejectOrDowngradeReason,
+                        )
+                    )
+                }
+                return@mapNotNull null
+            }
             ForwardIncidentSignal(pin.title, pin.locationText, la, ln, isOfficialOrRadar = true)
         }
         val liveSnap = LiveRoadControlEngine.evaluate(
@@ -523,6 +542,25 @@ class TrafficMonitorService : Service() {
         lastForwardLinkCount = liveSnap.forwardLinkCount
         lastLiveRuleTag = liveSnap.activeRule.tagKo
         lastLiveDecisionReason = liveSnap.decisionReason
+        suppressionNotes.distinctBy { it.first + it.second }.take(2).forEach { (road, tag, reason) ->
+            recordControlDecision(road, liveSnap.forwardLinkCount, liveSnap.forwardAvgSpeedKmh, tag, reason)
+        }
+        if (liveSnap.suppressedRuleKo.isNotBlank()) {
+            recordControlDecision(
+                liveSnap.currentRoadName,
+                liveSnap.forwardLinkCount,
+                liveSnap.forwardAvgSpeedKmh,
+                liveSnap.suppressedRuleKo,
+                liveSnap.decisionReason,
+            )
+        }
+        recordControlDecision(
+            liveSnap.currentRoadName,
+            liveSnap.forwardLinkCount,
+            liveSnap.forwardAvgSpeedKmh,
+            liveSnap.activeRule.tagKo,
+            liveSnap.decisionReason,
+        )
 
         val liveNarration = liveSnap.spokenNarration
         // 다음날 1회 첫 실행 게이트 & 야간(22~06시) 사용자 직접 구동 전용 게이트 검증
@@ -713,10 +751,36 @@ class TrafficMonitorService : Service() {
             liveForwardLinkCount = lastForwardLinkCount,
             liveRuleTag = lastLiveRuleTag,
             liveDecisionReason = lastLiveDecisionReason,
+            liveSpeedKmh = lastSpeedKmh.roundToInt(),
             cooldownRemainingSec = briefingManager.remainingCooldownSec(),
             lastBriefingText = briefingManager.lastBriefingText,
             mockStepLabel = mockLabel ?: _uiState.value.mockStepLabel,
         )
+    }
+
+    private fun recordControlDecision(
+        road: String,
+        forwardLinks: Int,
+        spaceMeanKmh: Int?,
+        rule: String,
+        reason: String,
+    ) {
+        val draft = ControlDecisionDraft(
+            recordedAtMs = System.currentTimeMillis(),
+            roadName = road.ifBlank { "도로 미상" },
+            forwardLinkCount = forwardLinks,
+            spaceMeanSpeedKmh = spaceMeanKmh,
+            ruleTagKo = rule,
+            decisionReason = reason,
+        )
+        if (!ControlDecisionClassifier.shouldRecord(lastDecisionDraft, draft)) return
+        lastDecisionDraft = draft
+        val appContext = applicationContext
+        serviceScope.launch {
+            runCatching {
+                ControlDecisionLogRepository(TrafficDatabase.get(appContext).decisionLogDao()).append(draft)
+            }
+        }
     }
 
     private fun hasLocationPermission(): Boolean {

@@ -77,5 +77,7 @@ class CommuteCorridorEngineTest {
         assertEquals("DETOUR_B", decision.recommendedRoute)
         assertTrue(decision.verifiedNetSaveMin >= 3)
         assertTrue(decision.reliability.p85Min >= decision.reliability.p50Min)
+        assertEquals("PRESET", decision.routeSource)
+        assertEquals(preset.routeAWaypoints.size, decision.routeAWaypoints.size)
     }
 }
