@@ -43,6 +43,7 @@ import com.daegu.trafficalert.ui.screens.DashboardScreen
 import com.daegu.trafficalert.ui.screens.IncidentListScreen
 import com.daegu.trafficalert.ui.screens.ProfileSetupScreen
 import com.daegu.trafficalert.data.AlertActivationGateStore
+import com.daegu.trafficalert.monitor.TrafficMonitorService
 import com.daegu.trafficalert.ui.screens.SplashScreen
 import com.daegu.trafficalert.ui.theme.T800Theme
 import kotlinx.coroutines.delay
@@ -139,6 +140,12 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(Unit) {
                     askLocationPermissionIfNeeded()
+                    val hasLoc = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                        ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                    if (hasLoc) {
+                        // 백그라운드 실시간 위치 기반 전방 정체/정체예상 음성 관제를 앱 실행 시 자동 활성화
+                        runCatching { TrafficMonitorService.start(this@MainActivity) }
+                    }
                     hasSavedProfile = prefs.getSavedProfile() != null
                     runCatching {
                         prefs.purgeLegacyAlertCacheIfNeeded(alertDao)

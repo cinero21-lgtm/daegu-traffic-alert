@@ -40,6 +40,8 @@ data class VerifiedCongestedRoad(
     val lng: Double,
     val assessment: CongestionAssessment,
     val isExpresswayOrHighway: Boolean,
+    val isForecastSurge: Boolean = false,
+    val speedDropPct: Int = 0,
 )
 
 data class TruthFilterResult(
@@ -63,7 +65,10 @@ object CongestionTruthFilter {
 
     // 같은 API 5분 캐시 응답을 30초 간격으로 중복 폴링했을 때 2주기로 오인하지 않도록 최소 간격 2.5분
     const val MIN_NEW_CYCLE_GAP_MS = 150_000L
-    const val MAX_CYCLE_RETENTION_MS = 15L * 60L * 1000L
+    const val MAX_CYCLE_RETENTION_MS = 10L * 60L * 1000L
+    // 실시간 WFS에서 해소된 도로는 2분 이상 미관측 시 즉시 이력에서 제거해 지난 정체 재출현을 차단
+    const val MAX_MISSING_GRACE_MS = 2L * 60L * 1000L
+    const val SURGE_DROP_THRESHOLD_PCT = 22
 
     fun isExpresswayOrHighway(roadName: String, roadRank: String, maxSpeedKmh: Double): Boolean {
         val clean = roadName.trim()
@@ -110,9 +115,11 @@ object CongestionTruthFilter {
         val byRoad = specPassed.groupBy { it.roadName.trim() }
 
         val nextHistory = mutableMapOf<String, RoadCycleRecord>()
-        // 최근 유효 이력 보존 (잠시 누락된 도로의 급격한 리셋 방지용, 15분 초과분 정리)
+        // 현재 실시간 WFS에서 사라진 도로는 2분 유예 후 즉시 이력 폐기 (지난 정체 데이터 잔존 방지)
         for ((road, rec) in previousHistory) {
-            if ((nowMs - rec.lastSeenMs) in 0L..MAX_CYCLE_RETENTION_MS) {
+            if (road in byRoad && (nowMs - rec.lastSeenMs) in 0L..MAX_CYCLE_RETENTION_MS) {
+                nextHistory[road] = rec
+            } else if ((nowMs - rec.lastSeenMs) in 0L..MAX_MISSING_GRACE_MS) {
                 nextHistory[road] = rec
             }
         }
@@ -166,10 +173,22 @@ object CongestionTruthFilter {
             )
             if (assessment.level == CongestionLevel.FREE) continue
 
+            // 교통량 급증·정체예상 타당성 분석:
+            // 직전 유효 주기 대비 속도가 22% 이상 급락하고 현재 40km/h 미만이며 2개 이상 신뢰 링크(>=250m) 동시 하락 시에만 정체예상 인정
+            val dropPct = if (prevSpeed != null && prevSpeed >= 22.0 && medianSpeed < prevSpeed) {
+                (((prevSpeed - medianSpeed) / prevSpeed) * 100.0).toInt().coerceAtLeast(0)
+            } else {
+                0
+            }
+            val isValidatedForecastSurge = hasLengthQuorum &&
+                dropPct >= SURGE_DROP_THRESHOLD_PCT &&
+                medianSpeed < 40.0
+
             // 3단계: 2주기 지속성 검증
-            // 예외: 공식 돌발 동반 또는 4개 이상 링크가 동시에 심한·극심 정체일 때는 첫 주기 즉시 통과
+            // 예외: 공식 돌발 동반, 4개 이상 링크 심한·극심 정체, 또는 타당성 검증된 속도 급락(>=22%) 정체예상
             val passesPersistence = cycles >= 2 ||
                 hasOfficialIncident ||
+                isValidatedForecastSurge ||
                 (congestedLinks.size >= 4 && assessment.level.rank >= CongestionLevel.SEVERE.rank)
 
             if (!passesPersistence) continue
@@ -188,6 +207,8 @@ object CongestionTruthFilter {
                     lng = repLink.lng,
                     assessment = assessment,
                     isExpresswayOrHighway = isHighway,
+                    isForecastSurge = isValidatedForecastSurge && assessment.level.rank <= CongestionLevel.MODERATE.rank,
+                    speedDropPct = dropPct,
                 )
             )
         }

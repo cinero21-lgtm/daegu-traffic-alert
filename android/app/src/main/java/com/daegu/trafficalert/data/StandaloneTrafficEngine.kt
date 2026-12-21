@@ -378,36 +378,11 @@ object StandaloneTrafficEngine {
             itsIncidentCount = itsIncidents.size,
             itsStatusText = itsStatus,
         )
-        val curHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        val isLateNight = curHour >= 23 || curHour < 6
-        // getDelayTrafficInfo 는 정수 분 반올림으로 일반 시내 신호대기도 지체로 오탐하므로,
-        // 심야 제외 + 1.2km 이상 구간 + 12km/h 이하 명백한 정체만 보조 핀으로 제한한다.
-        val portalDelayPins = if (isLateNight) {
-            emptyList()
-        } else {
-            portalLinks.filter { it.distKm >= 1.2 && it.speedKmh <= 12.0 }.mapNotNull { link ->
-                val assess = CongestionGradeEvaluator.evaluate(link.roadName, link.speedKmh)
-                if (assess.level.rank < CongestionLevel.SEVERE.rank) return@mapNotNull null
-                val pt = resolveDaeguPinpoint(link.roadName) ?: return@mapNotNull null
-                LiveItsIncident(
-                    title = "${link.roadName} · ${assess.level.labelKo} (${assess.roadClass.labelKo} ${link.speedKmh.roundToInt()}km/h)",
-                    category = assess.level.labelKo,
-                    locationText = link.roadName,
-                    lat = pt.first,
-                    lng = pt.second,
-                    isFullControl = assess.level == CongestionLevel.EXTREME,
-                    sourceName = "대구교통센터",
-                    timeRange = currentHm(),
-                    severity = "${link.speedKmh.roundToInt()}km/h",
-                    speedKmh = link.speedKmh,
-                    roadClass = assess.roadClass.labelKo,
-                    congestionLevel = assess.level.name,
-                    standstillScore = assess.standstillScore,
-                )
-            }
-        }
+        // getDelayTrafficInfo(portalLinks)는 타임스탬프·다중링크 검증이 없는 포털 요약 캐시로
+        // 지난 정체 잔존의 주원인이므로 지도 핀포인트 생성에서 완전 제외한다.
+        // 오직 실시간 시각·다중링크 검증을 통과한 WFS 정체/정체예상 및 공식 돌발/공사만 표시한다.
         val nowFilterMs = System.currentTimeMillis()
-        (portalIncidents + itsIncidents + wfsCongested + portalDelayPins)
+        (portalIncidents + itsIncidents + wfsCongested)
             .filter { inc ->
                 inc.isVerifiedRealtime &&
                     TrafficDataVerifier.isRealtimeTrafficRecord(inc.observedAtEpochMs, nowFilterMs)
@@ -1228,20 +1203,28 @@ object StandaloneTrafficEngine {
             filterResult.verifiedRoads.map { road ->
                 val assess = road.assessment
                 val spdInt = road.medianSpeedKmh.roundToInt()
+                val catLabel = if (road.isForecastSurge) "정체예상·급증" else assess.level.labelKo
+                val titleStr = if (road.isForecastSurge) {
+                    "${road.roadName} · 정체예상(교통량급증 -${road.speedDropPct}% · ${spdInt}km/h · ${road.congestedLinkCount}구간 검증)"
+                } else {
+                    "${road.roadName} · ${assess.level.labelKo} (${assess.roadClass.labelKo} ${spdInt}km/h · ${road.congestedLinkCount}구간 검증)"
+                }
                 LiveItsIncident(
-                    title = "${road.roadName} · ${assess.level.labelKo} (${assess.roadClass.labelKo} ${spdInt}km/h · ${road.congestedLinkCount}구간 검증)",
-                    category = assess.level.labelKo,
+                    title = titleStr,
+                    category = catLabel,
                     locationText = road.roadName,
                     lat = road.lat,
                     lng = road.lng,
                     isFullControl = assess.level == CongestionLevel.EXTREME,
-                    sourceName = "대구실측(검증)",
+                    sourceName = if (road.isForecastSurge) "대구실측(급증검증)" else "대구실측(검증)",
                     timeRange = nowHm,
-                    severity = "${spdInt}km/h",
+                    severity = if (road.isForecastSurge) "-${road.speedDropPct}%·${spdInt}km/h" else "${spdInt}km/h",
                     speedKmh = road.medianSpeedKmh,
                     roadClass = assess.roadClass.labelKo,
                     congestionLevel = assess.level.name,
                     standstillScore = assess.standstillScore,
+                    observedAtEpochMs = nowMs,
+                    isVerifiedRealtime = true,
                 )
             }
         }.getOrDefault(emptyList())

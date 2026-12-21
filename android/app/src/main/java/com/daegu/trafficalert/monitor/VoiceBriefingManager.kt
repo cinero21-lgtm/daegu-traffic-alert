@@ -248,10 +248,10 @@ class VoiceBriefingManager(
             return false
         }
 
-        // 2) 수동 요청이 아니면 정차(0~5km/h 15초+) 억제 및 동일 구간·등급 쿨다운 검사
+        // 2) 수동 요청이 아니면 3분 이상 장기 주차 정차 억제 (신호대기 중에는 전방 정체/예상 안내 허용) 및 쿨다운 검사
         if (trigger != BriefingTrigger.MANUAL) {
-            val isStationary = speedKmh <= 5.0 && stationaryDurationMs >= 15_000L
-            if (isStationary && trigger != BriefingTrigger.INCIDENT) {
+            val isParkedStationary = speedKmh <= 3.0 && stationaryDurationMs >= 180_000L
+            if (isParkedStationary && trigger != BriefingTrigger.INCIDENT) {
                 return false
             }
             val lastForKey = cooldownMap[dedupKey]

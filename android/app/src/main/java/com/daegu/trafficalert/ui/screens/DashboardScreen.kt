@@ -182,6 +182,8 @@ fun DashboardScreen(
             nearbyEnabled = nearbyEnabled,
             nearbyRadiusKm = nearbyRadiusKm,
             hasLocationPermission = hasLocPerm,
+            showBottomCenterCard = false,
+            showTopFrequentPill = false,
             frequentPlaces = frequentPlaces,
             frequentCorridors = frequentCorridors,
             placeForecasts = placeForecasts,
@@ -242,13 +244,13 @@ fun DashboardScreen(
             )
         }
 
-        // 3. 박스·테두리·배경 없는 순수 글자 문구 실시간 교통 알림 (좌측 하단)
+        // 3. 박스·테두리·배경 없는 순수 글자 문구 실시간 교통 알림 (좌측 상단 단독 영역 — 하단 버튼·카드와 겹침 없음)
         Column(
             modifier = Modifier
-                .align(Alignment.BottomStart)
+                .align(Alignment.TopStart)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .padding(top = 46.dp, start = 12.dp, end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (notificationDenied) {
                 Text(
@@ -312,10 +314,13 @@ fun DashboardScreen(
             if (realtimePinpoints.isNotEmpty()) {
                 realtimePinpoints.take(3).forEach { ev ->
                     val isWork = ev.category.contains("공사") || ev.title.contains("공사")
+                    val isForecast = ev.category.contains("예상") || ev.category.contains("급증")
                     val level = CongestionLevel.fromRaw(ev.congestionLevel)
                     val evColor = when {
                         ev.isFullControl || level == CongestionLevel.EXTREME || level == CongestionLevel.SEVERE ->
                             if (dashTheme == "LIGHT") Color(0xFFB91C1C) else Color(0xFFFF5252)
+                        isForecast ->
+                            if (dashTheme == "LIGHT") Color(0xFFC2410C) else Color(0xFFFF6E40)
                         isWork || level == CongestionLevel.MODERATE ->
                             if (dashTheme == "LIGHT") Color(0xFFC2410C) else Color(0xFFFFAB40)
                         else ->
@@ -323,6 +328,7 @@ fun DashboardScreen(
                     }
                     val tag = when {
                         isWork -> "실시간 공사"
+                        isForecast -> "정체예상·급증"
                         ev.isFullControl || ev.category.contains("사고") || ev.category.contains("통제") -> "실시간 돌발"
                         else -> "실시간 정체"
                     }

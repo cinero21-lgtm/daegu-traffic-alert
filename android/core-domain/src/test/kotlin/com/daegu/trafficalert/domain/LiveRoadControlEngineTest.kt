@@ -81,7 +81,8 @@ class LiveRoadControlEngineTest {
         assertEquals(2, southSnap.forwardLinkCount)
         assertEquals(ControlRuleId.RULE_2_ACTIVE_CONGESTION, southSnap.activeRule)
         assertNotNull(southSnap.spokenNarration)
-        assertTrue(southSnap.spokenNarration!!.startsWith("정체 구간."))
+        assertTrue(southSnap.spokenNarration!!.contains("실시간 교통 관제 안내입니다"))
+        assertTrue(southSnap.spokenNarration!!.contains("강하게 정체되고 있습니다"))
     }
 
     @Test
@@ -103,6 +104,7 @@ class LiveRoadControlEngineTest {
             previousForwardAvgSpeedKmh = 48.0,
         )
         assertEquals(ControlRuleId.RULE_3_EXPECTED_CONGESTION, snap.activeRule)
-        assertTrue(snap.spokenNarration!!.startsWith("정체 예상."))
+        assertTrue(snap.spokenNarration!!.startsWith("정체 예상 주의 안내입니다."))
+        assertTrue(snap.spokenNarration!!.contains("교통량이 급증하며"))
     }
 }

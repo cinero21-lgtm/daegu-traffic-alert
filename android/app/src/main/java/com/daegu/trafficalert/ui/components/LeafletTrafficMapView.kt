@@ -335,7 +335,17 @@ private data class PinVisualStyle(
 private fun resolvePinVisualStyle(inc: LiveItsIncident): PinVisualStyle {
     val noCctv = inc.cctvCatalogLoaded && inc.nearbyCctvs.isEmpty()
     val level = CongestionLevel.fromRaw(inc.congestionLevel)
-    val base = if (level != null) {
+    val isForecastSurge = inc.category.contains("예상") || inc.category.contains("급증") || inc.title.contains("정체예상")
+    val base = if (isForecastSurge) {
+        PinVisualStyle(
+            badge = "정체예상·급증",
+            fillColor = Color(0xFFFF3D00),      // 정체예상·교통량급증: 강렬한 주홍-적색 대형 램프
+            ringColor = Color(0xFFFF1744),
+            isFlashing = true,
+            isExtremeBlack = false,
+            isNoCctvWhite = false,
+        )
+    } else if (level != null) {
         when (level) {
             CongestionLevel.EXTREME -> PinVisualStyle(
                 badge = "극심정체",
@@ -433,6 +443,8 @@ fun LeafletTrafficMapView(
     nearbyRadiusKm: Int = 3,
     hasLocationPermission: Boolean = false,
     controlsBottomPadding: Dp = 8.dp,
+    showBottomCenterCard: Boolean = true,
+    showTopFrequentPill: Boolean = true,
     frequentPlaces: List<FrequentPlace> = emptyList(),
     frequentCorridors: List<FrequentCorridor> = emptyList(),
     placeForecasts: Map<String, PlaceCongestionForecast> = emptyMap(),
@@ -454,6 +466,14 @@ fun LeafletTrafficMapView(
 ) {
     val context = LocalContext.current
     val tileVersion by NativeTileStore.versionFlow.collectAsState()
+    var wmsMinuteTick by remember { mutableStateOf(0) }
+    LaunchedEffect(showTrafficLayer) {
+        if (!showTrafficLayer) return@LaunchedEffect
+        while (true) {
+            delay(60_000L)
+            wmsMinuteTick += 1
+        }
+    }
     var canvasSize by remember { mutableStateOf(IntSize(800, 600)) }
     var zoomFloat by remember { mutableFloatStateOf(if (viewMode == "NAVI") 16.2f else 13.2f) }
     var liveGps by remember { mutableStateOf<WaypointLatLng?>(null) }
@@ -937,7 +957,7 @@ fun LeafletTrafficMapView(
                 },
         ) {
             @Suppress("UNUSED_VARIABLE")
-            val vTick = tileVersion
+            val vTick = tileVersion + wmsMinuteTick
 
             val w = size.width
             val h = size.height
@@ -1179,8 +1199,9 @@ fun LeafletTrafficMapView(
             drawLine(color = Color(0xAA00E5FF), start = Offset(cx, cy - 12f), end = Offset(cx, cy + 12f), strokeWidth = 2.5f)
             drawCircle(color = Color(0x8800E5FF), radius = 16f, center = Offset(cx, cy), style = Stroke(width = 1.8f))
 
-            // 5) 대구 전역 5단계 정체등급 핀포인트 마커 (극심=검정+적점멸, 심함=적점멸, 정체=주황, 경미=노랑, ★자주가는길 강조)
+            // 5) 대구 전역 실시간 정체·정체예상·돌발 대형 원형 램프 마커 + 2D 라벨 겹침 방지
             val newDrawnPins = mutableListOf<DrawnPinScreenPos>()
+            val placedLabelRects = mutableListOf<android.graphics.RectF>()
             pinpoints.forEach { inc ->
                 val lat = inc.lat ?: return@forEach
                 val lng = inc.lng ?: return@forEach
@@ -1189,26 +1210,39 @@ fun LeafletTrafficMapView(
                 val inRad = !nearbyEnabled || dKm <= nearbyRadiusKm
                 val st = resolvePinVisualStyle(inc)
                 val isFrequent = inc.frequentRouteTag.isNotBlank()
+                val isCongestionLamp = st.isFlashing ||
+                    st.badge.contains("정체") ||
+                    st.badge.contains("사고") ||
+                    st.badge.contains("통제")
 
                 if (p.x in -140f..(w + 140f) && p.y in -140f..(h + 140f)) {
-                    // 극심한 정체 / 심한 정체 / 사고·통제: 강렬한 붉은색 고속 이중 점멸 비콘
-                    if (st.isFlashing) {
+                    val lampR = when {
+                        st.isNoCctvWhite -> 22f
+                        st.isFlashing -> 28f
+                        isCongestionLamp -> 24f
+                        else -> 20f
+                    }
+                    val lampCenter = Offset(p.x, p.y)
+
+                    // 1) 대형 원형 램프 외곽 확산 펄스 링 & 발광 글로우
+                    if (st.isFlashing || isCongestionLamp) {
+                        val glowColor = if (st.isNoCctvWhite) Color(0xFF94A3B8) else Color(0xFFFF1744)
                         drawCircle(
-                            color = st.ringColor.copy(alpha = fastFlash * 0.42f),
-                            radius = 24f + fastFlash * 26f,
-                            center = Offset(p.x, p.y - 23f),
+                            color = glowColor.copy(alpha = 0.28f + fastFlash * 0.24f),
+                            radius = lampR + 10f + fastFlash * 10f,
+                            center = lampCenter,
                         )
                         drawCircle(
-                            color = st.ringColor.copy(alpha = (1f - pulse) * 0.92f),
-                            radius = 18f + pulse * 44f,
-                            center = Offset(p.x, p.y - 23f),
+                            color = glowColor.copy(alpha = (1f - pulse) * 0.88f),
+                            radius = lampR + 8f + pulse * 44f,
+                            center = lampCenter,
                             style = Stroke(width = 5.5f),
                         )
                     } else {
                         drawCircle(
                             color = st.ringColor.copy(alpha = (1f - pulse) * (if (inRad) 0.55f else 0.30f)),
-                            radius = 15f + pulse * 26f,
-                            center = Offset(p.x, p.y - 20f),
+                            radius = lampR + 6f + pulse * 24f,
+                            center = lampCenter,
                             style = Stroke(width = 3.5f),
                         )
                     }
@@ -1216,90 +1250,98 @@ fun LeafletTrafficMapView(
                     // 자주 가는 경로/위치에 발생한 이벤트는 황금 링 추가 강조
                     if (isFrequent) {
                         drawCircle(
-                            color = Color(0xFFFFD54F).copy(alpha = 0.92f),
-                            radius = 29f,
-                            center = Offset(p.x, p.y - 24f),
-                            style = Stroke(width = 3.5f),
+                            color = Color(0xFFFFD54F).copy(alpha = 0.95f),
+                            radius = lampR + 7f,
+                            center = lampCenter,
+                            style = Stroke(width = 3.8f),
                         )
                     }
 
-                    val pinScale = if (st.isFlashing) 1.12f else 1.0f
-                    // 흰색(CCTV 미연결) 핀은 밝은 지도 배경에서도 뚜렷이 보이도록 드롭 섀도우 적용
-                    if (st.isNoCctvWhite) {
-                        val shadowPath = Path().apply {
-                            moveTo(p.x + 2.5f, p.y + 3.5f)
-                            cubicTo(
-                                p.x - 22f * pinScale + 2.5f, p.y - 20f * pinScale + 3.5f,
-                                p.x - 24f * pinScale + 2.5f, p.y - 46f * pinScale + 3.5f,
-                                p.x + 2.5f, p.y - 46f * pinScale + 3.5f,
-                            )
-                            cubicTo(
-                                p.x + 24f * pinScale + 2.5f, p.y - 46f * pinScale + 3.5f,
-                                p.x + 22f * pinScale + 2.5f, p.y - 20f * pinScale + 3.5f,
-                                p.x + 2.5f, p.y + 3.5f,
-                            )
-                            close()
-                        }
-                        drawPath(path = shadowPath, color = Color(0x550F172A))
-                    }
-                    val pinPath = Path().apply {
-                        moveTo(p.x, p.y)
-                        cubicTo(p.x - 22f * pinScale, p.y - 20f * pinScale, p.x - 24f * pinScale, p.y - 46f * pinScale, p.x, p.y - 46f * pinScale)
-                        cubicTo(p.x + 24f * pinScale, p.y - 46f * pinScale, p.x + 22f * pinScale, p.y - 20f * pinScale, p.x, p.y)
-                        close()
-                    }
-                    drawPath(path = pinPath, color = st.fillColor)
-                    drawPath(
-                        path = pinPath,
-                        color = when {
-                            st.isNoCctvWhite -> Color(0xFF1E293B)
-                            st.isExtremeBlack -> Color(0xFFFF1744).copy(alpha = fastFlash)
-                            else -> Color.White
-                        },
-                        style = Stroke(width = if (st.isExtremeBlack) 4.5f else 3.5f),
+                    // 2) 입체 그림자 + 대형 원형 램프 본체
+                    drawCircle(
+                        color = Color(0x66000000),
+                        radius = lampR + 2f,
+                        center = Offset(lampCenter.x + 2.5f, lampCenter.y + 3.5f),
                     )
+                    val mainLampColor = when {
+                        st.isNoCctvWhite -> Color(0xFFFFFFFF)
+                        st.isExtremeBlack -> Color(0xFFFF1744) // 극심정체: 대형 적색 램프 외곽 + 검정 코어
+                        isCongestionLamp -> Color(0xFFFF1744)  // 정체 지점: 강렬한 붉은색 대형 원형 램프
+                        else -> st.fillColor
+                    }
+                    drawCircle(color = mainLampColor, radius = lampR, center = lampCenter)
                     drawCircle(
                         color = when {
-                            st.isNoCctvWhite -> Color(0xFF475569)
-                            st.isExtremeBlack -> Color(0xFFFF1744)
+                            st.isNoCctvWhite -> Color(0xFF1E293B)
+                            st.isExtremeBlack -> Color(0xFFFFD54F).copy(alpha = fastFlash)
                             else -> Color.White
                         },
-                        radius = 8f,
-                        center = Offset(p.x, p.y - 28f * pinScale),
+                        radius = lampR,
+                        center = lampCenter,
+                        style = Stroke(width = 3.8f),
                     )
+                    if (st.isExtremeBlack) {
+                        // 극심 정체: 대형 적색 램프 중앙에 검정 코어
+                        drawCircle(color = Color(0xFF09090B), radius = lampR * 0.46f, center = lampCenter)
+                    } else {
+                        // 램프 렌즈 광택 하이라이트
+                        drawCircle(
+                            color = if (st.isNoCctvWhite) Color(0xFF475569) else Color.White.copy(alpha = 0.65f),
+                            radius = lampR * 0.25f,
+                            center = Offset(lampCenter.x - lampR * 0.28f, lampCenter.y - lampR * 0.28f),
+                        )
+                    }
 
+                    // 3) 2D 충돌 회피 라벨 (인접 핀 글자가 서로 겹치지 않도록 자동 배치/생략)
                     val shortTitle = inc.locationText.ifBlank { inc.title }.let { raw ->
-        if (raw.length > 9) raw.take(8).trimEnd() + "…" else raw
-    }
-                    val sev = if (inc.severity.isNotBlank()) " ${inc.severity}" else ""
+                        if (raw.length > 9) raw.take(8).trimEnd() + "…" else raw
+                    }
+                    val sev = if (inc.severity.isNotBlank() && inc.severity != "실시간") " ${inc.severity}" else ""
                     val starPrefix = if (isFrequent) "★" else ""
                     val cctvSuffix = if (inc.nearbyCctvs.isNotEmpty()) " 📹" else ""
                     val label = "$starPrefix[${st.badge}] $shortTitle$sev$cctvSuffix"
                     val tw = labelPaint.measureText(label)
-                    // 우측 가장자리 핀의 라벨이 화면 밖으로 잘려 안 보이지 않도록 좌측 클램프
-                    val lx = (p.x + 24f).coerceIn(0f, (w - tw - 24f).coerceAtLeast(0f))
-                    val ly = p.y - 48f
-                    drawRoundRect(
-                        color = if (st.isExtremeBlack) Color(0xF509090B) else Color(0xE60B0E14),
-                        topLeft = Offset(lx, ly),
-                        size = Size(tw + 24f, 42f),
-                        cornerRadius = CornerRadius(6f, 6f),
+                    val boxW = tw + 24f
+                    val boxH = 40f
+                    val baseLx = (lampCenter.x + lampR + 8f).coerceIn(4f, (w - boxW - 4f).coerceAtLeast(4f))
+                    val candidateYs = listOf(
+                        lampCenter.y - boxH / 2f,
+                        lampCenter.y - lampR - boxH - 6f,
+                        lampCenter.y + lampR + 6f,
                     )
-                    drawRoundRect(
-                        color = if (st.isFlashing) st.ringColor.copy(alpha = fastFlash) else st.ringColor,
-                        topLeft = Offset(lx, ly),
-                        size = Size(tw + 24f, 42f),
-                        cornerRadius = CornerRadius(6f, 6f),
-                        style = Stroke(width = if (st.isFlashing) 3.0f else 2.2f),
-                    )
-                    drawContext.canvas.nativeCanvas.drawText(label, lx + 12f, ly + 31f, labelPaint)
+                    var chosenRect: android.graphics.RectF? = null
+                    for (candY in candidateYs) {
+                        val clampedY = candY.coerceIn(88f, (h - boxH - 88f).coerceAtLeast(88f))
+                        val rect = android.graphics.RectF(baseLx - 4f, clampedY - 4f, baseLx + boxW + 4f, clampedY + boxH + 4f)
+                        if (placedLabelRects.none { android.graphics.RectF.intersects(it, rect) }) {
+                            chosenRect = android.graphics.RectF(baseLx, clampedY, baseLx + boxW, clampedY + boxH)
+                            placedLabelRects.add(rect)
+                            break
+                        }
+                    }
+                    if (chosenRect != null) {
+                        drawRoundRect(
+                            color = if (st.isExtremeBlack) Color(0xF509090B) else Color(0xE60B0E14),
+                            topLeft = Offset(chosenRect.left, chosenRect.top),
+                            size = Size(boxW, boxH),
+                            cornerRadius = CornerRadius(6f, 6f),
+                        )
+                        drawRoundRect(
+                            color = if (st.isFlashing) st.ringColor.copy(alpha = fastFlash) else st.ringColor,
+                            topLeft = Offset(chosenRect.left, chosenRect.top),
+                            size = Size(boxW, boxH),
+                            cornerRadius = CornerRadius(6f, 6f),
+                            style = Stroke(width = if (st.isFlashing) 2.8f else 2.0f),
+                        )
+                        drawContext.canvas.nativeCanvas.drawText(label, chosenRect.left + 12f, chosenRect.top + 29f, labelPaint)
+                    }
                 }
 
                 newDrawnPins.add(
                     DrawnPinScreenPos(
                         incident = inc,
                         x = p.x,
-                        y = p.y - 23f,
+                        y = p.y,
                         badge = st.badge,
                         color = st.fillColor,
                         borderColor = st.ringColor,
@@ -1352,7 +1394,7 @@ fun LeafletTrafficMapView(
         val cardShape = RoundedCornerShape(14.dp)
 
         // 좌측 상단: 자주 가는 경로/위치 현재 출발시각 이벤트 발생 시 원클릭 팝업 배지
-        if (frequentActivePins.isNotEmpty() && selectedPin == null) {
+        if (showTopFrequentPill && frequentActivePins.isNotEmpty() && selectedPin == null) {
             val topFreq = frequentActivePins.first()
             val topSt = resolvePinVisualStyle(topFreq)
             Text(
@@ -1431,6 +1473,7 @@ fun LeafletTrafficMapView(
         }
 
         // 좌측 하단: 지도 스크롤 연동 '이 화면 중심 도로정체 · 실시간 CCTV' 라이브 카드
+        if (showBottomCenterCard) {
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -1482,6 +1525,7 @@ fun LeafletTrafficMapView(
                     fontSize = 12.sp,
                 )
             }
+        }
         }
 
         // 핀포인트 탭 또는 자주 가는 경로 이벤트 선택 시 나타나는 세련된 글래스 상세 팝업 카드

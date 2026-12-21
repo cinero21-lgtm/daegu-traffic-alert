@@ -175,8 +175,8 @@ class TrafficMonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        // V2 단일 관제 규칙: 동일 도로·동일 규칙 10분 쿨다운
-        briefingManager = VoiceBriefingManager(applicationContext, cooldownMinutes = 10)
+        // V2 단일 관제 규칙: 동일 도로·동일 규칙 4분 쿨다운 (신규 도로·등급 악화 시 즉시 아나운서 나레이션)
+        briefingManager = VoiceBriefingManager(applicationContext, cooldownMinutes = 4)
         routeRepo = RouteLearningRepository(TrafficDatabase.get(applicationContext).routeDao())
 
         serviceScope.launch {
@@ -408,7 +408,8 @@ class TrafficMonitorService : Service() {
                         lastBboxLng = lastLng
                     }
                     val pins = StandaloneTrafficEngine.fetchDaeguAllLivePinpoints(itsApiKey = itsKey)
-                    if (pins.isNotEmpty()) latestLivePins = pins
+                    // 실시간 정체·돌발이 해소되면 지난 데이터를 즉시 비운다 (이전 핀 잔존 방지)
+                    latestLivePins = pins
                 }
                 delay(25_000L)
             }
@@ -488,11 +489,14 @@ class TrafficMonitorService : Service() {
 
         val effectiveBearing = prediction.smoothedBearingDeg ?: bearingDeg
 
-        // V2 Zero-Trust 교차검증: 모든 돌발·레이더 이벤트를 주변 WFS 실측 속도와 대조해 VERIFIED_ALERT(75%+)만 통과시킨다.
+        // V2 Zero-Trust 교차검증: 모든 실시간 돌발·레이더 이벤트를 주변 WFS 실측 속도와 대조해 VERIFIED_ALERT(75%+)만 통과시킨다.
         val suppressionNotes = mutableListOf<Triple<String, String, String>>()
         val liveIncidents = latestLivePins.mapNotNull { pin ->
             val la = pin.lat ?: return@mapNotNull null
             val ln = pin.lng ?: return@mapNotNull null
+            if (!pin.isVerifiedRealtime || !TrafficDataVerifier.isRealtimeTrafficRecord(pin.observedAtEpochMs, nowMs)) {
+                return@mapNotNull null
+            }
             val verified = TrafficDataVerifier.verifyIncident(
                 candidate = RawIncidentCandidate(
                     title = pin.title,
@@ -502,6 +506,7 @@ class TrafficMonitorService : Service() {
                     lat = la,
                     lng = ln,
                     isFullControlRaw = pin.isFullControl,
+                    updatedEpochMs = pin.observedAtEpochMs,
                 ),
                 nearbyDirectedLinks = latestDirectedLinks,
                 nowMs = nowMs,
