@@ -48,6 +48,7 @@ class VoiceBriefingManager(
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val cooldownMap = ConcurrentHashMap<String, Long>()
+    private val spotCountMap = ConcurrentHashMap<String, Pair<Int, Long>>()
     private val pendingQueue = ArrayDeque<Triple<String, Int, VoiceSignalTone>>()
     private val initLock = Any()
 
@@ -280,9 +281,32 @@ class VoiceBriefingManager(
     )
 
     /**
+     * 동일 지점(dedupKey)에 대해 1시간 내 최대 2회까지만 알림 허용 (3회 이상 절대 알림 금지).
+     */
+    private fun canSpeakForSpot(dedupKey: String, nowMs: Long): Boolean {
+        if (dedupKey.isBlank()) return true
+        val rec = spotCountMap[dedupKey] ?: return true
+        if ((nowMs - rec.second) >= 60L * 60_000L) {
+            spotCountMap.remove(dedupKey)
+            return true
+        }
+        return rec.first < 2
+    }
+
+    private fun recordSpotSpoken(dedupKey: String, nowMs: Long) {
+        if (dedupKey.isBlank()) return
+        val rec = spotCountMap[dedupKey]
+        if (rec == null || (nowMs - rec.second) >= 60L * 60_000L) {
+            spotCountMap[dedupKey] = 1 to nowMs
+        } else {
+            spotCountMap[dedupKey] = (rec.first + 1) to rec.second
+        }
+    }
+
+    /**
      * 교통사고·도로공사 등으로 긴급 정체가 예상될 때:
-     * 1) 긴급 알림음 재생 -> 2) 영어 여성 아나운서 음성으로 "Traffic situation detected." 발화
-     * -> 3) 이어서 한국어 상세 위치·우회 관제 안내를 발화한다.
+     * 피아노/차임 알림음 없이 곧바로 영어 여성 아나운서("Traffic situation detected.") -> 한국어 상세 위치 안내 발화.
+     * 동일 지점 최대 2회 제한(3회 이상 차단).
      */
     fun speakUrgentEnglishFemaleAlert(
         dedupKey: String,
@@ -295,12 +319,16 @@ class VoiceBriefingManager(
         if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION) {
             return false
         }
+        if (!canSpeakForSpot(dedupKey, nowMs)) {
+            return false
+        }
         val lastForKey = cooldownMap[dedupKey]
         val cooldownMs = cooldownMinutes.coerceAtLeast(1) * 60_000L
         if (lastForKey != null && (nowMs - lastForKey) < cooldownMs) {
             return false
         }
         cooldownMap[dedupKey] = nowMs
+        recordSpotSpoken(dedupKey, nowMs)
         lastAutoSpokenAtMs = nowMs
         lastBriefingText = "Traffic situation detected. $koreanDetail"
         _activeTone.value = VoiceSignalTone.RED_DANGER
@@ -308,45 +336,35 @@ class VoiceBriefingManager(
         if (!requestAudioFocus()) return false
         _isSpeaking.value = true
 
-        // 1) 긴급 알림음 2연음 재생
-        playToneSequence(
-            listOf(
-                ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD to 150,
-                ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD to 150,
-            )
-        )
-
-        // 2) 380ms 후 영어 여성 아나운서로 "Traffic situation detected." 발화
-        mainHandler.postDelayed({
-            val enEngine = enTts
-            if (enEngine != null && isEnReady) {
-                runCatching {
-                    enEngine.speak("Traffic situation detected.", TextToSpeech.QUEUE_FLUSH, null, "vbm_en_${System.currentTimeMillis()}")
-                }
+        // 피아노/차임음 없이 즉시 영어 여성 아나운서로 "Traffic situation detected." 발화
+        val enEngine = enTts
+        if (enEngine != null && isEnReady) {
+            runCatching {
+                enEngine.speak("Traffic situation detected.", TextToSpeech.QUEUE_FLUSH, null, "vbm_en_${System.currentTimeMillis()}")
             }
-            // 3) 이어서 한국어 상세 안내 발화
-            if (koreanDetail.isNotBlank()) {
-                mainHandler.postDelayed({
-                    val koEngine = tts
-                    if (koEngine != null && isReady) {
-                        runCatching {
-                            koEngine.speak(koreanDetail, TextToSpeech.QUEUE_FLUSH, null, "vbm_ko_${System.currentTimeMillis()}")
-                        }.onFailure {
-                            _isSpeaking.value = false
-                            abandonAudioFocus()
-                        }
-                    } else {
+        }
+        // 이어서 한국어 상세 안내 발화
+        if (koreanDetail.isNotBlank()) {
+            mainHandler.postDelayed({
+                val koEngine = tts
+                if (koEngine != null && isReady) {
+                    runCatching {
+                        koEngine.speak(koreanDetail, TextToSpeech.QUEUE_FLUSH, null, "vbm_ko_${System.currentTimeMillis()}")
+                    }.onFailure {
                         _isSpeaking.value = false
                         abandonAudioFocus()
                     }
-                }, 1750L)
-            } else {
-                mainHandler.postDelayed({
+                } else {
                     _isSpeaking.value = false
                     abandonAudioFocus()
-                }, 1800L)
-            }
-        }, 380L)
+                }
+            }, 1750L)
+        } else {
+            mainHandler.postDelayed({
+                _isSpeaking.value = false
+                abandonAudioFocus()
+            }, 1800L)
+        }
         return true
     }
 
@@ -373,16 +391,20 @@ class VoiceBriefingManager(
             if (isParkedStationary && trigger != BriefingTrigger.INCIDENT) {
                 return false
             }
+            if (!canSpeakForSpot(dedupKey, nowMs)) {
+                return false
+            }
             val lastForKey = cooldownMap[dedupKey]
             val cooldownMs = cooldownMinutes.coerceAtLeast(1) * 60_000L
             if (lastForKey != null && (nowMs - lastForKey) < cooldownMs) {
                 return false
             }
-            // 동일 문구 반복 송출 절대 차단 (10분 이내 같은 문장 재발화 금지)
+            // 동일 문구 반복 송출 절대 차단
             if (message == lastBriefingText && (nowMs - lastAutoSpokenAtMs) < cooldownMs) {
                 return false
             }
             cooldownMap[dedupKey] = nowMs
+            recordSpotSpoken(dedupKey, nowMs)
             lastAutoSpokenAtMs = nowMs
         }
 
@@ -398,53 +420,16 @@ class VoiceBriefingManager(
     }
 
     /**
-     * 귀로 듣는 신호등 (0.3~0.4초 이어콘 차임) 재생 후 TTS 발화.
+     * 피아노/차임/비프 알림음 없이 즉시 깨끗한 음성 TTS만 발화한다.
      */
     private fun playEarconAndSpeak(engine: TextToSpeech, text: String, queueMode: Int, tone: VoiceSignalTone) {
         if (!requestAudioFocus()) return
         _isSpeaking.value = true
-        val delayMs = when (tone) {
-            VoiceSignalTone.GREEN_CLEAR -> {
-                playToneSequence(listOf(ToneGenerator.TONE_PROP_BEEP to 140))
-                220L
-            }
-            VoiceSignalTone.AMBER_CAUTION -> {
-                playToneSequence(listOf(ToneGenerator.TONE_PROP_BEEP2 to 220))
-                300L
-            }
-            VoiceSignalTone.RED_DANGER -> {
-                playToneSequence(
-                    listOf(
-                        ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD to 140,
-                        ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD to 140,
-                    )
-                )
-                380L
-            }
-        }
-        mainHandler.postDelayed({
-            runCatching {
-                engine.speak(text, queueMode, null, "vbm_${System.currentTimeMillis()}")
-            }.onFailure {
-                _isSpeaking.value = false
-                abandonAudioFocus()
-            }
-        }, delayMs)
-    }
-
-    private fun playToneSequence(beeps: List<Pair<Int, Int>>) {
         runCatching {
-            val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 80)
-            var offsetMs = 0L
-            for ((toneType, durMs) in beeps) {
-                mainHandler.postDelayed({
-                    runCatching { tg.startTone(toneType, durMs) }
-                }, offsetMs)
-                offsetMs += durMs + 60L
-            }
-            mainHandler.postDelayed({
-                runCatching { tg.release() }
-            }, offsetMs + 150L)
+            engine.speak(text, queueMode, null, "vbm_${System.currentTimeMillis()}")
+        }.onFailure {
+            _isSpeaking.value = false
+            abandonAudioFocus()
         }
     }
 

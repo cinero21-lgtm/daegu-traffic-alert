@@ -38,34 +38,32 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 object TrafficNotificationChannels {
+    fun channelIdFor(grade: TrafficGrade): String = "${grade.channelId}_silent_v2"
+
     fun ensureCreated(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-        val notifSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-        val audioAttrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-            .build()
+        // 기존 피아노/기본 알림음이 등록된 구 채널 제거
+        TrafficGrade.entries.forEach { old ->
+            runCatching { manager.deleteNotificationChannel(old.channelId) }
+        }
 
         val channels = listOf(
-            NotificationChannel(TrafficGrade.NORMAL.channelId, "정상/해소 브리핑", NotificationManager.IMPORTANCE_LOW).apply {
+            NotificationChannel(channelIdFor(TrafficGrade.NORMAL), "정상/해소 브리핑 (무음)", NotificationManager.IMPORTANCE_LOW).apply {
                 enableVibration(false)
+                setSound(null, null)
             },
-            NotificationChannel(TrafficGrade.CAUTION.channelId, "주의 (+5~9분 지연)", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                enableVibration(true)
-                vibrationPattern = longArrayOf(0, 150)
-                setSound(notifSound, audioAttrs)
+            NotificationChannel(channelIdFor(TrafficGrade.CAUTION), "주의 (+5~9분 지연 · 무음)", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                enableVibration(false)
+                setSound(null, null)
             },
-            NotificationChannel(TrafficGrade.WARNING.channelId, "경고 (+10~19분 지연)", NotificationManager.IMPORTANCE_HIGH).apply {
-                enableVibration(true)
-                vibrationPattern = longArrayOf(0, 200, 100, 200)
-                setSound(notifSound, audioAttrs)
+            NotificationChannel(channelIdFor(TrafficGrade.WARNING), "경고 (+10~19분 지연 · 무음)", NotificationManager.IMPORTANCE_HIGH).apply {
+                enableVibration(false)
+                setSound(null, null)
             },
-            NotificationChannel(TrafficGrade.DANGER.channelId, "위험 (+20분 이상/통제)", NotificationManager.IMPORTANCE_HIGH).apply {
-                enableVibration(true)
-                vibrationPattern = longArrayOf(0, 400, 150, 400, 150, 400)
-                setSound(alarmSound, audioAttrs)
-                setBypassDnd(true)
+            NotificationChannel(channelIdFor(TrafficGrade.DANGER), "위험 (+20분 이상/통제 · 무음)", NotificationManager.IMPORTANCE_HIGH).apply {
+                enableVibration(false)
+                setSound(null, null)
             },
         )
         manager.createNotificationChannels(channels)
@@ -189,7 +187,8 @@ object TrafficNotifier {
             TrafficGrade.DANGER -> "[위험] +${deltaMin}분 지연/통제 · $whenTag"
         }
 
-        val notification = NotificationCompat.Builder(context, grade.channelId)
+        val notification = NotificationCompat.Builder(context, TrafficNotificationChannels.channelIdFor(grade))
+            .setSilent(true)
             // [중간 수정] 알림 작은 아이콘은 알파 마스크로 렌더되므로 벡터 실루엣을 사용한다
             .setSmallIcon(R.drawable.ic_stat_traffic)
             .setContentTitle(title)

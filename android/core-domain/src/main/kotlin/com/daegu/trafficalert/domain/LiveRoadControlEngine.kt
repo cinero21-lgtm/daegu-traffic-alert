@@ -65,6 +65,7 @@ data class LiveControlSnapshot(
     val decisionReason: String,
     val dedupKey: String,
     val suppressedRuleKo: String = "",
+    val targetDistanceKm: Double? = null,
 )
 
 /**
@@ -74,8 +75,8 @@ data class LiveControlSnapshot(
  * 3) 5개의 고정·투명한 규칙(돌발 확정 / 정체 진입 / 정체 예상 / 침묵 / 수동)으로만 음성을 생성한다.
  */
 object LiveRoadControlEngine {
-    const val CURRENT_LINK_MAX_DIST_M = 75.0
-    const val CURRENT_LINK_MAX_ANGLE_DEG = 40.0
+    const val CURRENT_LINK_MAX_DIST_M = 45.0
+    const val CURRENT_LINK_MAX_ANGLE_DEG = 30.0
     const val FORWARD_MAX_DIST_KM = 3.5
     const val MIN_CONGESTED_LINKS = 2
     const val EXPECTED_DROP_THRESHOLD_PCT = 22
@@ -238,13 +239,25 @@ object LiveRoadControlEngine {
             0
         }
 
-        // 전방 0.3~3.5km 진행 방향 공식 돌발 매칭
-        val aheadIncident = if (gpsBearingDeg != null) {
+        // 전방 0.25~3.5km 진행 방향 공식 돌발 매칭:
+        // 내 실제 주행 도로와 동일 도로명이거나, 연결된 전방 도로 그래프(t_node->f_node)에서 60m 이내 + 정면 ±25° 이내인 경우만 인정
+        val forwardRoadNames = (listOfNotNull(currentLink?.roadName) + forward.map { it.link.roadName })
+            .filter { it.isNotBlank() }
+            .toSet()
+        val aheadIncident = if (gpsBearingDeg != null && currentLink != null) {
             incidents.filter { it.isOfficialOrRadar }.mapNotNull { inc ->
                 val dKm = FrequentRouteTracker.haversineKm(lat, lng, inc.lat, inc.lng)
                 if (dKm < 0.25 || dKm > FORWARD_MAX_DIST_KM) return@mapNotNull null
                 val b = ForwardExpresswayDetector.bearingDeg(lat, lng, inc.lat, inc.lng)
-                if (ForwardExpresswayDetector.angularDiffDeg(gpsBearingDeg, b) > 35.0) return@mapNotNull null
+                // 정면 ±25° 초과(측면·교차로·이미 지나친 후방)는 즉시 제외
+                if (ForwardExpresswayDetector.angularDiffDeg(gpsBearingDeg, b) > 25.0) return@mapNotNull null
+                val onSameRoad = inc.roadName.isNotBlank() && forwardRoadNames.any { rn ->
+                    inc.roadName.contains(rn) || rn.contains(inc.roadName)
+                }
+                val nearForwardGraph = forward.any { sample ->
+                    FrequentRouteTracker.haversineKm(inc.lat, inc.lng, sample.link.midLat, sample.link.midLng) <= 0.06
+                }
+                if (!onSameRoad && !nearForwardGraph) return@mapNotNull null
                 inc to dKm
             }.minByOrNull { it.second }
         } else {
@@ -299,6 +312,28 @@ object LiveRoadControlEngine {
             )
         }
 
+        // 자동 관제 시 현재 주행 도로 링크에 정밀 매칭되지 않았으면(비경로/실내/주차) 경고 억제
+        if (!isManualRequest && currentLink == null) {
+            return LiveControlSnapshot(
+                currentRoadName = roadName,
+                currentLinkId = null,
+                currentLinkSpeedKmh = null,
+                currentHeadingDeg = gpsBearingDeg?.roundToInt(),
+                matchedByLiveRoad = false,
+                forwardLinkCount = 0,
+                forwardAvgSpeedKmh = null,
+                forwardMinSpeedKmh = null,
+                forwardWorstLevel = CongestionLevel.FREE,
+                speedDropPct = 0,
+                activeRule = ControlRuleId.NONE,
+                tone = VoiceSignalTone.GREEN_CLEAR,
+                headline = "실제 주행 경로 확인 중",
+                spokenNarration = null,
+                decisionReason = "현재 도로 링크 미매칭 — 비경로 알림 억제",
+                dedupKey = "",
+            )
+        }
+
         // Rule 1: 전방 돌발 확정 (최우선)
         if (aheadIncident != null) {
             val (inc, dKm) = aheadIncident
@@ -328,6 +363,7 @@ object LiveRoadControlEngine {
                 spokenNarration = spoken,
                 decisionReason = "Rule 1: 전방 ${"%.1f".format(dKm)}km 공식 돌발",
                 dedupKey = "r1_inc_$incRoad",
+                targetDistanceKm = dKm,
             )
         }
 
@@ -372,6 +408,7 @@ object LiveRoadControlEngine {
                 spokenNarration = spoken,
                 decisionReason = "Rule 2: 전방 ${nearCongested.size}개 링크 동시 ${worstLevel.labelKo}",
                 dedupKey = "r2_jam_$roadName",
+                targetDistanceKm = firstJamDist,
             )
         }
 
@@ -407,6 +444,7 @@ object LiveRoadControlEngine {
                 spokenNarration = spoken,
                 decisionReason = "Rule 3: 신뢰 ${reliableForward.size}링크 속도 -${dropPct}% 급락(타당성 검증)",
                 dedupKey = "r3_exp_$roadName",
+                targetDistanceKm = firstDist,
             )
         }
 

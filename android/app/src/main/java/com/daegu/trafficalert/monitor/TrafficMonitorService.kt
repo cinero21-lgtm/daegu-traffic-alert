@@ -28,6 +28,7 @@ import com.daegu.trafficalert.data.RouteLearningRepository
 import com.daegu.trafficalert.data.StandaloneTrafficEngine
 import com.daegu.trafficalert.data.TrafficDatabase
 import com.daegu.trafficalert.data.TrafficPreferencesStore
+import com.daegu.trafficalert.domain.ActiveDrivingGate
 import com.daegu.trafficalert.domain.AlertGateBlockReason
 import com.daegu.trafficalert.domain.ApproachDetector
 import com.daegu.trafficalert.domain.ApproachState
@@ -170,6 +171,7 @@ class TrafficMonitorService : Service() {
     private var forcedMockLevel: CongestionLevel? = null
     @Volatile
     private var lastDecisionDraft: ControlDecisionDraft? = null
+    private val activeDrivingGate = ActiveDrivingGate()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -344,9 +346,10 @@ class TrafficMonitorService : Service() {
 
         val startedFused = runCatching {
             val client = LocationServices.getFusedLocationProviderClient(this)
-            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5_000L)
-                .setMinUpdateIntervalMillis(3_000L)
-                .setMinUpdateDistanceMeters(8f)
+            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2_000L)
+                .setMinUpdateIntervalMillis(1_500L)
+                .setMinUpdateDistanceMeters(3f)
+                .setGranularity(com.google.android.gms.location.Granularity.GRANULARITY_FINE)
                 .build()
             val cb = object : LocationCallback() {
                 override fun onLocationResult(result: LocationResult) {
@@ -357,6 +360,7 @@ class TrafficMonitorService : Service() {
                             lng = loc.longitude,
                             bearingDeg = if (loc.hasBearing()) loc.bearing.toDouble() else null,
                             speedKmh = if (loc.hasSpeed()) loc.speed * 3.6 else 0.0,
+                            accuracyMeters = if (loc.hasAccuracy()) loc.accuracy else null,
                         )
                     }
                 }
@@ -377,6 +381,7 @@ class TrafficMonitorService : Service() {
                             lng = loc.longitude,
                             bearingDeg = if (loc.hasBearing()) loc.bearing.toDouble() else null,
                             speedKmh = if (loc.hasSpeed()) loc.speed * 3.6 else 0.0,
+                            accuracyMeters = if (loc.hasAccuracy()) loc.accuracy else null,
                         )
                     }
                 }
@@ -431,8 +436,14 @@ class TrafficMonitorService : Service() {
         lng: Double,
         bearingDeg: Double?,
         speedKmh: Double,
+        accuracyMeters: Float? = null,
     ) {
         val nowMs = System.currentTimeMillis()
+        // GPS 정밀도 검증 (오차 30m 초과 저정밀 측위는 경로 오판 방지를 위해 폐기) 및 5분 이상 실제 이동 추적
+        if (!_uiState.value.mockSimulationActive) {
+            val accurate = activeDrivingGate.onLocationFix(lat, lng, speedKmh, accuracyMeters, nowMs)
+            if (!accurate) return
+        }
         lastLat = lat
         lastLng = lng
         lastSpeedKmh = speedKmh
@@ -575,7 +586,22 @@ class TrafficMonitorService : Service() {
             stopSelf()
             return
         }
-        if (alertGate == AlertGateBlockReason.ALLOWED && liveSnap.activeRule != ControlRuleId.NONE && !liveNarration.isNullOrBlank()) {
+        val isConfirmedMoving5Min = _uiState.value.mockSimulationActive ||
+            activeDrivingGate.isConfirmedActiveDriving(nowMs)
+        val spotDistKm = liveSnap.targetDistanceKm
+        val isApproaching = spotDistKm == null ||
+            _uiState.value.mockSimulationActive ||
+            activeDrivingGate.isApproachingSpot(liveSnap.dedupKey, spotDistKm)
+        val withinMax2PerSpot = _uiState.value.mockSimulationActive ||
+            activeDrivingGate.canAnnounceSpot(liveSnap.dedupKey, nowMs)
+
+        if (alertGate == AlertGateBlockReason.ALLOWED &&
+            isConfirmedMoving5Min &&
+            isApproaching &&
+            withinMax2PerSpot &&
+            liveSnap.activeRule != ControlRuleId.NONE &&
+            !liveNarration.isNullOrBlank()
+        ) {
             lastPreemptiveHeadline = liveSnap.headline
             lastPreemptiveDetail = "${liveSnap.decisionReason} · 전방 ${liveSnap.forwardLinkCount}링크"
             val trigger = when (liveSnap.activeRule) {
@@ -587,7 +613,7 @@ class TrafficMonitorService : Service() {
             val spoken = if (liveSnap.activeRule == ControlRuleId.RULE_1_CONFIRMED_INCIDENT ||
                 liveSnap.activeRule == ControlRuleId.RULE_3_EXPECTED_CONGESTION
             ) {
-                // 사고·도로공사·정체예상 긴급 상황: 알림음 + 영어 여성 아나운서("Traffic situation detected.") + 한국어 안내
+                // 사고·도로공사·정체예상 긴급 상황: 피아노음 없이 영어 여성 아나운서("Traffic situation detected.") + 한국어 안내
                 briefingManager.speakUrgentEnglishFemaleAlert(
                     dedupKey = liveSnap.dedupKey,
                     koreanDetail = liveNarration,
@@ -607,6 +633,7 @@ class TrafficMonitorService : Service() {
                 )
             }
             if (spoken) {
+                activeDrivingGate.recordSpotAnnounced(liveSnap.dedupKey, nowMs)
                 val grade = if (liveSnap.activeRule == ControlRuleId.RULE_1_CONFIRMED_INCIDENT) TrafficGrade.DANGER else TrafficGrade.WARNING
                 TrafficNotifier.show(applicationContext, grade, 0, liveSnap.activeRule.tagKo, "${liveSnap.headline} · $liveNarration")
             }
