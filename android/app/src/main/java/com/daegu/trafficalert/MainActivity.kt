@@ -163,9 +163,8 @@ class MainActivity : ComponentActivity() {
                                 frequentPlaces = frequentPlaces,
                                 frequentCorridors = frequentCorridors,
                             )
-                            if (allLive.isNotEmpty()) {
-                                nearbyPinpoints = allLive
-                            }
+                            // 실시간 정체·공사가 해소되면 이전 핀을 남기지 않고 즉시 비운다.
+                            nearbyPinpoints = allLive
                             StandaloneTrafficEngine.evaluateRegisteredPlaceForecasts(
                                 context = this@MainActivity,
                                 places = frequentPlaces,

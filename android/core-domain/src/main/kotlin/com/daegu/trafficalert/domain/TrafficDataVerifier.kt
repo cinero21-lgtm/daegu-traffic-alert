@@ -42,7 +42,24 @@ object TrafficDataVerifier {
     const val MIN_VALID_LINK_LENGTH_M = 80.0
     const val MIN_CONTINUOUS_CONGESTED_LENGTH_M = 250.0
     const val MAX_RADAR_AGE_MS = 10L * 60_000L
+    const val MAX_REALTIME_TRAFFIC_AGE_MS = 15L * 60_000L
+    const val MAX_FUTURE_START_TOLERANCE_MS = 5L * 60_000L
     const val CORROBORATION_RADIUS_KM = 0.35
+
+    /**
+     * 도로 정체·소통 속도 레코드가 실시간 유효 창(기본 15분 이내, 미래 시각 제외)인지 검증한다.
+     * 타임스탬프가 없거나 15분을 초과한 과거/캐시 데이터는 실시간 정보가 아니므로 제외한다.
+     */
+    fun isRealtimeTrafficRecord(
+        observedAtEpochMs: Long?,
+        nowMs: Long,
+        maxAgeMs: Long = MAX_REALTIME_TRAFFIC_AGE_MS,
+    ): Boolean {
+        if (observedAtEpochMs == null || observedAtEpochMs <= 0L) return false
+        val ageMs = nowMs - observedAtEpochMs
+        if (ageMs < -MAX_FUTURE_START_TOLERANCE_MS) return false
+        return ageMs <= maxAgeMs
+    }
 
     private val nonTrafficKeywords = listOf(
         "보행자", "자전거길", "자전거도로", "보도블록", "인도공사", "횡단보도보수", "행사안내",
@@ -102,7 +119,18 @@ object TrafficDataVerifier {
             )
         }
 
-        // 2) 종료 시각 만료 차단
+        // 2) 아직 시작되지 않은 미래 예정 공사/돌발 차단
+        if (candidate.startEpochMs != null && candidate.startEpochMs > nowMs + MAX_FUTURE_START_TOLERANCE_MS) {
+            return VerifiedIncidentResult(
+                tier = VerificationTier.REJECTED,
+                confidencePct = 10,
+                isTrueFullControl = false,
+                nearbyMeasuredSpeedKmh = null,
+                rejectOrDowngradeReason = "아직 시작되지 않은 예정 공사/이벤트 제외",
+            )
+        }
+
+        // 3) 종료 시각 만료 차단
         if (candidate.endEpochMs != null && candidate.endEpochMs > 0L && nowMs > candidate.endEpochMs) {
             return VerifiedIncidentResult(
                 tier = VerificationTier.REJECTED,
@@ -114,15 +142,36 @@ object TrafficDataVerifier {
         }
 
         val isRadar = candidate.sourceName.contains("레이더")
-        // 3) 레이더 자동감지 이벤트 10분 초과 시 폐기
-        if (isRadar && candidate.updatedEpochMs != null && (nowMs - candidate.updatedEpochMs) > MAX_RADAR_AGE_MS) {
-            return VerifiedIncidentResult(
-                tier = VerificationTier.REJECTED,
-                confidencePct = 20,
-                isTrueFullControl = false,
-                nearbyMeasuredSpeedKmh = null,
-                rejectOrDowngradeReason = "레이더 감지 10분 초과 만료",
-            )
+        // 4) 레이더 자동감지 이벤트: 실시간 시각 필수 + 10분 초과 시 폐기
+        if (isRadar) {
+            val upd = candidate.updatedEpochMs
+            if (upd == null || upd <= 0L || (nowMs - upd) > MAX_RADAR_AGE_MS || (upd - nowMs) > MAX_FUTURE_START_TOLERANCE_MS) {
+                return VerifiedIncidentResult(
+                    tier = VerificationTier.REJECTED,
+                    confidencePct = 15,
+                    isTrueFullControl = false,
+                    nearbyMeasuredSpeedKmh = null,
+                    rejectOrDowngradeReason = "레이더 실시간 시각 미확인 또는 10분 초과 만료",
+                )
+            }
+        } else {
+            // 5) 공식 공사/돌발 이벤트도 실시간 활성 시각 검증 필수:
+            //    - 갱신 시각이 15분 이내이거나,
+            //    - 현재 시각이 [startEpochMs, endEpochMs] 진행 구간 안에 포함될 때만 실시간으로 인정
+            val hasFreshUpdate = candidate.updatedEpochMs != null &&
+                isRealtimeTrafficRecord(candidate.updatedEpochMs, nowMs, MAX_REALTIME_TRAFFIC_AGE_MS)
+            val hasActiveWindow = (candidate.startEpochMs != null && candidate.startEpochMs <= nowMs + MAX_FUTURE_START_TOLERANCE_MS &&
+                (candidate.endEpochMs == null || candidate.endEpochMs >= nowMs)) ||
+                (candidate.startEpochMs == null && candidate.endEpochMs != null && candidate.endEpochMs >= nowMs)
+            if (!hasFreshUpdate && !hasActiveWindow) {
+                return VerifiedIncidentResult(
+                    tier = VerificationTier.REJECTED,
+                    confidencePct = 15,
+                    isTrueFullControl = false,
+                    nearbyMeasuredSpeedKmh = null,
+                    rejectOrDowngradeReason = "실시간 시각 미확인(비실시간 제외)",
+                )
+            }
         }
 
         // 4) 부분 차로 공사(1~4차로 공사)는 전면통제에서 분리

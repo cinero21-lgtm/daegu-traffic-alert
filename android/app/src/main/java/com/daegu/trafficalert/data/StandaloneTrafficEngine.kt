@@ -111,6 +111,8 @@ data class LiveItsIncident(
     val frequentRouteTag: String = "",
     val nearbyCctvs: List<MatchedCctv> = emptyList(),
     val cctvCatalogLoaded: Boolean = false,
+    val observedAtEpochMs: Long = System.currentTimeMillis(),
+    val isVerifiedRealtime: Boolean = true,
 )
 
 data class LiveSourceTelemetry(
@@ -404,7 +406,12 @@ object StandaloneTrafficEngine {
                 )
             }
         }
+        val nowFilterMs = System.currentTimeMillis()
         (portalIncidents + itsIncidents + wfsCongested + portalDelayPins)
+            .filter { inc ->
+                inc.isVerifiedRealtime &&
+                    TrafficDataVerifier.isRealtimeTrafficRecord(inc.observedAtEpochMs, nowFilterMs)
+            }
             .mapNotNull { inc ->
                 val lat = inc.lat ?: resolveDaeguPinpoint(inc.locationText)?.first ?: return@mapNotNull null
                 val lng = inc.lng ?: resolveDaeguPinpoint(inc.locationText)?.second ?: return@mapNotNull null
@@ -1050,7 +1057,10 @@ object StandaloneTrafficEngine {
                 val severity = it.optString("troublegradeInfo", "")
                 val full = title.contains("전면통제") || title.contains("전면 통제") ||
                     title.contains("양방향 통제") || title.contains("전차로 통제")
+                val startEpoch = parseDaeguDateTimeMs(it.optString("startdateFull", ""))
                 val endEpoch = parseDaeguDateTimeMs(it.optString("enddateFull", ""))
+                val uptEpoch = parseDaeguDateTimeMs(it.optString("uptDate", it.optString("regDate", "")))
+                val nowMs = System.currentTimeMillis()
                 val verified = TrafficDataVerifier.verifyIncident(
                     candidate = RawIncidentCandidate(
                         title = title,
@@ -1060,10 +1070,12 @@ object StandaloneTrafficEngine {
                         lat = lat,
                         lng = lng,
                         isFullControlRaw = full,
+                        startEpochMs = startEpoch,
                         endEpochMs = endEpoch,
+                        updatedEpochMs = uptEpoch,
                     ),
                     nearbyDirectedLinks = emptyList(),
-                    nowMs = System.currentTimeMillis(),
+                    nowMs = nowMs,
                 )
                 if (verified.tier == VerificationTier.REJECTED) continue
                 incidents.add(
@@ -1076,7 +1088,9 @@ object StandaloneTrafficEngine {
                         isFullControl = verified.isTrueFullControl,
                         sourceName = "대구교통센터",
                         timeRange = range,
-                        severity = if (verified.tier == VerificationTier.VERIFIED_ALERT) "검증 ${verified.confidencePct}%" else "참고",
+                        severity = if (verified.tier == VerificationTier.VERIFIED_ALERT) "검증 ${verified.confidencePct}%" else "실시간",
+                        observedAtEpochMs = nowMs,
+                        isVerifiedRealtime = true,
                     )
                 )
             }
@@ -1098,6 +1112,7 @@ object StandaloneTrafficEngine {
                 val uptHm = uptRaw.takeLast(8).take(5)
                 val uptEpoch = parseDaeguDateTimeMs(uptRaw)
                 val full = evNm.contains("통제") || evNm.contains("사고")
+                val nowMs = System.currentTimeMillis()
                 val verified = TrafficDataVerifier.verifyIncident(
                     candidate = RawIncidentCandidate(
                         title = "[$evNm] $addr",
@@ -1110,9 +1125,9 @@ object StandaloneTrafficEngine {
                         updatedEpochMs = uptEpoch,
                     ),
                     nearbyDirectedLinks = emptyList(),
-                    nowMs = System.currentTimeMillis(),
+                    nowMs = nowMs,
                 )
-                // 보행자침입·자전거길·10분 초과 만료 레이더 이벤트 원천 폐기
+                // 보행자침입·자전거길·시각 미확인·10분 초과 만료 레이더 이벤트 원천 폐기
                 if (verified.tier == VerificationTier.REJECTED) continue
                 incidents.add(
                     LiveItsIncident(
@@ -1124,7 +1139,9 @@ object StandaloneTrafficEngine {
                         isFullControl = false,
                         sourceName = "대구레이더",
                         timeRange = uptHm,
-                        severity = "참고",
+                        severity = "실시간",
+                        observedAtEpochMs = uptEpoch ?: nowMs,
+                        isVerifiedRealtime = true,
                     )
                 )
             }
@@ -1157,6 +1174,13 @@ object StandaloneTrafficEngine {
                 if (road.isBlank()) continue
                 val spd = props.optDouble("link_speed", 0.0)
                 if (spd <= 0.0) continue
+                val obsRaw = props.optString("create_date", "")
+                    .ifBlank { props.optString("created_date", "") }
+                    .ifBlank { props.optString("upt_date", "") }
+                if (obsRaw.isNotBlank()) {
+                    val obsMs = parseDaeguDateTimeMs(obsRaw)
+                    if (!TrafficDataVerifier.isRealtimeTrafficRecord(obsMs, System.currentTimeMillis())) continue
+                }
                 val linkId = props.optString("link_id", "lnk_$i")
                 val roadRank = props.optString("road_rank", "").trim()
                 val lanes = props.optInt("lanes", 0)
@@ -1412,6 +1436,13 @@ object StandaloneTrafficEngine {
                 val props = f.optJSONObject("properties") ?: continue
                 val spd = props.optDouble("link_speed", 0.0)
                 if (spd <= 0.0) continue
+                val obsRaw = props.optString("create_date", "")
+                    .ifBlank { props.optString("created_date", "") }
+                    .ifBlank { props.optString("upt_date", "") }
+                if (obsRaw.isNotBlank()) {
+                    val obsMs = parseDaeguDateTimeMs(obsRaw)
+                    if (!TrafficDataVerifier.isRealtimeTrafficRecord(obsMs, System.currentTimeMillis())) continue
+                }
                 val linkId = props.optString("link_id", "").trim()
                 val fNode = props.optString("f_node", "").trim()
                 val tNode = props.optString("t_node", "").trim()
@@ -1741,6 +1772,24 @@ object StandaloneTrafficEngine {
                 val evType = it.optString("eventType", "돌발")
                 val msg = it.optString("message", it.optString("eventDetailMsg", "")).ifBlank { evType }
                 val road = it.optString("roadName", "").ifBlank { "고속도로" }
+                val startMs = parseDaeguDateTimeMs(it.optString("startDate", ""))
+                val endMs = parseDaeguDateTimeMs(it.optString("endDate", ""))
+                val verified = TrafficDataVerifier.verifyIncident(
+                    candidate = RawIncidentCandidate(
+                        title = msg,
+                        category = evType,
+                        locationText = road,
+                        sourceName = "국토부 ITS",
+                        lat = lat,
+                        lng = lng,
+                        isFullControlRaw = msg.contains("통제") || evType.contains("통제"),
+                        startEpochMs = startMs,
+                        endEpochMs = endMs,
+                    ),
+                    nearbyDirectedLinks = emptyList(),
+                    nowMs = nowMs,
+                )
+                if (verified.tier == VerificationTier.REJECTED) continue
                 exIncidents.add(ForwardIncidentSignal(msg, road, lat, lng, isOfficialOrRadar = true))
             }
         }
@@ -1751,6 +1800,11 @@ object StandaloneTrafficEngine {
             val items = extractItems(httpGetJson(url))
             for (i in 0 until items.length()) {
                 val it = items.optJSONObject(i) ?: continue
+                val createdRaw = it.optString("createdDate", it.optString("createDate", ""))
+                if (createdRaw.isNotBlank()) {
+                    val createdMs = parseDaeguDateTimeMs(createdRaw)
+                    if (!TrafficDataVerifier.isRealtimeTrafficRecord(createdMs, nowMs)) continue
+                }
                 val spd = it.optString("speed", it.optString("spd", "")).toDoubleOrNull() ?: continue
                 if (spd <= 0.0 || spd >= 65.0) continue
                 val road = it.optString("roadName", "").trim()
@@ -2004,8 +2058,14 @@ object StandaloneTrafficEngine {
             val url = "https://openapi.its.go.kr:9443/trafficInfo?apiKey=$encodedKey&type=all&$DAEGU_BBOX&getType=json"
             val json = httpGetJson(url)
             val items = extractItems(json)
+            val nowMs = System.currentTimeMillis()
             for (i in 0 until items.length()) {
                 val it = items.optJSONObject(i) ?: continue
+                val createdRaw = it.optString("createdDate", it.optString("createDate", ""))
+                if (createdRaw.isNotBlank()) {
+                    val createdMs = parseDaeguDateTimeMs(createdRaw)
+                    if (!TrafficDataVerifier.isRealtimeTrafficRecord(createdMs, nowMs)) continue
+                }
                 val spd = it.optString("speed", it.optString("spd", "")).toDoubleOrNull() ?: continue
                 val tSec = it.optString("travelTime", "60").toDoubleOrNull() ?: 60.0
                 val road = it.optString("roadName", "")
@@ -2018,6 +2078,7 @@ object StandaloneTrafficEngine {
             val url = "https://openapi.its.go.kr:9443/eventInfo?apiKey=$encodedKey&type=all&eventType=all&$DAEGU_BBOX&getType=json"
             val json = httpGetJson(url)
             val items = extractItems(json)
+            val nowMs = System.currentTimeMillis()
             for (i in 0 until items.length()) {
                 val it = items.optJSONObject(i) ?: continue
                 val evType = it.optString("eventType", "돌발")
@@ -2027,7 +2088,41 @@ object StandaloneTrafficEngine {
                 val lng = it.optString("coordX", "").toDoubleOrNull()
                 val lat = it.optString("coordY", "").toDoubleOrNull()
                 val full = msg.contains("통제") || evType.contains("통제")
-                incidents.add(LiveItsIncident(msg, evType, road, lat, lng, full))
+                val startRaw = it.optString("startDate", "")
+                val endRaw = it.optString("endDate", "")
+                val startMs = parseDaeguDateTimeMs(startRaw)
+                val endMs = parseDaeguDateTimeMs(endRaw)
+                val verified = TrafficDataVerifier.verifyIncident(
+                    candidate = RawIncidentCandidate(
+                        title = msg,
+                        category = evType,
+                        locationText = road,
+                        sourceName = "국토부 ITS",
+                        lat = lat,
+                        lng = lng,
+                        isFullControlRaw = full,
+                        startEpochMs = startMs,
+                        endEpochMs = endMs,
+                    ),
+                    nearbyDirectedLinks = emptyList(),
+                    nowMs = nowMs,
+                )
+                if (verified.tier == VerificationTier.REJECTED) continue
+                incidents.add(
+                    LiveItsIncident(
+                        title = msg,
+                        category = evType,
+                        locationText = road,
+                        lat = lat,
+                        lng = lng,
+                        isFullControl = verified.isTrueFullControl,
+                        sourceName = "국토부 ITS",
+                        timeRange = currentHm(),
+                        severity = "실시간",
+                        observedAtEpochMs = nowMs,
+                        isVerifiedRealtime = true,
+                    )
+                )
             }
             ok = true
         }
@@ -2171,10 +2266,21 @@ object StandaloneTrafficEngine {
 
     private fun parseDaeguDateTimeMs(raw: String): Long? {
         val clean = raw.trim()
-        if (clean.length < 16) return null
-        return runCatching {
-            SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA).parse(clean)?.time
-        }.getOrNull()
+        if (clean.length < 12) return null
+        val patterns = listOf(
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd HH:mm",
+            "yyyyMMddHHmmss",
+            "yyyyMMddHHmm",
+            "yyyy-MM-dd'T'HH:mm:ss",
+        )
+        for (p in patterns) {
+            val parsed = runCatching {
+                SimpleDateFormat(p, Locale.KOREA).apply { isLenient = false }.parse(clean)?.time
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return null
     }
 
     private fun currentHm(): String =

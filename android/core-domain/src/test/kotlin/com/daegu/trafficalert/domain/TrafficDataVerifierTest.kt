@@ -93,4 +93,49 @@ class TrafficDataVerifierTest {
         assertEquals(VerificationTier.VERIFIED_ALERT, verified.tier)
         assertTrue(verified.confidencePct >= 80)
     }
+
+    @Test
+    fun rejectsFutureExpiredAndUndatedNonRealtimeEvents() {
+        // 1) 아직 시작하지 않은 내일 예정 공사 -> 제외
+        val futureCons = RawIncidentCandidate(
+            title = "<공사> 달구벌대로 포장공사 예정",
+            category = "공사",
+            locationText = "달구벌대로",
+            sourceName = "대구교통센터",
+            lat = 35.86, lng = 128.60,
+            isFullControlRaw = false,
+            startEpochMs = now + 2 * 3600_000L,
+            endEpochMs = now + 6 * 3600_000L,
+        )
+        assertEquals(VerificationTier.REJECTED, TrafficDataVerifier.verifyIncident(futureCons, emptyList(), now).tier)
+
+        // 2) 이미 종료된 공사 -> 제외
+        val expiredCons = RawIncidentCandidate(
+            title = "<공사> 신천대로 야간 보수",
+            category = "공사",
+            locationText = "신천대로",
+            sourceName = "대구교통센터",
+            lat = 35.87, lng = 128.60,
+            isFullControlRaw = false,
+            startEpochMs = now - 5 * 3600_000L,
+            endEpochMs = now - 60_000L,
+        )
+        assertEquals(VerificationTier.REJECTED, TrafficDataVerifier.verifyIncident(expiredCons, emptyList(), now).tier)
+
+        // 3) 시각 정보 자체가 없는 비실시간 이벤트 -> 제외
+        val undated = RawIncidentCandidate(
+            title = "<공사> 출처 시각 미상 공사",
+            category = "공사",
+            locationText = "중앙대로",
+            sourceName = "대구교통센터",
+            lat = 35.87, lng = 128.59,
+            isFullControlRaw = false,
+        )
+        assertEquals(VerificationTier.REJECTED, TrafficDataVerifier.verifyIncident(undated, emptyList(), now).tier)
+
+        // 4) 정체 속도 레코드 신선도(15분 이내만 실시간 인정)
+        assertTrue(TrafficDataVerifier.isRealtimeTrafficRecord(now - 5 * 60_000L, now))
+        assertFalse(TrafficDataVerifier.isRealtimeTrafficRecord(now - 20 * 60_000L, now))
+        assertFalse(TrafficDataVerifier.isRealtimeTrafficRecord(null, now))
+    }
 }
