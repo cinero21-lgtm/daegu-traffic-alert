@@ -584,15 +584,28 @@ class TrafficMonitorService : Service() {
                 ControlRuleId.RULE_3_EXPECTED_CONGESTION -> BriefingTrigger.APPROACHING
                 else -> BriefingTrigger.APPROACHING
             }
-            val spoken = briefingManager.speakIfAllowed(
-                trigger = trigger,
-                dedupKey = liveSnap.dedupKey,
-                message = liveNarration,
-                tone = liveSnap.tone,
-                speedKmh = speedKmh,
-                stationaryDurationMs = stationaryMs,
-                nowMs = nowMs,
-            )
+            val spoken = if (liveSnap.activeRule == ControlRuleId.RULE_1_CONFIRMED_INCIDENT ||
+                liveSnap.activeRule == ControlRuleId.RULE_3_EXPECTED_CONGESTION
+            ) {
+                // 사고·도로공사·정체예상 긴급 상황: 알림음 + 영어 여성 아나운서("Traffic situation detected.") + 한국어 안내
+                briefingManager.speakUrgentEnglishFemaleAlert(
+                    dedupKey = liveSnap.dedupKey,
+                    koreanDetail = liveNarration,
+                    speedKmh = speedKmh,
+                    stationaryDurationMs = stationaryMs,
+                    nowMs = nowMs,
+                )
+            } else {
+                briefingManager.speakIfAllowed(
+                    trigger = trigger,
+                    dedupKey = liveSnap.dedupKey,
+                    message = liveNarration,
+                    tone = liveSnap.tone,
+                    speedKmh = speedKmh,
+                    stationaryDurationMs = stationaryMs,
+                    nowMs = nowMs,
+                )
+            }
             if (spoken) {
                 val grade = if (liveSnap.activeRule == ControlRuleId.RULE_1_CONFIRMED_INCIDENT) TrafficGrade.DANGER else TrafficGrade.WARNING
                 TrafficNotifier.show(applicationContext, grade, 0, liveSnap.activeRule.tagKo, "${liveSnap.headline} · $liveNarration")

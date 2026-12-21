@@ -392,13 +392,15 @@ private fun resolvePinVisualStyle(inc: LiveItsIncident): PinVisualStyle {
         val cat = inc.category
         val det = inc.title
         val isAcc = cat.contains("사고") || cat.contains("통제") || det.contains("사고") || det.contains("통제") || inc.isFullControl
+        val isWork = cat.contains("공사") || cat.contains("작업") || det.contains("공사") || det.contains("작업")
         val isStop = cat.contains("정지")
         val isCong = cat.contains("정체") || cat.contains("급증") || cat.contains("CONGESTION") || cat.contains("SURGE")
         when {
             isAcc -> PinVisualStyle("사고·통제", Color(0xFFFF1744), Color(0xFFFF1744), isFlashing = true, isExtremeBlack = false, isNoCctvWhite = false)
+            isWork -> PinVisualStyle("도로공사", Color(0xFFFF1744), Color(0xFFFF1744), isFlashing = true, isExtremeBlack = false, isNoCctvWhite = false)
             isStop -> PinVisualStyle("정지차량", Color(0xFF09090B), Color(0xFFFF1744), isFlashing = true, isExtremeBlack = true, isNoCctvWhite = false)
-            isCong -> PinVisualStyle("정체", Color(0xFFF97316), Color(0xFFF97316), isFlashing = false, isExtremeBlack = false, isNoCctvWhite = false)
-            else -> PinVisualStyle("공사", Color(0xFFEAB308), Color(0xFFEAB308), isFlashing = false, isExtremeBlack = false, isNoCctvWhite = false)
+            isCong -> PinVisualStyle("정체", Color(0xFFFF1744), Color(0xFFFF1744), isFlashing = true, isExtremeBlack = false, isNoCctvWhite = false)
+            else -> PinVisualStyle("돌발", Color(0xFFFF1744), Color(0xFFFF1744), isFlashing = true, isExtremeBlack = false, isNoCctvWhite = false)
         }
     }
     // 주변에 연결 가능한 공개 CCTV가 없으면 핀포인트를 흰색으로 표현
@@ -501,6 +503,7 @@ fun LeafletTrafficMapView(
     var toastBanner by remember { mutableStateOf<String?>(null) }
     var activeCctvDialogTitle by remember { mutableStateOf<String?>(null) }
     var activeCctvDialogList by remember { mutableStateOf<List<MatchedCctv>>(emptyList()) }
+    var hasCenteredOnUserAtLaunch by remember { mutableStateOf(effectiveUserPos != null) }
     var hasAutoFittedInitialPins by remember { mutableStateOf(false) }
     val renderedPins = remember { CopyOnWriteArrayList<DrawnPinScreenPos>() }
     val renderedStarPlaces = remember { CopyOnWriteArrayList<Triple<FrequentPlace, Float, Float>>() }
@@ -637,8 +640,20 @@ fun LeafletTrafficMapView(
         zoomFloat = if (viewMode == "NAVI") max(zoomFloat, 16.5f) else min(zoomFloat, 13.0f)
     }
 
+    // 앱 로딩 완료 시 내 현재 위치를 파악해 내 위치 중심으로 지도를 즉시 펼친다.
+    LaunchedEffect(localLocPerm) {
+        if (localLocPerm && !hasCenteredOnUserAtLaunch) {
+            jumpToMyLocation()
+        }
+    }
+
     LaunchedEffect(effectiveUserPos, autoFollow) {
-        if (autoFollow && effectiveUserPos != null) {
+        if (effectiveUserPos != null && !hasCenteredOnUserAtLaunch) {
+            hasCenteredOnUserAtLaunch = true
+            centerLat = effectiveUserPos.lat
+            centerLng = effectiveUserPos.lng
+            zoomFloat = max(zoomFloat, 15.2f)
+        } else if (autoFollow && effectiveUserPos != null) {
             centerLat = effectiveUserPos.lat
             centerLng = effectiveUserPos.lng
         }
@@ -650,8 +665,23 @@ fun LeafletTrafficMapView(
         }
     }
 
+    // 정체가 풀려 핀포인트 목록에서 사라진 이벤트가 선택 팝업으로 남아 있지 않도록 즉시 정리
+    LaunchedEffect(pinpoints) {
+        val currentSel = selectedPin
+        if (currentSel != null) {
+            val stillExists = pinpoints.any {
+                it.locationText == currentSel.incident.locationText &&
+                    it.category == currentSel.incident.category
+            }
+            if (!stillExists) {
+                selectedPin = null
+            }
+        }
+    }
+
     LaunchedEffect(pinpoints.size) {
-        if (!hasAutoFittedInitialPins && pinpoints.isNotEmpty() && !autoFollow) {
+        // 위치 권한이 없고 내 위치가 아직 없을 때만 대구 전체 핀 중심으로 폴백 (내 위치가 있으면 내 위치 중심 유지)
+        if (!hasAutoFittedInitialPins && !hasCenteredOnUserAtLaunch && !localLocPerm && pinpoints.isNotEmpty() && !autoFollow) {
             hasAutoFittedInitialPins = true
             val lats = pinpoints.mapNotNull { it.lat } + listOfNotNull(effectiveUserPos?.lat)
             val lngs = pinpoints.mapNotNull { it.lng } + listOfNotNull(effectiveUserPos?.lng)
@@ -1265,8 +1295,9 @@ fun LeafletTrafficMapView(
                     )
                     val mainLampColor = when {
                         st.isNoCctvWhite -> Color(0xFFFFFFFF)
-                        st.isExtremeBlack -> Color(0xFFFF1744) // 극심정체: 대형 적색 램프 외곽 + 검정 코어
-                        isCongestionLamp -> Color(0xFFFF1744)  // 정체 지점: 강렬한 붉은색 대형 원형 램프
+                        st.isExtremeBlack -> Color(0xFFFF1744).copy(alpha = 0.60f + 0.40f * fastFlash) // 극심정체: 깜빡이는 대형 적색 램프 + 검정 코어
+                        st.isFlashing -> Color(0xFFFF1744).copy(alpha = 0.55f + 0.45f * fastFlash)     // 사고·공사·정체예상·심한정체: 붉은색 깜빡임 점멸
+                        isCongestionLamp -> Color(0xFFFF1744)                                           // 일반 정체 지점: 대형 붉은 원형 램프
                         else -> st.fillColor
                     }
                     drawCircle(color = mainLampColor, radius = lampR, center = lampCenter)

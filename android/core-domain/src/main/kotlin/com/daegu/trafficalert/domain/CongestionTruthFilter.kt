@@ -66,8 +66,8 @@ object CongestionTruthFilter {
     // 같은 API 5분 캐시 응답을 30초 간격으로 중복 폴링했을 때 2주기로 오인하지 않도록 최소 간격 2.5분
     const val MIN_NEW_CYCLE_GAP_MS = 150_000L
     const val MAX_CYCLE_RETENTION_MS = 10L * 60L * 1000L
-    // 실시간 WFS에서 해소된 도로는 2분 이상 미관측 시 즉시 이력에서 제거해 지난 정체 재출현을 차단
-    const val MAX_MISSING_GRACE_MS = 2L * 60L * 1000L
+    // 정체가 풀려 정상 속도로 회복된 도로는 유예 없이 즉시 이력에서 제거(0ms)
+    const val MAX_MISSING_GRACE_MS = 0L
     const val SURGE_DROP_THRESHOLD_PCT = 22
 
     fun isExpresswayOrHighway(roadName: String, roadRank: String, maxSpeedKmh: Double): Boolean {
@@ -115,11 +115,9 @@ object CongestionTruthFilter {
         val byRoad = specPassed.groupBy { it.roadName.trim() }
 
         val nextHistory = mutableMapOf<String, RoadCycleRecord>()
-        // 현재 실시간 WFS에서 사라진 도로는 2분 유예 후 즉시 이력 폐기 (지난 정체 데이터 잔존 방지)
+        // 현재 실시간 WFS에서 정체가 풀려 사라진 도로는 즉시 이력 폐기 (정상 속도 회복 구간 핀 잔존 0%)
         for ((road, rec) in previousHistory) {
             if (road in byRoad && (nowMs - rec.lastSeenMs) in 0L..MAX_CYCLE_RETENTION_MS) {
-                nextHistory[road] = rec
-            } else if ((nowMs - rec.lastSeenMs) in 0L..MAX_MISSING_GRACE_MS) {
                 nextHistory[road] = rec
             }
         }

@@ -380,12 +380,20 @@ object StandaloneTrafficEngine {
         )
         // getDelayTrafficInfo(portalLinks)는 타임스탬프·다중링크 검증이 없는 포털 요약 캐시로
         // 지난 정체 잔존의 주원인이므로 지도 핀포인트 생성에서 완전 제외한다.
-        // 오직 실시간 시각·다중링크 검증을 통과한 WFS 정체/정체예상 및 공식 돌발/공사만 표시한다.
+        // 오직 실시간 시각·다중링크 검증을 통과한 WFS 정체/정체예상 및 공식 돌발/공사만 표시하며,
+        // 정상 속도(CongestionLevel.FREE)로 회복된 구간은 반드시 핀포인트에서 즉시 제거한다.
         val nowFilterMs = System.currentTimeMillis()
         (portalIncidents + itsIncidents + wfsCongested)
             .filter { inc ->
-                inc.isVerifiedRealtime &&
-                    TrafficDataVerifier.isRealtimeTrafficRecord(inc.observedAtEpochMs, nowFilterMs)
+                if (!inc.isVerifiedRealtime || !TrafficDataVerifier.isRealtimeTrafficRecord(inc.observedAtEpochMs, nowFilterMs)) {
+                    return@filter false
+                }
+                val spd = inc.speedKmh
+                if (spd != null && spd > 0.0 && !inc.isFullControl) {
+                    val evalLevel = CongestionGradeEvaluator.evaluate(inc.locationText, spd).level
+                    if (evalLevel == CongestionLevel.FREE) return@filter false
+                }
+                true
             }
             .mapNotNull { inc ->
                 val lat = inc.lat ?: resolveDaeguPinpoint(inc.locationText)?.first ?: return@mapNotNull null

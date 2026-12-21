@@ -68,6 +68,10 @@ class VoiceBriefingManager(
     @Volatile
     private var isReady: Boolean = false
     @Volatile
+    private var enTts: TextToSpeech? = null
+    @Volatile
+    private var isEnReady: Boolean = false
+    @Volatile
     private var activeFocusRequest: AudioFocusRequest? = null
     @Volatile
     private var lastAutoSpokenAtMs: Long = 0L
@@ -109,6 +113,50 @@ class VoiceBriefingManager(
             }.getOrElse {
                 TextToSpeech(appContext, listener)
             }
+
+            // 긴급 교통상황(사고·도로공사·정체예상) 영어 여성 아나운서 전용 TTS 초기화
+            val enListener = TextToSpeech.OnInitListener { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    configureEnglishFemaleEngine(enTts)
+                }
+            }
+            enTts = runCatching {
+                if (hasGoogle) TextToSpeech(appContext, enListener, "com.google.android.tts")
+                else TextToSpeech(appContext, enListener)
+            }.getOrElse {
+                TextToSpeech(appContext, enListener)
+            }
+        }
+    }
+
+    private fun configureEnglishFemaleEngine(engine: TextToSpeech?) {
+        if (engine == null) return
+        runCatching {
+            engine.setAudioAttributes(navAudioAttributes)
+            engine.language = Locale.US
+            engine.setSpeechRate(0.95f)
+            engine.setPitch(1.06f)
+            val voices = runCatching { engine.voices }.getOrNull().orEmpty()
+            val enFemale = voices
+                .filter { v ->
+                    v.locale.language.equals("en", ignoreCase = true) &&
+                        !v.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+                }
+                .maxByOrNull { v ->
+                    var s = 0
+                    val n = v.name.lowercase(Locale.US)
+                    if (v.locale.country.equals("US", ignoreCase = true)) s += 40
+                    if (v.quality >= Voice.QUALITY_VERY_HIGH) s += 80
+                    else if (v.quality >= Voice.QUALITY_HIGH) s += 55
+                    if (v.isNetworkConnectionRequired) s += 45
+                    if (n.contains("female") || n.contains("sfg") || n.contains("tpf") || n.contains("iob") || n.contains("f0")) s += 60
+                    if (n.contains("male") || n.contains("iom") || n.contains("tpd") || n.contains("m0")) s -= 80
+                    s
+                }
+            if (enFemale != null) {
+                engine.voice = enFemale
+            }
+            isEnReady = true
         }
     }
 
@@ -230,6 +278,77 @@ class VoiceBriefingManager(
         stationaryDurationMs = stationaryDurationMs,
         nowMs = nowMs,
     )
+
+    /**
+     * 교통사고·도로공사 등으로 긴급 정체가 예상될 때:
+     * 1) 긴급 알림음 재생 -> 2) 영어 여성 아나운서 음성으로 "Traffic situation detected." 발화
+     * -> 3) 이어서 한국어 상세 위치·우회 관제 안내를 발화한다.
+     */
+    fun speakUrgentEnglishFemaleAlert(
+        dedupKey: String,
+        koreanDetail: String,
+        speedKmh: Double,
+        stationaryDurationMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val mode = audioManager?.mode ?: AudioManager.MODE_NORMAL
+        if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION) {
+            return false
+        }
+        val lastForKey = cooldownMap[dedupKey]
+        val cooldownMs = cooldownMinutes.coerceAtLeast(1) * 60_000L
+        if (lastForKey != null && (nowMs - lastForKey) < cooldownMs) {
+            return false
+        }
+        cooldownMap[dedupKey] = nowMs
+        lastAutoSpokenAtMs = nowMs
+        lastBriefingText = "Traffic situation detected. $koreanDetail"
+        _activeTone.value = VoiceSignalTone.RED_DANGER
+
+        if (!requestAudioFocus()) return false
+        _isSpeaking.value = true
+
+        // 1) 긴급 알림음 2연음 재생
+        playToneSequence(
+            listOf(
+                ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD to 150,
+                ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD to 150,
+            )
+        )
+
+        // 2) 380ms 후 영어 여성 아나운서로 "Traffic situation detected." 발화
+        mainHandler.postDelayed({
+            val enEngine = enTts
+            if (enEngine != null && isEnReady) {
+                runCatching {
+                    enEngine.speak("Traffic situation detected.", TextToSpeech.QUEUE_FLUSH, null, "vbm_en_${System.currentTimeMillis()}")
+                }
+            }
+            // 3) 이어서 한국어 상세 안내 발화
+            if (koreanDetail.isNotBlank()) {
+                mainHandler.postDelayed({
+                    val koEngine = tts
+                    if (koEngine != null && isReady) {
+                        runCatching {
+                            koEngine.speak(koreanDetail, TextToSpeech.QUEUE_FLUSH, null, "vbm_ko_${System.currentTimeMillis()}")
+                        }.onFailure {
+                            _isSpeaking.value = false
+                            abandonAudioFocus()
+                        }
+                    } else {
+                        _isSpeaking.value = false
+                        abandonAudioFocus()
+                    }
+                }, 1750L)
+            } else {
+                mainHandler.postDelayed({
+                    _isSpeaking.value = false
+                    abandonAudioFocus()
+                }, 1800L)
+            }
+        }, 380L)
+        return true
+    }
 
     fun speakIfAllowed(
         trigger: BriefingTrigger,
@@ -393,7 +512,13 @@ class VoiceBriefingManager(
             tts?.stop()
             tts?.shutdown()
         }
+        runCatching {
+            enTts?.stop()
+            enTts?.shutdown()
+        }
         tts = null
+        enTts = null
         isReady = false
+        isEnReady = false
     }
 }
