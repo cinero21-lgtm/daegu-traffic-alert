@@ -25,8 +25,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.daegu.trafficalert.data.TrafficBreakingNewsFetcher
 import com.daegu.trafficalert.domain.CommuteProfile
 import com.daegu.trafficalert.domain.DaeguRoutePresets
 import com.daegu.trafficalert.domain.DepartureCalculator
@@ -124,6 +126,36 @@ fun ProfileSetupScreen(
         ) {
             Text("출발 예약 · 운행 설정", style = MaterialTheme.typography.headlineMedium)
             HudActionButton("닫기", onClick = onBack)
+        }
+
+        val ctx = LocalContext.current
+        var breakingNewsEnabled by remember { mutableStateOf(TrafficBreakingNewsFetcher.isEnabled(ctx)) }
+        T800HudPanel(modifier = Modifier.fillMaxWidth(), accentColor = T800Colors.HudAmber) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "실시간 교통 속보 뉴스 아나운서",
+                        color = T800Colors.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "5분 이상 이동 중 최근 45분 이내 대구·주행도로 교통 속보를 1회 음성 안내",
+                        color = T800Colors.TextMuted,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+                Switch(
+                    checked = breakingNewsEnabled,
+                    onCheckedChange = { checked ->
+                        breakingNewsEnabled = checked
+                        TrafficBreakingNewsFetcher.setEnabled(ctx, checked)
+                    },
+                )
+            }
         }
 
         // 모드 선택 (바로 운행 vs 예약 출발)

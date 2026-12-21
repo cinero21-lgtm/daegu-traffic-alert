@@ -12,23 +12,23 @@
 
 ## 최신 Android APK 다운로드 (로그인 불필요 · 바로 설치)
 
-👉 **[GitHub Releases 최신 버전 (`b69`) 다운로드](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/tag/b69)**  
-👉 **[APK 파일 바로 받기 (`DTA-b69.apk`)](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/download/b69/DTA-b69.apk)**
+👉 **[GitHub Releases 최신 버전 (`b70`) 다운로드](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/tag/b70)**  
+👉 **[APK 파일 바로 받기 (`DTA-b70.apk`)](https://github.com/cinero21-lgtm/daegu-traffic-alert/releases/download/b70/DTA-b70.apk)**
 
 <p align="left">
-  <img src="docs/qr_install_b69.png" width="220" alt="DTA b69 바로 설치 QR 코드" />
+  <img src="docs/qr_install_b70.png" width="220" alt="DTA b70 바로 설치 QR 코드" />
 </p>
 
-> 스마트폰 카메라로 위 QR 코드를 촬영하면 GitHub 로그인 없이 **`DTA-b69.apk`**가 바로 다운로드됩니다.  
+> 스마트폰 카메라로 위 QR 코드를 촬영하면 GitHub 로그인 없이 **`DTA-b70.apk`**가 바로 다운로드됩니다.  
 > 설치 시 *"출처를 알 수 없는 앱"* 안내가 나오면 **`설정 → 이 출처 허용`**을 켜고 **`설치`**를 눌러 주세요.
 
 | 플랫폼 | 파일명 | 설명 |
 | :--- | :--- | :--- |
-| **Android (삼성 갤럭시 / 폴드 최적화)** | `DTA-b69.apk` | 스마트폰 단독 설치 및 실행용 APK (`minSdk 26`, `targetSdk 35`) |
+| **Android (삼성 갤럭시 / 폴드 최적화)** | `DTA-b70.apk` | 스마트폰 단독 설치 및 실행용 APK (`minSdk 26`, `targetSdk 35`) |
 
 ---
 
-## 주요 기능 (`b69` 기준)
+## 주요 기능 (`b70` 기준)
 
 ### 1. 100% 순수 네이티브 Jetpack Compose GIS 지도 엔진 (WebView 미사용)
 - **풀-블리드 초대형 지도:** 앱 첫 화면의 `90%` 이상을 지도가 채우며, 갤럭시 폴드(펼침/접힘) 및 일반 스마트폰 배율에 자동 대응합니다.

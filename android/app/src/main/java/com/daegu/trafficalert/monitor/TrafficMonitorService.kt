@@ -26,6 +26,7 @@ import com.daegu.trafficalert.data.ControlDecisionLogRepository
 import com.daegu.trafficalert.data.LiveItsIncident
 import com.daegu.trafficalert.data.RouteLearningRepository
 import com.daegu.trafficalert.data.StandaloneTrafficEngine
+import com.daegu.trafficalert.data.TrafficBreakingNewsFetcher
 import com.daegu.trafficalert.data.TrafficDatabase
 import com.daegu.trafficalert.data.TrafficPreferencesStore
 import com.daegu.trafficalert.domain.ActiveDrivingGate
@@ -171,6 +172,8 @@ class TrafficMonitorService : Service() {
     private var forcedMockLevel: CongestionLevel? = null
     @Volatile
     private var lastDecisionDraft: ControlDecisionDraft? = null
+    @Volatile
+    private var lastNewsPollAtMs: Long = 0L
     private val activeDrivingGate = ActiveDrivingGate()
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -415,6 +418,41 @@ class TrafficMonitorService : Service() {
                     val pins = StandaloneTrafficEngine.fetchDaeguAllLivePinpoints(itsApiKey = itsKey)
                     // 실시간 정체·돌발이 해소되면 지난 데이터를 즉시 비운다 (이전 핀 잔존 방지)
                     latestLivePins = pins
+
+                    // 3분 주기로 실시간 교통 속보 뉴스 확인 (5분 이상 실제 주행 중 + ON 설정 시에만 아나운서 나레이션)
+                    val nowMs = System.currentTimeMillis()
+                    if ((nowMs - lastNewsPollAtMs) >= 180_000L &&
+                        TrafficBreakingNewsFetcher.isEnabled(applicationContext) &&
+                        activeDrivingGate.isConfirmedActiveDriving(nowMs) &&
+                        !briefingManager.isSpeaking.value
+                    ) {
+                        val gate = AlertActivationGateStore.evaluateNow(applicationContext, userStartedMonitorSession = true)
+                        if (gate == AlertGateBlockReason.ALLOWED) {
+                            lastNewsPollAtMs = nowMs
+                            val news = TrafficBreakingNewsFetcher.fetchVerifiedBreakingNews(
+                                context = applicationContext,
+                                currentRoadName = lastLiveRoadName,
+                                nowMs = nowMs,
+                            )
+                            if (news != null) {
+                                val spoken = briefingManager.speakIfAllowed(
+                                    trigger = BriefingTrigger.APPROACHING,
+                                    dedupKey = news.dedupKey,
+                                    message = news.narrationScript,
+                                    tone = VoiceSignalTone.AMBER_CAUTION,
+                                    speedKmh = lastSpeedKmh,
+                                    stationaryDurationMs = 0L,
+                                    nowMs = nowMs,
+                                )
+                                if (spoken) {
+                                    TrafficBreakingNewsFetcher.markSpoken(applicationContext, news)
+                                    lastPreemptiveHeadline = "[교통 속보] ${news.cleanTitle}"
+                                    lastPreemptiveDetail = "${news.source} · ${news.matchedKeyword}"
+                                    syncUiState()
+                                }
+                            }
+                        }
+                    }
                 }
                 delay(25_000L)
             }
