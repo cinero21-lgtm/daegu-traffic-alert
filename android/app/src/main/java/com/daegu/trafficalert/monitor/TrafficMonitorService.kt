@@ -465,16 +465,24 @@ class TrafficMonitorService : Service() {
                         latestDirectedLinks = directed
                         lastBboxLat = lastLat
                         lastBboxLng = lastLng
-                        // 5분마다 도로별 실측 속도를 요일×시간대 EMA로 자동 학습
+                        // 5분마다 도로별 실측 속도를 요일×시간대 EMA로 자동 학습 (사고·극심정체 <10km/h는 기준선 오염 방지를 위해 제외)
                         if ((nowLoopMs - lastFlowLearnAtMs) >= 5L * 60_000L) {
                             lastFlowLearnAtMs = nowLoopMs
                             val (isWeekday, hour) = RoadFlowLearningStore.currentSlot()
+                            val activeIncidentRoads = latestLivePins
+                                .filter { it.isFullControl || it.category.contains("사고") || it.category.contains("통제") }
+                                .map { it.locationText }
+                                .toSet()
                             directed
-                                .filter { it.roadName.isNotBlank() && it.speedKmh > 1.0 && it.lanes >= 2 }
+                                .filter { it.roadName.isNotBlank() && it.speedKmh >= 10.0 && it.lanes >= 2 }
                                 .groupBy { it.roadName }
                                 .forEach { (road, list) ->
-                                    val med = CongestionTruthFilter.medianOf(list.map { it.speedKmh })
-                                    RoadFlowLearningStore.recordObservation(applicationContext, road, med, isWeekday, hour)
+                                    if (activeIncidentRoads.none { inc -> inc.contains(road) || road.contains(inc) }) {
+                                        val med = CongestionTruthFilter.medianOf(list.map { it.speedKmh })
+                                        if (med >= 10.0) {
+                                            RoadFlowLearningStore.recordObservation(applicationContext, road, med, isWeekday, hour)
+                                        }
+                                    }
                                 }
                         }
                     }
@@ -642,6 +650,8 @@ class TrafficMonitorService : Service() {
             }
             ForwardIncidentSignal(pin.title, pin.locationText, la, ln, isOfficialOrRadar = true)
         }
+        val (isWk, hr) = RoadFlowLearningStore.currentSlot()
+        val learnedProfile = lastLiveRoadName?.let { RoadFlowLearningStore.getProfile(applicationContext, it, isWk, hr) }
         val liveSnap = LiveRoadControlEngine.evaluate(
             lat = lat,
             lng = lng,
@@ -653,6 +663,7 @@ class TrafficMonitorService : Service() {
             previousForwardAvgSpeedKmh = lastForwardAvgSpeed,
             isManualRequest = false,
             previousLink = lastMatchedLink,
+            learnedRoadProfile = learnedProfile,
         )
         if (liveSnap.matchedByLiveRoad) {
             lastLiveRoadName = liveSnap.currentRoadName

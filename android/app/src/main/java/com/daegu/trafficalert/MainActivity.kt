@@ -66,7 +66,13 @@ class MainActivity : ComponentActivity() {
         }
 
     private val requestLocationLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ -> }
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+            val granted = res[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                res[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+            if (granted) {
+                runCatching { TrafficMonitorService.start(this) }
+            }
+        }
 
     override fun onResume() {
         super.onResume()

@@ -210,6 +210,7 @@ object LiveRoadControlEngine {
         previousForwardAvgSpeedKmh: Double?,
         isManualRequest: Boolean = false,
         previousLink: DirectedRoadLink? = null,
+        learnedRoadProfile: RoadFlowProfile? = null,
     ): LiveControlSnapshot {
         val currentLink = CommuteCorridorEngine.hmmMatchRoadLink(
             lat = lat,
@@ -381,38 +382,41 @@ object LiveRoadControlEngine {
         if (TrafficDataVerifier.hasSufficientCongestedLength(nearCongested.map { it.link.lengthM })) {
             val firstJamDist = nearCongested.first().distanceAheadKm
             val jamMedianSpd = CongestionTruthFilter.medianOf(nearCongested.map { it.link.speedKmh })
-            val adj = ProactiveDetourAdvisor.evaluateVerifiedComparison(
-                primaryRoadName = roadName,
-                primaryLevel = worstLevel,
-                primarySpeedKmh = jamMedianSpd,
-                liveSpeedByRoad = liveSpeedByRoad,
-            )
-            val adjTail = if (adj.factualNote.isNotBlank()) " ${adj.factualNote}" else ""
-            val distText = String.format("%.1f", firstJamDist)
-            val spoken = "실시간 교통 관제 안내입니다. 전방 ${distText}킬로미터, $roadName ${nearCongested.size}개 구간이 시속 ${jamMedianSpd.roundToInt()}킬로미터로 강하게 정체되고 있습니다.$adjTail 미리 서행하거나 우회 진입을 검토하세요."
-            val tone = if (worstLevel.rank >= CongestionLevel.SEVERE.rank) VoiceSignalTone.RED_DANGER else VoiceSignalTone.AMBER_CAUTION
-            return LiveControlSnapshot(
-                currentRoadName = roadName,
-                currentLinkId = currentLink?.linkId,
-                currentLinkSpeedKmh = currentLink?.speedKmh?.roundToInt(),
-                currentHeadingDeg = gpsBearingDeg?.roundToInt(),
-                matchedByLiveRoad = currentLink != null,
-                forwardLinkCount = forward.size,
-                forwardAvgSpeedKmh = forwardAvg?.roundToInt(),
-                forwardMinSpeedKmh = forwardMin?.roundToInt(),
-                forwardWorstLevel = worstLevel,
-                speedDropPct = dropPct,
-                activeRule = ControlRuleId.RULE_2_ACTIVE_CONGESTION,
-                tone = tone,
-                headline = "[정체 진입] $roadName 전방 ${distText}km (${jamMedianSpd.roundToInt()}km/h)",
-                spokenNarration = spoken,
-                decisionReason = "Rule 2: 전방 ${nearCongested.size}개 링크 동시 ${worstLevel.labelKo}",
-                dedupKey = "r2_jam_$roadName",
-                targetDistanceKm = firstJamDist,
-            )
+            val learnedJamAssess = RoadFlowLearningEngine.assessWithBaseline(roadName, jamMedianSpd, learnedRoadProfile)
+            if (!learnedJamAssess.isHabitualSlowSuppressed) {
+                val adj = ProactiveDetourAdvisor.evaluateVerifiedComparison(
+                    primaryRoadName = roadName,
+                    primaryLevel = worstLevel,
+                    primarySpeedKmh = jamMedianSpd,
+                    liveSpeedByRoad = liveSpeedByRoad,
+                )
+                val adjTail = if (adj.factualNote.isNotBlank()) " ${adj.factualNote}" else ""
+                val distText = String.format("%.1f", firstJamDist)
+                val spoken = "실시간 교통 관제 안내입니다. 전방 ${distText}킬로미터, $roadName ${nearCongested.size}개 구간이 시속 ${jamMedianSpd.roundToInt()}킬로미터로 강하게 정체되고 있습니다.$adjTail 미리 서행하거나 우회 진입을 검토하세요."
+                val tone = if (worstLevel.rank >= CongestionLevel.SEVERE.rank) VoiceSignalTone.RED_DANGER else VoiceSignalTone.AMBER_CAUTION
+                return LiveControlSnapshot(
+                    currentRoadName = roadName,
+                    currentLinkId = currentLink?.linkId,
+                    currentLinkSpeedKmh = currentLink?.speedKmh?.roundToInt(),
+                    currentHeadingDeg = gpsBearingDeg?.roundToInt(),
+                    matchedByLiveRoad = currentLink != null,
+                    forwardLinkCount = forward.size,
+                    forwardAvgSpeedKmh = forwardAvg?.roundToInt(),
+                    forwardMinSpeedKmh = forwardMin?.roundToInt(),
+                    forwardWorstLevel = worstLevel,
+                    speedDropPct = dropPct,
+                    activeRule = ControlRuleId.RULE_2_ACTIVE_CONGESTION,
+                    tone = tone,
+                    headline = "[정체 진입] $roadName 전방 ${distText}km (${jamMedianSpd.roundToInt()}km/h)",
+                    spokenNarration = spoken,
+                    decisionReason = "Rule 2: 전방 ${nearCongested.size}개 링크 동시 ${worstLevel.labelKo}",
+                    dedupKey = "r2_jam_$roadName",
+                    targetDistanceKm = firstJamDist,
+                )
+            }
         }
 
-        // Rule 3: 타당성 검증된 정체 예상·교통량 급증 (신뢰 링크 >=2개·>=250m & 전방 속도 직전 대비 -22% 이상 급락 & 40km/h 미만)
+        // Rule 3: 타당성 검증된 정체 예상·교통량 급증 (신뢰 링크 >=2개·>=250m & 직전 대비 -22% 또는 학습 기준 대비 -28% 급락)
         val reliableForward = forward.filter { sample ->
             TrafficDataVerifier.isReliableRoadLink(
                 roadName = sample.link.roadName,
@@ -423,10 +427,17 @@ object LiveRoadControlEngine {
             )
         }
         val hasValidForecastCorridor = TrafficDataVerifier.hasSufficientCongestedLength(reliableForward.map { it.link.lengthM })
-        if (dropPct >= EXPECTED_DROP_THRESHOLD_PCT && forwardAvg != null && forwardAvg < 40.0 && hasValidForecastCorridor) {
+        val learnedForwardAssess = if (forwardAvg != null) {
+            RoadFlowLearningEngine.assessWithBaseline(roadName, forwardAvg, learnedRoadProfile)
+        } else {
+            null
+        }
+        val effectiveDropPct = maxOf(dropPct, learnedForwardAssess?.dropFromBaselinePct ?: 0)
+        val isLearnedSurge = learnedForwardAssess?.state == LearnedFlowState.SURGE_EXPECTED
+        if (forwardAvg != null && hasValidForecastCorridor && ((dropPct >= EXPECTED_DROP_THRESHOLD_PCT && forwardAvg < 40.0) || isLearnedSurge)) {
             val firstDist = reliableForward.first().distanceAheadKm.coerceAtLeast(1.0)
             val eta = IntuitiveVoiceScriptBuilder.distanceToEtaMin(firstDist, refSpd)
-            val spoken = "정체 예상 주의 안내입니다. 전방 약 ${eta}분 거리, $roadName 구간 교통량이 급증하며 속도가 ${dropPct}퍼센트 급락해 시속 ${forwardAvg.roundToInt()}킬로미터로 떨어졌습니다. 곧 정체가 예상되오니 미리 서행 또는 우회를 준비하세요."
+            val spoken = "정체 예상 주의 안내입니다. 전방 약 ${eta}분 거리, $roadName 구간 교통량이 급증하며 속도가 ${effectiveDropPct}퍼센트 급락해 시속 ${forwardAvg.roundToInt()}킬로미터로 떨어졌습니다. 곧 정체가 예상되오니 미리 서행 또는 우회를 준비하세요."
             return LiveControlSnapshot(
                 currentRoadName = roadName,
                 currentLinkId = currentLink?.linkId,
@@ -437,12 +448,12 @@ object LiveRoadControlEngine {
                 forwardAvgSpeedKmh = forwardAvg.roundToInt(),
                 forwardMinSpeedKmh = forwardMin?.roundToInt(),
                 forwardWorstLevel = worstLevel,
-                speedDropPct = dropPct,
+                speedDropPct = effectiveDropPct,
                 activeRule = ControlRuleId.RULE_3_EXPECTED_CONGESTION,
                 tone = VoiceSignalTone.AMBER_CAUTION,
-                headline = "[정체 예상·급증] $roadName 전방 속도 -${dropPct}% 급락 (${forwardAvg.roundToInt()}km/h)",
+                headline = "[정체 예상·급증] $roadName 전방 속도 -${effectiveDropPct}% 급락 (${forwardAvg.roundToInt()}km/h)",
                 spokenNarration = spoken,
-                decisionReason = "Rule 3: 신뢰 ${reliableForward.size}링크 속도 -${dropPct}% 급락(타당성 검증)",
+                decisionReason = "Rule 3: 신뢰 ${reliableForward.size}링크 속도 -${effectiveDropPct}% 급락(학습·실측 검증)",
                 dedupKey = "r3_exp_$roadName",
                 targetDistanceKm = firstDist,
             )

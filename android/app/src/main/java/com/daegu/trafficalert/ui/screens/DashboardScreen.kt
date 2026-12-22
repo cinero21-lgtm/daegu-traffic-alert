@@ -222,6 +222,12 @@ fun DashboardScreen(
                 },
             )
             PlainMapActionText(
+                label = "🔊 브리핑",
+                color = if (dashTheme == "LIGHT") Color(0xFF0369A1) else T800Colors.HudCyan,
+                shadow = textShadow,
+                onClick = { TrafficMonitorService.requestManualBriefing(context) },
+            )
+            PlainMapActionText(
                 label = if (monState.isRunning) "■ 관제중" else "▶ 관제",
                 color = if (monState.isRunning) Color(0xFFDC2626) else primaryTextColor,
                 shadow = textShadow,
