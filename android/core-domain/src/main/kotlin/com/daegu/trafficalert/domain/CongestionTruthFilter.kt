@@ -110,6 +110,7 @@ object CongestionTruthFilter {
         previousHistory: Map<String, RoadCycleRecord>,
         nowMs: Long,
         officialIncidentRoads: Set<String> = emptySet(),
+        learnedProfilesByRoad: Map<String, RoadFlowProfile> = emptyMap(),
     ): TruthFilterResult {
         val specPassed = rawLinks.filter { passesRoadSpec(it) }
         val byRoad = specPassed.groupBy { it.roadName.trim() }
@@ -171,16 +172,26 @@ object CongestionTruthFilter {
             )
             if (assessment.level == CongestionLevel.FREE) continue
 
+            val learnedAssess = RoadFlowLearningEngine.assessWithBaseline(
+                roadName = roadName,
+                liveSpeedKmh = medianSpeed,
+                profile = learnedProfilesByRoad[roadName],
+            )
+            // 평소 이 시간대에도 원래 느린 신호 구간이면 공식 돌발이 없는 한 정체 오탐 억제
+            if (learnedAssess.isHabitualSlowSuppressed && !hasOfficialIncident) continue
+
             // 교통량 급증·정체예상 타당성 분석:
-            // 직전 유효 주기 대비 속도가 22% 이상 급락하고 현재 40km/h 미만이며 2개 이상 신뢰 링크(>=250m) 동시 하락 시에만 정체예상 인정
-            val dropPct = if (prevSpeed != null && prevSpeed >= 22.0 && medianSpeed < prevSpeed) {
+            // 직전 유효 주기 대비 -22% 이상 급락 또는 학습된 평소 시간대 속도 대비 -28% 이상 급락 시 인정
+            val cycleDropPct = if (prevSpeed != null && prevSpeed >= 22.0 && medianSpeed < prevSpeed) {
                 (((prevSpeed - medianSpeed) / prevSpeed) * 100.0).toInt().coerceAtLeast(0)
             } else {
                 0
             }
-            val isValidatedForecastSurge = hasLengthQuorum &&
-                dropPct >= SURGE_DROP_THRESHOLD_PCT &&
-                medianSpeed < 40.0
+            val dropPct = maxOf(cycleDropPct, learnedAssess.dropFromBaselinePct)
+            val isValidatedForecastSurge = hasLengthQuorum && (
+                (cycleDropPct >= SURGE_DROP_THRESHOLD_PCT && medianSpeed < 40.0) ||
+                    learnedAssess.state == LearnedFlowState.SURGE_EXPECTED
+                )
 
             // 3단계: 2주기 지속성 검증
             // 예외: 공식 돌발 동반, 4개 이상 링크 심한·극심 정체, 또는 타당성 검증된 속도 급락(>=22%) 정체예상

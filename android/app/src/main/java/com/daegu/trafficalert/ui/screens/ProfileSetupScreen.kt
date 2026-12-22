@@ -1,5 +1,9 @@
 package com.daegu.trafficalert.ui.screens
 
+import android.content.Context
+import android.content.Intent
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -153,6 +157,42 @@ fun ProfileSetupScreen(
                     onCheckedChange = { checked ->
                         breakingNewsEnabled = checked
                         TrafficBreakingNewsFetcher.setEnabled(ctx, checked)
+                    },
+                )
+            }
+        }
+
+        val pm = remember { ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager }
+        val isBatteryUnrestricted = remember {
+            pm?.isIgnoringBatteryOptimizations(ctx.packageName) ?: false
+        }
+        T800HudPanel(modifier = Modifier.fillMaxWidth(), accentColor = if (isBatteryUnrestricted) T800Colors.HudCyan else T800Colors.HudDanger) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = if (isBatteryUnrestricted) "백그라운드 배터리: 제한 없음(정상)" else "백그라운드 배터리 최적화 해제 필요",
+                        color = T800Colors.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "삼성 갤럭시 화면 꺼짐 중 관제 끊김 방지 (주차 15분 시 자동 절전 종료)",
+                        color = T800Colors.TextMuted,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+                HudActionButton(
+                    label = "설정 열기",
+                    onClick = {
+                        runCatching {
+                            ctx.startActivity(
+                                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
                     },
                 )
             }

@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        StandaloneTrafficEngine.attachContext(this)
         AlertActivationGateStore.recordUserAppLaunch(this)
         // Android 15(targetSdk 35)는 edge-to-edge 강제 → 상태바/제스처바/노치 인셋을 직접 반영해야 메뉴가 화면 밖으로 밀리지 않음
         enableEdgeToEdge(

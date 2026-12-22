@@ -26,6 +26,7 @@ import com.daegu.trafficalert.data.ControlDecisionLogRepository
 import com.daegu.trafficalert.data.LiveItsIncident
 import com.daegu.trafficalert.data.RouteLearningRepository
 import com.daegu.trafficalert.data.StandaloneTrafficEngine
+import com.daegu.trafficalert.data.RoadFlowLearningStore
 import com.daegu.trafficalert.data.TrafficBreakingNewsFetcher
 import com.daegu.trafficalert.data.TrafficDatabase
 import com.daegu.trafficalert.data.TrafficPreferencesStore
@@ -34,6 +35,7 @@ import com.daegu.trafficalert.domain.AlertGateBlockReason
 import com.daegu.trafficalert.domain.ApproachDetector
 import com.daegu.trafficalert.domain.ApproachState
 import com.daegu.trafficalert.domain.CongestionLevel
+import com.daegu.trafficalert.domain.CongestionTruthFilter
 import com.daegu.trafficalert.domain.ControlDecisionClassifier
 import com.daegu.trafficalert.domain.ControlDecisionDraft
 import com.daegu.trafficalert.domain.ControlRuleId
@@ -174,12 +176,17 @@ class TrafficMonitorService : Service() {
     private var lastDecisionDraft: ControlDecisionDraft? = null
     @Volatile
     private var lastNewsPollAtMs: Long = 0L
+    @Volatile
+    private var lastFlowLearnAtMs: Long = 0L
+    @Volatile
+    private var isHighPrecisionGps: Boolean = false
     private val activeDrivingGate = ActiveDrivingGate()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        StandaloneTrafficEngine.attachContext(applicationContext)
         // V2 단일 관제 규칙: 동일 도로·동일 규칙 4분 쿨다운 (신규 도로·등급 악화 시 즉시 아나운서 나레이션)
         briefingManager = VoiceBriefingManager(applicationContext, cooldownMinutes = 4)
         routeRepo = RouteLearningRepository(TrafficDatabase.get(applicationContext).routeDao())
@@ -346,14 +353,31 @@ class TrafficMonitorService : Service() {
     private fun startLocationUpdates() {
         if (!hasLocationPermission()) return
         if (fusedCallback != null || fallbackListener != null) return
+        // 초기 대기 상태는 저전력(20초/25m)으로 시작해 실제 이동 감지 시 2초 고정밀로 자동 전환
+        requestFusedLocationMode(highPrecision = false)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun requestFusedLocationMode(highPrecision: Boolean) {
+        if (!hasLocationPermission()) return
+        if (fusedCallback != null && isHighPrecisionGps == highPrecision) return
+        fusedCallback?.let { cb -> runCatching { fusedClient?.removeLocationUpdates(cb) } }
+        fusedCallback = null
 
         val startedFused = runCatching {
-            val client = LocationServices.getFusedLocationProviderClient(this)
-            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2_000L)
-                .setMinUpdateIntervalMillis(1_500L)
-                .setMinUpdateDistanceMeters(3f)
-                .setGranularity(com.google.android.gms.location.Granularity.GRANULARITY_FINE)
-                .build()
+            val client = fusedClient ?: LocationServices.getFusedLocationProviderClient(this)
+            val req = if (highPrecision) {
+                LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2_000L)
+                    .setMinUpdateIntervalMillis(1_500L)
+                    .setMinUpdateDistanceMeters(3f)
+                    .setGranularity(com.google.android.gms.location.Granularity.GRANULARITY_FINE)
+                    .build()
+            } else {
+                LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 20_000L)
+                    .setMinUpdateIntervalMillis(12_000L)
+                    .setMinUpdateDistanceMeters(25f)
+                    .build()
+            }
             val cb = object : LocationCallback() {
                 override fun onLocationResult(result: LocationResult) {
                     val loc = result.lastLocation ?: return
@@ -371,10 +395,11 @@ class TrafficMonitorService : Service() {
             client.requestLocationUpdates(req, cb, Looper.getMainLooper())
             fusedClient = client
             fusedCallback = cb
+            isHighPrecisionGps = highPrecision
             true
         }.getOrDefault(false)
 
-        if (!startedFused) {
+        if (!startedFused && fallbackListener == null) {
             val mgr = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
             val l = object : LocationListener {
                 override fun onLocationChanged(loc: Location) {
@@ -406,6 +431,32 @@ class TrafficMonitorService : Service() {
         pollJob = serviceScope.launch {
             val prefs = TrafficPreferencesStore(applicationContext)
             while (isActive) {
+                val nowLoopMs = System.currentTimeMillis()
+                val stationaryNowMs = (nowLoopMs - stationarySinceMs).coerceAtLeast(0L)
+                // 1) 15분 이상 완전 정차(주차/실내) 시 자동 종료로 배터리 보호
+                if (!_uiState.value.mockSimulationActive && stationaryNowMs >= 15L * 60_000L) {
+                    runCatching {
+                        routeRepo.commitActiveTripIfReady(
+                            roadHint = currentRouteTarget?.roadName ?: "대구 간선도로",
+                            spotHint = currentRouteTarget?.spotHint ?: "",
+                            nowMs = nowLoopMs,
+                        )
+                    }
+                    stopSelf()
+                    break
+                }
+                // 2) 3분 이상 정차·실내 대기 중에는 저전력 모드 전환 및 API 폴링 중지 (배터리·데이터 절약)
+                if (!_uiState.value.mockSimulationActive && stationaryNowMs >= 3L * 60_000L) {
+                    if (isHighPrecisionGps) {
+                        android.os.Handler(Looper.getMainLooper()).post {
+                            requestFusedLocationMode(highPrecision = false)
+                        }
+                    }
+                    updateNotification("정차 절전 대기 중 (이동 시 자동 관제 재개)")
+                    delay(25_000L)
+                    continue
+                }
+
                 runCatching {
                     val itsKey = prefs.itsApiKeyFlow.first()
                     // V2: 내 실시간 GPS 중심 ±3.5km 전체 방향성 도로 링크(f_node->t_node) 수집
@@ -414,6 +465,18 @@ class TrafficMonitorService : Service() {
                         latestDirectedLinks = directed
                         lastBboxLat = lastLat
                         lastBboxLng = lastLng
+                        // 5분마다 도로별 실측 속도를 요일×시간대 EMA로 자동 학습
+                        if ((nowLoopMs - lastFlowLearnAtMs) >= 5L * 60_000L) {
+                            lastFlowLearnAtMs = nowLoopMs
+                            val (isWeekday, hour) = RoadFlowLearningStore.currentSlot()
+                            directed
+                                .filter { it.roadName.isNotBlank() && it.speedKmh > 1.0 && it.lanes >= 2 }
+                                .groupBy { it.roadName }
+                                .forEach { (road, list) ->
+                                    val med = CongestionTruthFilter.medianOf(list.map { it.speedKmh })
+                                    RoadFlowLearningStore.recordObservation(applicationContext, road, med, isWeekday, hour)
+                                }
+                        }
                     }
                     val pins = StandaloneTrafficEngine.fetchDaeguAllLivePinpoints(itsApiKey = itsKey)
                     // 실시간 정체·돌발이 해소되면 지난 데이터를 즉시 비운다 (이전 핀 잔존 방지)
@@ -487,6 +550,10 @@ class TrafficMonitorService : Service() {
         lastSpeedKmh = speedKmh
         if (speedKmh >= 5.0) {
             stationarySinceMs = nowMs
+            // 실제 이동 감지 시 즉시 2초 고정밀 GPS 모드로 승격
+            if (!_uiState.value.mockSimulationActive && !isHighPrecisionGps && speedKmh >= 8.0) {
+                requestFusedLocationMode(highPrecision = true)
+            }
         }
         val stationaryMs = (nowMs - stationarySinceMs).coerceAtLeast(0L)
 

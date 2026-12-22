@@ -130,6 +130,13 @@ data class LiveSourceTelemetry(
  * ITS 국가교통정보센터 및 Google Maps 실시간 정체를 직접 조회하고 로컬 푸시 알림을 띄우는 독립 엔진.
  */
 object StandaloneTrafficEngine {
+    @Volatile
+    private var appContextRef: Context? = null
+
+    fun attachContext(context: Context) {
+        appContextRef = context.applicationContext
+    }
+
     private const val DAEGU_BBOX = "minX=128.450000&maxX=128.780000&minY=35.750000&maxY=35.980000"
     private val _telemetryFlow = MutableStateFlow(LiveSourceTelemetry())
     val telemetryFlow: StateFlow<LiveSourceTelemetry> = _telemetryFlow.asStateFlow()
@@ -1191,12 +1198,16 @@ object StandaloneTrafficEngine {
                 )
             }
             val nowMs = System.currentTimeMillis()
+            val learnedProfiles = appContextRef?.let { ctx ->
+                RoadFlowLearningStore.snapshotProfilesForCurrentHour(ctx, rawLinks.map { it.roadName }.distinct())
+            }.orEmpty()
             val filterResult = synchronized(wfsLock) {
                 val res = CongestionTruthFilter.filter(
                     rawLinks = rawLinks,
                     previousHistory = wfsCycleHistory,
                     nowMs = nowMs,
                     officialIncidentRoads = officialIncidentRoads,
+                    learnedProfilesByRoad = learnedProfiles,
                 )
                 wfsCycleHistory = res.updatedHistory
                 lastVerifiedWfsRoads = res.verifiedRoads
