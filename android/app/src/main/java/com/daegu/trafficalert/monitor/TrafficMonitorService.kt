@@ -473,17 +473,19 @@ class TrafficMonitorService : Service() {
                                 .filter { it.isFullControl || it.category.contains("사고") || it.category.contains("통제") }
                                 .map { it.locationText }
                                 .toSet()
+                            val liveMedByRoad = mutableMapOf<String, Double>()
                             directed
-                                .filter { it.roadName.isNotBlank() && it.speedKmh >= 10.0 && it.lanes >= 2 }
+                                .filter { it.roadName.isNotBlank() && it.speedKmh > 1.0 && it.lanes >= 2 }
                                 .groupBy { it.roadName }
                                 .forEach { (road, list) ->
-                                    if (activeIncidentRoads.none { inc -> inc.contains(road) || road.contains(inc) }) {
-                                        val med = CongestionTruthFilter.medianOf(list.map { it.speedKmh })
-                                        if (med >= 10.0) {
-                                            RoadFlowLearningStore.recordObservation(applicationContext, road, med, isWeekday, hour)
-                                        }
+                                    val med = CongestionTruthFilter.medianOf(list.map { it.speedKmh })
+                                    liveMedByRoad[road] = med
+                                    if (med >= 10.0 && activeIncidentRoads.none { inc -> inc.contains(road) || road.contains(inc) }) {
+                                        RoadFlowLearningStore.recordObservation(applicationContext, road, med, isWeekday, hour)
                                     }
                                 }
+                            // 5~12분 전 '정체예상' 예측 결과를 현재 실측 속도와 대조해 Z-Score 민감도를 자가 보정
+                            RoadFlowLearningStore.auditPendingPredictions(applicationContext, liveMedByRoad, nowLoopMs)
                         }
                     }
                     val pins = StandaloneTrafficEngine.fetchDaeguAllLivePinpoints(itsApiKey = itsKey)
@@ -750,6 +752,13 @@ class TrafficMonitorService : Service() {
             }
             if (spoken) {
                 activeDrivingGate.recordSpotAnnounced(liveSnap.dedupKey, nowMs)
+                if (liveSnap.activeRule == ControlRuleId.RULE_3_EXPECTED_CONGESTION) {
+                    RoadFlowLearningStore.registerSurgePrediction(
+                        roadName = liveSnap.currentRoadName,
+                        speedAtPredictionKmh = (liveSnap.forwardAvgSpeedKmh ?: 30).toDouble(),
+                        nowMs = nowMs,
+                    )
+                }
                 val grade = if (liveSnap.activeRule == ControlRuleId.RULE_1_CONFIRMED_INCIDENT) TrafficGrade.DANGER else TrafficGrade.WARNING
                 TrafficNotifier.show(applicationContext, grade, 0, liveSnap.activeRule.tagKo, "${liveSnap.headline} · $liveNarration")
             }

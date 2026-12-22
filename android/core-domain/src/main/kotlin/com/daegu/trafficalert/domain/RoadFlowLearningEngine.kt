@@ -11,6 +11,10 @@ enum class LearnedFlowState(val labelKo: String) {
 data class RoadFlowProfile(
     val emaSpeedKmh: Double,
     val sampleCount: Int,
+    val emaVariance: Double = 25.0,
+    val adaptiveZThreshold: Double = SelfCalibratingTrafficAnalyzer.DEFAULT_Z_THRESHOLD,
+    val verifiedHits: Int = 0,
+    val falseAlarms: Int = 0,
 )
 
 data class LearnedFlowAssessment(
@@ -42,10 +46,13 @@ object RoadFlowLearningEngine {
         if (previous == null || previous.sampleCount <= 0) {
             return RoadFlowProfile(emaSpeedKmh = observedSpeedKmh, sampleCount = 1)
         }
-        val nextEma = previous.emaSpeedKmh * (1.0 - EMA_ALPHA) + observedSpeedKmh * EMA_ALPHA
-        return RoadFlowProfile(
+        val diff = observedSpeedKmh - previous.emaSpeedKmh
+        val nextEma = previous.emaSpeedKmh + EMA_ALPHA * diff
+        val nextVar = ((1.0 - EMA_ALPHA) * (previous.emaVariance + EMA_ALPHA * diff * diff)).coerceIn(9.0, 400.0)
+        return previous.copy(
             emaSpeedKmh = nextEma,
             sampleCount = (previous.sampleCount + 1).coerceAtMost(500),
+            emaVariance = nextVar,
         )
     }
 
@@ -82,8 +89,13 @@ object RoadFlowLearningEngine {
             )
         }
 
-        // 3) 평소 시간대 속도 대비 28% 이상 급락 + 42km/h 미만 -> 타당성 검증된 정체예정·교통량 급증
-        if (dropPct >= SURGE_DROP_FROM_BASELINE_PCT && liveSpeedKmh < 42.0) {
+        // 3) 물리 충격파(Greenshields + 적응형 Z-Score) 또는 평소 속도 대비 28% 이상 급락 -> 정체예정·교통량 급증
+        val physics = SelfCalibratingTrafficAnalyzer.analyze(
+            roadName = roadName,
+            liveSpeedKmh = liveSpeedKmh,
+            profile = profile,
+        )
+        if ((dropPct >= SURGE_DROP_FROM_BASELINE_PCT || physics.isShockwaveBreakdown) && liveSpeedKmh < 42.0) {
             return LearnedFlowAssessment(
                 state = LearnedFlowState.SURGE_EXPECTED,
                 dropFromBaselinePct = dropPct,

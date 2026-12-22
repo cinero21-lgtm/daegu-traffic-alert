@@ -432,8 +432,20 @@ object LiveRoadControlEngine {
         } else {
             null
         }
+        val forwardPhysics = if (forwardAvg != null) {
+            SelfCalibratingTrafficAnalyzer.analyze(
+                roadName = roadName,
+                liveSpeedKmh = forwardAvg,
+                maxSpeedKmh = currentLink?.maxSpeedKmh ?: 0.0,
+                upstreamSpeedKmh = currentLink?.speedKmh,
+                profile = learnedRoadProfile,
+            )
+        } else {
+            null
+        }
         val effectiveDropPct = maxOf(dropPct, learnedForwardAssess?.dropFromBaselinePct ?: 0)
-        val isLearnedSurge = learnedForwardAssess?.state == LearnedFlowState.SURGE_EXPECTED
+        val isLearnedSurge = learnedForwardAssess?.state == LearnedFlowState.SURGE_EXPECTED ||
+            (forwardPhysics?.isShockwaveBreakdown == true && forwardAvg != null && forwardAvg < 42.0)
         if (forwardAvg != null && hasValidForecastCorridor && ((dropPct >= EXPECTED_DROP_THRESHOLD_PCT && forwardAvg < 40.0) || isLearnedSurge)) {
             val firstDist = reliableForward.first().distanceAheadKm.coerceAtLeast(1.0)
             val eta = IntuitiveVoiceScriptBuilder.distanceToEtaMin(firstDist, refSpd)
